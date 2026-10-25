@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::HashMap};
 use wgpu::*;
 const CH: u64 = 32 << 20;
 enum R<'a> { T(&'a TextureView, TextureSampleType, TextureViewDimension), S(&'a TextureView, TextureFormat, TextureViewDimension), B(&'a Buffer, bool) }
-struct Tx { dp: Texture, sid: Texture, sw: Texture, bi: Texture }
+struct Tx { dp: Texture, sid: Texture, sw: Texture, sm: Texture, sv: Texture, bi: Texture }
 struct Prof { qs: QuerySet, rs: Buffer, rb: Buffer, nm: RefCell<Vec<&'static str>>, acc: RefCell<HashMap<&'static str, (f64, u32)>> }
 pub struct Gpu { c: Cfg, dev: Device, q: Queue, name: String, tx: Tx, b: HashMap<&'static str, Buffer>, p: HashMap<&'static str, (ComputePipeline, BindGroup)>, rows: u32, pf: Option<Prof>, d19: Option<(Drv19, Lex, Vec<u32>, Vec<f32>, Vec<i32>)> }
 fn pc(v: [u32; 12]) -> Vec<u8> { bytemuck::cast_slice(&v).to_vec() }
@@ -15,7 +15,7 @@ impl Gpu {
         let (lv, te, npos, m) = (c.lv, c.te, c.npos(), c.npos() * c.lv * 4);
         let rows = (te / 4096) as u32;
         let tex = |w: u32, h: u32, d: u32, f: TextureFormat, st: bool| dev.create_texture(&TextureDescriptor { label: None, size: Extent3d { width: w, height: h, depth_or_array_layers: d }, mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2, format: f, usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::COPY_SRC | if st { TextureUsages::STORAGE_BINDING } else { TextureUsages::empty() }, view_formats: &[] });
-        let tx = Tx { dp: tex(4096, (2 * DE * V / 4096) as u32, 1, TextureFormat::R32Float, true), sid: tex(4096, rows, lv as u32, TextureFormat::R32Uint, true), sw: tex(4096, rows, 3 * lv as u32, TextureFormat::R32Float, true), bi: tex(V as u32, 1, 1, TextureFormat::R32Float, true) };
+        let tx = Tx { dp: tex(4096, (2 * DE * V / 4096) as u32, 1, TextureFormat::R32Float, true), sid: tex(4096, rows, lv as u32, TextureFormat::R32Uint, true), sw: tex(4096, rows, 3 * lv as u32, TextureFormat::R32Float, true), sm: tex(4096, rows, 3 * lv as u32, TextureFormat::R32Float, true), sv: tex(4096, rows, 3 * lv as u32, TextureFormat::R32Float, true), bi: tex(V as u32, 1, 1, TextureFormat::R32Float, true) };
         let lx = lexicon(&c.syn, c.geo.qt.then_some(c.wcnt.as_str()));
         let (lex, trg) = (tex(1024, 1024, 1, TextureFormat::Rgba32Uint, false), tex(360, 1, 1, TextureFormat::Rg32Float, false));
         let wt = |t: &Texture, z: u32, w: u32, h: u32, bpp: u32, d: &[u8]| q.write_texture(TexelCopyTextureInfo { texture: t, mip_level: 0, origin: Origin3d { x: 0, y: 0, z }, aspect: TextureAspect::All }, d, TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: Some(h) }, Extent3d { width: w, height: h, depth_or_array_layers: 1 });
@@ -26,12 +26,12 @@ impl Gpu {
         (0..lv as u32).for_each(|l| wt(&tx.sid, l, 4096, rows, 4, bytemuck::cast_slice(&init)));
         let mut b = HashMap::new();
         let (st, cs, cd) = (BufferUsages::STORAGE, BufferUsages::COPY_SRC, BufferUsages::COPY_DST);
-        for (k, n, u) in [("xy", npos, st | cd), ("stb", npos * 40, st), ("pi", m, st | cd), ("pw", m, st | cd), ("uk", m, st), ("ud", 2 * DE, st), ("ga", m * 6, st), ("best", m, st), ("dg", (V + DE) * V * 2, st), ("cnt", lv * te, st), ("ctr", 4, st | cd), ("ag", 6, st | BufferUsages::INDIRECT), ("dl", npos * V, st | cs), ("pl", npos, st | cs), ("cpb", npos * c.copy.max(1), st | cd), ("lq", 2 * lv, st | cs | cd), ("dm", 2 * DE * V, st | cs | cd), ("dv", 2 * DE * V, st | cs | cd), ("sm", lv * te * KS, st | cs | cd), ("sv", lv * te * KS, st | cs | cd), ("bp", npos.div_ceil(V) * V, st), ("rd", (CH / 4) as usize, BufferUsages::MAP_READ | cd)] {
+        for (k, n, u) in [("xy", npos, st | cd), ("stb", npos * 40, st), ("pi", m, st | cd), ("pw", m, st | cd), ("uk", m, st), ("ud", 2 * DE, st), ("ga", m * 6, st), ("best", m, st), ("dg", (V + DE) * V * 2, st), ("cnt", lv * te, st), ("ctr", 4, st | cd), ("ag", 6, st | BufferUsages::INDIRECT), ("dl", npos * V, st | cs), ("pl", npos, st | cs), ("cpb", npos * c.copy.max(1), st | cd), ("lq", 2 * lv, st | cs | cd), ("dm", 2 * DE * V, st | cs | cd), ("dv", 2 * DE * V, st | cs | cd), ("bp", npos.div_ceil(V) * V, st), ("rd", (CH / 4) as usize, BufferUsages::MAP_READ | cd)] {
             b.insert(k, dev.create_buffer(&BufferDescriptor { label: Some(k), size: (n * 4) as u64, usage: u, mapped_at_creation: false }));
         }
         let fl = |t: &Texture, d: TextureViewDimension| t.create_view(&TextureViewDescriptor { dimension: Some(d), ..Default::default() });
         let (a2, d2) = (TextureViewDimension::D2Array, TextureViewDimension::D2);
-        let (vdp, vsid, vsw, vbi, vlex, vtrg) = (fl(&tx.dp, d2), fl(&tx.sid, a2), fl(&tx.sw, a2), fl(&tx.bi, d2), fl(&lex, d2), fl(&trg, d2));
+        let (vdp, vsid, vsw, vsm, vsv, vbi, vlex, vtrg) = (fl(&tx.dp, d2), fl(&tx.sid, a2), fl(&tx.sw, a2), fl(&tx.sm, a2), fl(&tx.sv, a2), fl(&tx.bi, d2), fl(&lex, d2), fl(&trg, d2));
         let (tf, tu) = (TextureSampleType::Float { filterable: false }, TextureSampleType::Uint);
         let f = |x: f32| format!("{x:?}f");
         let head = include_str!("wgsl/head.wgsl").replace("$LV", &lv.to_string()).replace("$HOPS", &c.geo.hops.to_string()).replace("$TERN", &c.tern.to_string()).replace("$QLEV", &c.qlev.to_string()).replace("$TT", &f(c.tern_th)).replace("$SG", &c.sgrid.to_string()).replace("$SLO", &f(c.slo)).replace("$SHI", &f(c.shi)).replace("$RTH", &f(c.rth)).replace("$RW", &f(c.rw)).replace("$WD", &f(c.wd)).replace("$COPY", &c.copy.to_string());
@@ -47,7 +47,7 @@ impl Gpu {
             ("slots", include_str!("wgsl/acc.wgsl"), "slots", vec![(2, rw("cnt")), (3, ro("pi")), (4, ro("pw")), (5, ro("dl")), (6, ro("xy")), (7, R::T(&vsid, tu, a2)), (8, rw("ga")), (9, rw("best")), (10, ro("cpb"))]),
             ("dacc", include_str!("wgsl/acc.wgsl"), "dense", vec![(3, ro("pi")), (4, ro("pw")), (5, ro("dl")), (8, rw("dg"))]),
             ("dense", include_str!("wgsl/dense.wgsl"), "main", vec![(0, R::S(&vdp, TextureFormat::R32Float, d2)), (1, rw("dm")), (2, rw("dv")), (3, ro("ctr")), (4, ro("ud")), (5, ro("uk")), (6, rw("dg")), (7, rw("cnt"))]),
-            ("slot", include_str!("wgsl/slot.wgsl"), "main", vec![(0, R::S(&vsid, TextureFormat::R32Uint, a2)), (1, R::S(&vsw, TextureFormat::R32Float, a2)), (2, rw("sm")), (3, rw("sv")), (4, ro("ctr")), (5, ro("uk")), (6, rw("ga")), (7, rw("best")), (8, ro("xy")), (9, rw("cnt"))]),
+            ("slot", include_str!("wgsl/slot.wgsl"), "main", vec![(0, R::S(&vsid, TextureFormat::R32Uint, a2)), (1, R::S(&vsw, TextureFormat::R32Float, a2)), (2, R::S(&vsm, TextureFormat::R32Float, a2)), (3, R::S(&vsv, TextureFormat::R32Float, a2)), (4, ro("ctr")), (5, ro("uk")), (6, rw("ga")), (7, rw("best")), (8, ro("xy")), (9, rw("cnt"))]),
             ("part", include_str!("wgsl/bias.wgsl"), "part", vec![(0, ro("dl")), (1, rw("bp"))]),
             ("fin", include_str!("wgsl/bias.wgsl"), "fin", vec![(1, rw("bp")), (2, R::S(&vbi, TextureFormat::R32Float, d2))]),
             ("lvl", include_str!("wgsl/lvl.wgsl"), "main", vec![(0, R::T(&vsw, tf, a2)), (1, rw("lq"))]),
@@ -176,8 +176,8 @@ impl Engine for Gpu {
             Part::Dp => bytemuck::pod_collect_to_vec(&self.rtex(&self.tx.dp, 0, 4096, (2 * DE * V / 4096) as u32)),
             Part::Bias => bytemuck::pod_collect_to_vec(&self.rtex(&self.tx.bi, 0, V as u32, 1)),
             Part::Sid => (0..lv as u32).flat_map(|l| bytemuck::pod_collect_to_vec::<u8, u32>(&self.rtex(&self.tx.sid, l, 4096, r)).into_iter().flat_map(|v| [v & 255, v >> 8 & 255, v >> 16 & 255].map(|x| x as f32))).collect(),
-            Part::Sw => (0..lv as u32).flat_map(|l| { let s: Vec<Vec<f32>> = (0..3).map(|s| bytemuck::pod_collect_to_vec(&self.rtex(&self.tx.sw, l * 3 + s, 4096, r))).collect(); (0..te).flat_map(move |e| [s[0][e], s[1][e], s[2][e]]) }).collect(),
-            Part::Dm => self.rbuf("dm", 2 * DE * V), Part::Dv => self.rbuf("dv", 2 * DE * V), Part::Sm => self.rbuf("sm", lv * te * KS), Part::Sv => self.rbuf("sv", lv * te * KS), Part::Lq => self.rbuf("lq", 2 * lv),
+            Part::Sw | Part::Sm | Part::Sv => { let x = if p == Part::Sw { &self.tx.sw } else if p == Part::Sm { &self.tx.sm } else { &self.tx.sv }; (0..lv as u32).flat_map(|l| { let s: Vec<Vec<f32>> = (0..3).map(|s| bytemuck::pod_collect_to_vec(&self.rtex(x, l * 3 + s, 4096, r))).collect(); (0..te).flat_map(move |e| [s[0][e], s[1][e], s[2][e]]) }).collect() }
+            Part::Dm => self.rbuf("dm", 2 * DE * V), Part::Dv => self.rbuf("dv", 2 * DE * V), Part::Lq => self.rbuf("lq", 2 * lv),
         }
     }
     fn put(&mut self, p: Part, v: &[f32]) {
@@ -186,8 +186,8 @@ impl Engine for Gpu {
             Part::Dp => self.wtex(&self.tx.dp, 0, 4096, (2 * DE * V / 4096) as u32, bytemuck::cast_slice(v)),
             Part::Bias => self.wtex(&self.tx.bi, 0, V as u32, 1, bytemuck::cast_slice(v)),
             Part::Sid => (0..lv).for_each(|l| { let pk: Vec<u32> = v[l * te * 3..(l + 1) * te * 3].chunks(3).map(|s| s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16).collect(); self.wtex(&self.tx.sid, l as u32, 4096, r, bytemuck::cast_slice(&pk)) }),
-            Part::Sw => (0..lv).for_each(|l| (0..3).for_each(|s| { let w: Vec<f32> = (0..te).map(|e| v[(l * te + e) * 3 + s]).collect(); self.wtex(&self.tx.sw, (l * 3 + s) as u32, 4096, r, bytemuck::cast_slice(&w)) })),
-            Part::Dm | Part::Dv | Part::Sm | Part::Sv | Part::Lq => { let k = [(Part::Dm, "dm"), (Part::Dv, "dv"), (Part::Sm, "sm"), (Part::Sv, "sv"), (Part::Lq, "lq")].iter().find(|x| x.0 == p).unwrap().1; bytemuck::cast_slice::<f32, u8>(v).chunks(CH as usize).enumerate().for_each(|(i, d)| { self.q.write_buffer(&self.b[k], i as u64 * CH, d); self.q.submit([]); }); }
+            Part::Sw | Part::Sm | Part::Sv => { let x = if p == Part::Sw { &self.tx.sw } else if p == Part::Sm { &self.tx.sm } else { &self.tx.sv }; (0..lv).for_each(|l| (0..3).for_each(|s| { let w: Vec<f32> = (0..te).map(|e| v[(l * te + e) * 3 + s]).collect(); self.wtex(x, (l * 3 + s) as u32, 4096, r, bytemuck::cast_slice(&w)) })) }
+            Part::Dm | Part::Dv | Part::Lq => { let k = [(Part::Dm, "dm"), (Part::Dv, "dv"), (Part::Lq, "lq")].iter().find(|x| x.0 == p).unwrap().1; bytemuck::cast_slice::<f32, u8>(v).chunks(CH as usize).enumerate().for_each(|(i, d)| { self.q.write_buffer(&self.b[k], i as u64 * CH, d); self.q.submit([]); }); }
         }
         self.q.submit([]);
     }

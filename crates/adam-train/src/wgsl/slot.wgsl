@@ -1,7 +1,7 @@
 @group(0) @binding(0) var sidt: texture_storage_2d_array<r32uint, read_write>;
 @group(0) @binding(1) var swt: texture_storage_2d_array<r32float, read_write>;
-@group(0) @binding(2) var<storage, read_write> sm: array<f32>;
-@group(0) @binding(3) var<storage, read_write> sv: array<f32>;
+@group(0) @binding(2) var smt: texture_storage_2d_array<r32float, read_write>;
+@group(0) @binding(3) var svt: texture_storage_2d_array<r32float, read_write>;
 @group(0) @binding(4) var<storage, read> ctr: array<u32>;
 @group(0) @binding(5) var<storage, read> uk: array<u32>;
 @group(0) @binding(6) var<storage, read_write> ga: array<vec2<u32>>;
@@ -17,15 +17,14 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
     if (l < 2u) { return; }
     let e = key % TE;
     let tc = tx(e);
-    let o = (l * TE + e) * 3u;
     var w: vec3<f32>;
     var m: vec3<f32>;
     var v: vec3<f32>;
     for (var s = 0u; s < 3u; s++) {
         let g = max(-4.0, min(4.0, fxf(ga[u * 3u + s])));
         ga[u * 3u + s] = vec2<u32>(0u);
-        let mm = 0.9 * sm[o + s] + p.o1 * g;
-        let vv = 0.99 * sv[o + s] + p.o2 * g * g;
+        let mm = 0.9 * textureLoad(smt, tc, l * 3u + s).x + p.o1 * g;
+        let vv = 0.99 * textureLoad(svt, tc, l * 3u + s).x + p.o2 * g * g;
         let ww = textureLoad(swt, tc, l * 3u + s).x * (1.0 - WD * p.lr) - p.lr * (mm / p.c1) / (sqrt(vv / p.c2) + 1e-8);
         let ok = !nan(mm) && !nan(vv) && !nan(ww) && abs(ww) < 1e6;
         m[s] = select(0.0, mm, ok);
@@ -46,6 +45,6 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
             v[sn] = 0.0;
         }
     }
-    for (var s = 0u; s < 3u; s++) { textureStore(swt, tc, l * 3u + s, vec4<f32>(w[s], 0.0, 0.0, 0.0)); sm[o + s] = m[s]; sv[o + s] = v[s]; }
+    for (var s = 0u; s < 3u; s++) { textureStore(swt, tc, l * 3u + s, vec4<f32>(w[s], 0.0, 0.0, 0.0)); textureStore(smt, tc, l * 3u + s, vec4<f32>(m[s], 0.0, 0.0, 0.0)); textureStore(svt, tc, l * 3u + s, vec4<f32>(v[s], 0.0, 0.0, 0.0)); }
     cnt[key] = 0u;
 }
