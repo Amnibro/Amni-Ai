@@ -1,0 +1,15 @@
+{
+ "splits": {
+  "data/chat3/hold_eval.jsonl": "9bcbeaa4d111fe50618ef77b1c578ceda124feef9ccb44300866272dbc3d6790",
+  "data/clean1/hold.bin": "5127267296f8838e99d93bf6985e10e1f8d04363f4f9c3ff6f0ed7e4ff603dd5",
+  "data/clean2/hold.bin": "c10ae502dafca8f6f8eb16ae6600d9eb20878263163604a2d97fa58ee477428c",
+  "data/concepts/eval/d2/d2.jsonl": "3b5709a3976b4fed0c0296aa977bbb9575ba80d676765f37ebcb0aea3451d498",
+  "data/concepts/eval/nightly/f7_smoke_transcript.json": "7bb42dff0268c9552d4c135e7add519ec7da941bc442f383ac6479d1eda526d8",
+  "data/concepts/eval/recall.jsonl": "75c9d0c8e5a844f6d1d41b012fa60d5ee08d89a59f39136ec28ed38e6432b4e4",
+  "data/concepts/eval/twohop.jsonl": "03041ace05ad8041ddeadce56ce1781d8f51bf6c969659f775fc9cc405606788",
+  "data/concepts/eval/v20_m13/nq_v20_m13.json": "d58c9f839b8b099f4b48864b6c020a62d9a095c6b66559abe281211f40c61bab"
+ },
+ "splits_hash": "7f4bb186d13b569239f036982135ec11327c4e81e6bbf98e38e7ace8896553c2",
+ "n": 8,
+ "locked": "2026-09-25T06:12:48-0400"
+}

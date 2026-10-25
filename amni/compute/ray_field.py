@@ -1,7 +1,7 @@
 import os,math,codecs,threading
 import numpy as np
 _H0=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-EX=os.path.join(_H0,"exports","gf17_continuum");DEFAULT_PACK=os.path.join(EX,"rayhash_v19j2_clean_chat10j_s30k_sid.npy");BASE_PACK=os.path.join(EX,"rayhash_clean1v2_base_v18_s100k_sid.npy");LEGACY_PACK=os.path.join(_H0,"exports","legacy_grok","rayhash_v16_big2_L21_e20_hop4_q5_s150k_pk_q5_i8.npz");DEFAULT_LEX="clean1";DEFAULT_IMPL="rust"
+EX=os.path.join(_H0,"exports","gf17_continuum");DEFAULT_PACK=os.path.join(EX,"rayhash_v19k2_clean2_chat10j_s75k_sid.npy");BASE_PACK=os.path.join(EX,"rayhash_clean2_base_v18_L22_s200k_sid.npy");LEGACY_PACK=os.path.join(_H0,"exports","legacy_grok","rayhash_v16_big2_L21_e20_hop4_q5_s150k_pk_q5_i8.npz");DEFAULT_LEX="clean2";DEFAULT_IMPL="rust"
 V=256;WM=(1<<20)-1;NI=37;BASE=21;HOPS=4;KS=3;MAXB=256;TOPIC_A=0.99
 _lock=threading.Lock();_eng={}
 def _unpack5(b:np.ndarray,n:int)->np.ndarray:
@@ -119,7 +119,7 @@ class RayField:
  def logits_for(self,data:bytes)->np.ndarray:
   self._reset(1,self.cur);return np.stack([self._advance([0],[c],True)[0] for c in data])
  def bpb(self,hold:str=None,batches:int=60,ctx:int=128,bs:int=256,seed:int=1234)->float:
-  d=np.memmap(hold or os.path.join(_H0,"data","clean1","hold.bin"),dtype=np.uint8,mode="r");g=np.random.default_rng(seed);tot=0.0;n=0
+  d=np.memmap(hold or os.path.join(_H0,"data",DEFAULT_LEX,"hold.bin"),dtype=np.uint8,mode="r");g=np.random.default_rng(seed);tot=0.0;n=0
   for _ in range(batches):
    ix=g.integers(0,len(d)-ctx-1,bs);x=np.stack([np.asarray(d[i:i+ctx]) for i in ix]).astype(np.int64);y=np.stack([np.asarray(d[i+1:i+1+ctx]) for i in ix]).astype(np.int64);self._reset(bs,self.cur)
    for t in range(ctx):
