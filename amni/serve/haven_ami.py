@@ -31,7 +31,7 @@ class Haven:
         o('message-history',lambda d:s._put('hist:'+str((d or {}).get('channelCode')),d))
         o('error-msg',lambda d:s._put('err',d))
         o('new-message',s._new)
-        s.sio.connect(s.url,auth={'token':s.token()},transports=['websocket'],wait_timeout=27);s._take('me');s.sio.emit('get-channels');s._take('chans')
+        s.sio.connect(s.url,auth={'token':s.token()},transports=os.environ.get('AMI_TRANSPORTS','polling,websocket').split(','),headers={'Origin':s.url},wait_timeout=27);s._take('me');s.sio.emit('get-channels');s._take('chans')
         return s
     def _new(s,d):
         m=(d or {}).get('message') or {};ch=(d or {}).get('channelCode')
