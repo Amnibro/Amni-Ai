@@ -19,6 +19,19 @@ def server_url()->str:
 def model_id()->str:
     if backend_name()=='ray':return (os.environ.get('AMNI_RAY_MODEL') or RAY_MODEL).strip()
     return (os.environ.get('AMNI_GGUF_MODEL') or os.environ.get('AMNI_OLLAMA_MODEL') or 'qwen38-27b-aggressive').strip()
+def native_tools()->bool:return enabled() and backend_name()!='ray' and os.environ.get('AMNI_NATIVE_TOOLS','1')=='1'
+def tool_body(body:dict)->Tuple[dict,dict]:
+    from amni.serve import atex_tools as _ax
+    a=_ax.on() and body.get('amni_atex',True) is not False
+    msgs,tools,st=_ax.pack(body.get('messages') or [],body.get('tools') or []) if a else (body.get('messages') or [],body.get('tools') or [],{})
+    keep={k:v for k,v in body.items() if k in ('tool_choice','parallel_tool_calls','temperature','top_p','top_k','max_tokens','max_completion_tokens','stop','seed','response_format','stream_options')}
+    return {**keep,'model':model_id(),'messages':msgs,**({'tools':tools} if tools else {}),'chat_template_kwargs':{'enable_thinking':bool(body.get('amni_think',False))}},{'atex':bool(a),**st}
+def chat_tools(body:dict)->dict:
+    b,st=tool_body(body);r=_post(server_url()+'/v1/chat/completions',{**b,'stream':False},timeout=int(os.environ.get('AMNI_GGUF_TIMEOUT','1700')));r['amni_atex']=st;r['amni_tier']='tier_gguf_tools';return r
+def chat_tools_stream(body:dict)->Iterator[bytes]:
+    b,_=tool_body(body)
+    with urllib.request.urlopen(urllib.request.Request(server_url()+'/v1/chat/completions',data=json.dumps({**b,'stream':True}).encode('utf-8'),headers={'Content-Type':'application/json'}),timeout=int(os.environ.get('AMNI_GGUF_TIMEOUT','1700'))) as resp:
+        yield from resp
 def _post(url:str,body:dict,timeout:int=300)->dict:
     data=json.dumps(body).encode('utf-8')
     req=urllib.request.Request(url,data=data,headers={'Content-Type':'application/json'})

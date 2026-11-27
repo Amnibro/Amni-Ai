@@ -92,6 +92,10 @@ def mount(app,adam,agent,code_atlas=None):
         if len(messages)>2000 or _tot>_maxc:raise HTTPException(status_code=413,detail=f'request too large (content {_tot} chars > {_maxc}, or too many messages)')
         tools=body.get('tools') or []
         is_stream=bool(body.get('stream',False))
+        from amni.serve import gguf_runtime as _gr
+        _em=_gr._em_respond(next((str(m.get('content') or '') for m in reversed(messages) if isinstance(m,dict) and m.get('role')=='user'),'')) if _gr.native_tools() else None
+        if _em:return _make_completion_response(_completion_id(),body.get('model',_MODEL_NAME),_em,[],len(_em.encode('utf-8')),0.0)
+        if _gr.native_tools() and (tools or any(isinstance(m,dict) and (m.get('role')=='tool' or m.get('tool_calls')) for m in messages)):return StreamingResponse(_gr.chat_tools_stream(body),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'}) if is_stream else JSONResponse(await asyncio.to_thread(_gr.chat_tools,body))
         model=body.get('model',_MODEL_NAME)
         max_tokens=int(body.get('max_tokens') or body.get('max_completion_tokens') or os.environ.get('AMNI_DEFAULT_MAX_TOKENS','4096'))
         temperature=float(body.get('temperature') or os.environ.get('AMNI_DEFAULT_TEMPERATURE','0.7'))

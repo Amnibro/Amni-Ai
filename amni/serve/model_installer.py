@@ -73,6 +73,7 @@ _CATALOG=[
     {'tier':'flagship','name':'Adam · Gemma-4-12B (NVFP4 lossless)','params':'12B','min_vram':12.5,'min_ram':16,'quality':'Best — MMLU-Pro 71%, coding 90→100% (self-correct); matches stock Gemma-4-12B','source':'AxionML/Gemma-4-12B-NVFP4','scheme':'nvfp4','bake':'bakes/gemma4_12b_nvfp4_atex'},
     {'tier':'heavy','name':'Adam · Qwen3.8-27B HauhauCS Aggressive (GGUF Q3_K_P)','params':'27B','min_vram':14.0,'min_ram':24,'quality':'Uncensored Qwen3.8 GDN via llama-server/Ollama. Q3_K_P (~13.4GB) fits a 16GB card. Activate with POST /models/activate.','source':'HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF','scheme':'gguf','bake':None},
     {'tier':'heavy','name':'Adam · Qwen3.8-27B GDN (HF safetensors)','params':'27B','min_vram':18.0,'min_ram':32,'quality':'Same Gated DeltaNet family as Qwen3.5. Needs ~18GB+ quantized — do not pick this on a 4–8GB card.','source':'Qwen/Qwen3.8-27B','scheme':'rgba4','bake':None},
+    {'tier':'balanced','name':'Adam · Bonsai-27B (GGUF Q1_0, tool calls)','params':'27B','min_vram':5.3,'min_ram':8,'quality':'1-bit Qwen3.6-27B by PrismML: BFCL 70.7, native parallel tool calls via llama-server --jinja (b7990+). 3.8 GB file; ~5.3 GB at 16k ctx, ~6.3 GB at 32k (KV 64 KiB/token f16). Fits 8GB cards.','source':'lmstudio-community/Bonsai-27B-GGUF','file':'Bonsai-27B-Q1_0.gguf','sha256':'71d6871836886267f39f1ac69b1b1dd8a783970708d7a189960112ed02978901','model':'bonsai-27b','scheme':'gguf','bake':None},
     {'tier':'balanced','name':'Adam · Qwen3.5-4B GDN','params':'4B','min_vram':6.0,'min_ram':12,'quality':'Gated DeltaNet (Mamba-class). The upgrade from Granite 3B on 8GB+ cards.','source':'Qwen/Qwen3.5-4B','scheme':'rgba4','bake':None},
     {'tier':'light','name':'Adam · Granite-3B (GF17)','params':'3B','min_vram':3.0,'min_ram':8,'quality':'Solid + very light; fits small GPUs','source':'ibm-granite/granite-3.1-3b-a800m-instruct','scheme':'rgba4','bake':'bakes/granite41_3b_tilepack'},
     {'tier':'cpu','name':'Adam · Granite-350M','params':'350M','min_vram':0.0,'min_ram':4,'quality':'Runs anywhere (CPU/iGPU); basic but always works','source':'ibm-granite/granite-3.1-1b-a400m-instruct','scheme':'rgba4','bake':None},
@@ -98,7 +99,7 @@ def advise_install()->Dict[str,Any]:
     a=advise();m=a['recommended']
     if a['already_installed']:return {**a,'action':'ready','message':f"{m['name']} is already installed — just (re)start the server."}
     if m['scheme']=='nvfp4':return {**a,'action':'manual','message':f"Fetch the flagship: download {m['source']} then bake with scripts/bake_nvfp4_atex.py (needs ~12GB free)."}
-    if m['scheme']=='gguf':return {**a,'action':'manual','message':f"GGUF already downloads via `hf download {m['source']}`. Then POST /models/activate with the .gguf path. Needs a current llama-server (Qwen3.8 GDN)."}
+    if m['scheme']=='gguf':return {**a,'action':'manual','message':f"GGUF already downloads via `hf download {m['source']}{' '+m['file'] if m.get('file') else ''}`. Run `llama-server -m <file> --jinja -c 16384 --port 8787`, then POST /models/activate with the .gguf path{' and model='+m['model'] if m.get('model') else ''}. Needs a current llama-server (b7990+)."}
     job=install(m['source'],scheme=m['scheme'],model_name=f"adam_{m['tier']}")
     return {**a,'action':'installing','job':job}
 _BAKE_CATALOG=[
