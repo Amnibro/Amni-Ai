@@ -75,6 +75,7 @@ def mount(app,adam,agent,code_atlas=None):
     from amni.serve.rate_limit import from_env as _rlf,client_key as _rlk
     _RL_V1=_rlf('v1',60)
     from fastapi.responses import StreamingResponse,JSONResponse
+    os.environ.get('AMI_HAVEN_ANGEL')=='1' and __import__('threading').Thread(target=__import__('amni.serve.haven_ami',fromlist=['angel']).angel,name='ami-angel',daemon=True).start()
     @app.get('/v1/models')
     def v1_models():return models_list()
     @app.get('/v1/models/{model_id}')
@@ -95,6 +96,10 @@ def mount(app,adam,agent,code_atlas=None):
         from amni.serve import gguf_runtime as _gr
         _em=_gr._em_respond(next((str(m.get('content') or '') for m in reversed(messages) if isinstance(m,dict) and m.get('role')=='user'),'')) if _gr.native_tools() else None
         if _em:return _make_completion_response(_completion_id(),body.get('model',_MODEL_NAME),_em,[],len(_em.encode('utf-8')),0.0)
+        from amni.serve import server_tools as _st
+        if _gr.native_tools() and _st.on() and not tools and not any(isinstance(m,dict) and (m.get('role')=='tool' or m.get('tool_calls')) for m in messages):
+            _r=await asyncio.to_thread(_st.run,body);_m=(_r.get('choices') or [{}])[0].get('message') or {}
+            return StreamingResponse(iter([_sse({'id':_r.get('id'),'object':'chat.completion.chunk','created':now_unix(),'model':_r.get('model'),'choices':[{'index':0,'delta':{'role':'assistant','content':_m.get('content') or ''},'finish_reason':None}]}),_sse({'id':_r.get('id'),'object':'chat.completion.chunk','created':now_unix(),'model':_r.get('model'),'choices':[{'index':0,'delta':{},'finish_reason':'stop'}],'amni_tool_trace':_r.get('amni_tool_trace')}),'data: [DONE]\n\n']),media_type='text/event-stream') if is_stream else JSONResponse(_r)
         if _gr.native_tools() and (tools or any(isinstance(m,dict) and (m.get('role')=='tool' or m.get('tool_calls')) for m in messages)):return StreamingResponse(_gr.chat_tools_stream(body),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'}) if is_stream else JSONResponse(await asyncio.to_thread(_gr.chat_tools,body))
         model=body.get('model',_MODEL_NAME)
         max_tokens=int(body.get('max_tokens') or body.get('max_completion_tokens') or os.environ.get('AMNI_DEFAULT_MAX_TOKENS','4096'))
