@@ -1,6 +1,7 @@
 import json,os,re,shutil,subprocess,threading,time
 from pathlib import Path
 import requests
+from amni.serve import fairness as _fa
 _H={'User-Agent':'AmniAI-Ami/1.0','Accept':'application/vnd.github+json'}
 _TEXT=re.compile(r'\.(js|mjs|cjs|ts|tsx|jsx|json|md|txt|py|c|h|cpp|hpp|cc|rs|go|java|kt|swift|rb|php|sh|toml|yaml|yml|html|css|sql|amni|he|goose|gold|lua|cs|ini|cfg|csv)$',re.I)
 _LK=threading.Lock()
@@ -64,7 +65,7 @@ def _github_repo(url:str,action:str='',path:str='',pattern:str='',offset:int=0)-
         if d:return _from_disk(d,o,r,a,path,pattern,offset)
         b=_branch(o,r,b)
         if a=='read':
-            t=_raw(o,r,b,path);off=max(int(offset or 0),0);n=11777;c=t[off:off+n]
+            t=_fa.clean(_raw(o,r,b,path),path);off=max(int(offset or 0),0);n=11777;c=t[off:off+n]
             if off==0:
                 from amni.serve import fetch_cache as _fc;_fc.store(f'https://github.com/{o}/{r}/blob/{b}/{path}',path,t)
             return json.dumps({'repo':f'{o}/{r}','branch':b,'path':path,'total_chars':len(t),'offset':off,'next_offset':off+n if off+n<len(t) else None,'complete':off+n>=len(t),'content':c},ensure_ascii=False)
@@ -73,7 +74,7 @@ def _github_repo(url:str,action:str='',path:str='',pattern:str='',offset:int=0)-
             if not pattern:return 'github_repo grep needs a pattern'
             rx=re.compile(pattern,re.I);hits=[]
             for x in [x for x in fs if _TEXT.search(x['path']) and (x.get('size') or 0)<300000][:60]:
-                try:t=_raw(o,r,b,x['path'])
+                try:t=_fa.clean(_raw(o,r,b,x['path']),x['path'])
                 except Exception:continue
                 hits+=[f"{x['path']}:{i}: {ln.strip()[:200]}" for i,ln in enumerate(t.split('\n'),1) if rx.search(ln)]
                 if len(hits)>=77:break
@@ -85,7 +86,7 @@ def _from_disk(d:Path,o:str,r:str,a:str,path:str,pattern:str,offset:int)->str:
     if a=='read':
         f=_safe(d,path)
         if not f:return f'github_repo failed: no such file {path}'
-        t=f.read_text(encoding='utf-8',errors='ignore');off=max(int(offset or 0),0);n=11777
+        t=_fa.clean(f.read_text(encoding='utf-8',errors='ignore'),path);off=max(int(offset or 0),0);n=11777
         if off==0:
             from amni.serve import fetch_cache as _fc;_fc.store(f'https://github.com/{o}/{r}/blob/{br}/{path}',path,t)
         return json.dumps({**m,'path':path,'total_chars':len(t),'offset':off,'next_offset':off+n if off+n<len(t) else None,'complete':off+n>=len(t),'content':t[off:off+n]},ensure_ascii=False)
@@ -94,7 +95,7 @@ def _from_disk(d:Path,o:str,r:str,a:str,path:str,pattern:str,offset:int)->str:
         if not pattern:return 'github_repo grep needs a pattern'
         rx=re.compile(pattern,re.I);hits=[]
         for x in [x for x in fs if _TEXT.search(x['path']) and x['size']<300000]:
-            hits+=[f"{x['path']}:{i}: {ln.strip()[:200]}" for i,ln in enumerate(_safe(d,x['path']).read_text(encoding='utf-8',errors='ignore').split('\n'),1) if rx.search(ln)]
+            hits+=[f"{x['path']}:{i}: {ln.strip()[:200]}" for i,ln in enumerate(_fa.clean(_safe(d,x['path']).read_text(encoding='utf-8',errors='ignore'),x['path']).split('\n'),1) if rx.search(ln)]
             if len(hits)>=77:break
         return json.dumps({**m,'pattern':pattern,'matches':hits[:77]},ensure_ascii=False)
     return json.dumps({**m,'path':path or '/','files':[f"{x['path']} ({x['size']} bytes)" for x in fs[:300]],'total_files':len(fs)},ensure_ascii=False)

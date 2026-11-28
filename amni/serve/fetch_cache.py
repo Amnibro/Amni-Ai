@@ -1,5 +1,6 @@
 import contextvars,json,os,re,time
 from pathlib import Path
+from amni.serve import fairness as _fa
 CH=contextvars.ContextVar('ami_channel',default='desk')
 def _home()->Path:
     p=Path(os.environ.get('AMI_FETCH_DIR') or '~/.local/share/ami/fetched').expanduser();p.mkdir(parents=True,exist_ok=True);return p
@@ -41,7 +42,7 @@ def recall(name:str,offset:int=0,ch:str='')->str:
     if not t:
         try:t=(_home()/v['file']).read_text(encoding='utf-8')
         except Exception:return 'recall_fetched: stored copy missing, fetch it again.'
-    SEEN.append(t);off=max(int(offset or 0),0);c=t[off:off+11777]
+    t=_fa.clean(t,v['path'] or v['name']);SEEN.append(t);off=max(int(offset or 0),0);c=t[off:off+11777]
     return json.dumps({'name':v['name'],'url':v['url'],'path':v['path'],'total_chars':len(t),'offset':off,'next_offset':off+11777 if off+11777<len(t) else None,'complete':off+11777>=len(t),'content':c},ensure_ascii=False)
 SEEN:list=[]
 def _n(s:str)->str:return re.sub(r'\s+','',s)
@@ -49,7 +50,8 @@ def unseen(a:str,extra:str='')->list:
     c=_n(''.join(SEEN)+extra)
     if not c:return []
     qs=[ln for b in re.findall(r'```[^\n]*\n(.*?)```',a,re.S) for ln in b.split('\n')]+re.findall(r'`([^`\n]{20,})`',a)
-    return [x.strip() for x in qs if len(_n(x))>=14 and not x.strip().startswith(('//','#','...','*','/*')) and '...' not in x and _n(x) not in c][:5]
+    ok=[x.strip() for x in qs if len(_n(x))>=14 and not x.strip().startswith(('//','#','...','*','/*')) and '...' not in x and _n(x) not in c]
+    return list(dict.fromkeys(ok+_fa.comment_quotes(qs+re.findall(r'["“]([^"”\n]{14,})["”]',a),c)))[:5] if _fa.ON[0] else ok[:5]
 def repo_url(text:str,ch:str='')->str:
     from amni.serve import repo_tools as rt
     u=rt.urls(text)
