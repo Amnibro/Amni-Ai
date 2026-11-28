@@ -192,19 +192,24 @@ class T(unittest.TestCase):
         from amni.serve import amni_gen_client as c
         os.environ.pop('AMNI_GEN_IMAGE_MODEL',None);c.MODE[0]='txt'
         s.assertEqual(c._image_model(),'moss')
-        data=tempfile.mkdtemp(prefix='ami-lora-');os.environ['AMI_DATA']=data
-        lr=c._loras()
-        s.assertEqual(len(lr),1);s.assertEqual(lr[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr[0]['multiplier'],1.0)
-        s.assertNotIn('pussy',str(lr).lower());s.assertNotIn('moss/loras',str(lr))
-        os.environ['AMNI_GEN_IMAGE_MODEL']='iris'
-        s.assertEqual(c._image_model(),'iris');s.assertEqual(c._loras(),[])
-        os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
-        c.MODE[0]='edit'
-        lr2=c._loras();c.MODE[0]='txt';os.environ.pop('AMI_DATA',None)
-        s.assertEqual(c._image_model(),'moss')
-        s.assertEqual(len(lr2),1);s.assertEqual(lr2[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr2[0]['multiplier'],1.0)
-        names=[x.name for x in (Path(data)/'loras-safe').glob('*')] if (Path(data)/'loras-safe').exists() else []
-        s.assertTrue(all('pussy' not in n.lower() and 'nsfw' not in n.lower() for n in names));s.assertEqual(names,['moss_image_sft_4step_v2.0.safetensors'])
+        with tempfile.TemporaryDirectory(prefix='ami-lora-') as data:
+            os.environ['AMI_DATA']=data
+            try:
+                lr=c._loras()
+                s.assertEqual(len(lr),1);s.assertEqual(lr[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr[0]['multiplier'],1.0)
+                s.assertNotIn('pussy',str(lr).lower());s.assertNotIn('moss/loras',str(lr))
+                os.environ['AMNI_GEN_IMAGE_MODEL']='iris'
+                s.assertEqual(c._image_model(),'iris');s.assertEqual(c._loras(),[])
+                os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
+                c.MODE[0]='edit'
+                lr2=c._loras();c.MODE[0]='txt'
+            finally:
+                os.environ.pop('AMI_DATA',None)
+            s.assertEqual(c._image_model(),'moss')
+            s.assertEqual(len(lr2),1);s.assertEqual(lr2[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr2[0]['multiplier'],1.0)
+            s.assertFalse((Path(data)/'loras-safe').exists())
+            names=[x.name for x in c._safe_lora_dir().glob('*')]
+            s.assertTrue(all('pussy' not in n.lower() and 'nsfw' not in n.lower() for n in names));s.assertEqual(names,['moss_image_sft_4step_v2.0.safetensors'])
 
     def test_named_character_safety_and_reply_bind(s):
         luca='blue and black anthropomorphic jackal Pokemon, red eyes, chest spike, paw spikes, fully furred, natural look with no clothing, not a human-bodied girl'

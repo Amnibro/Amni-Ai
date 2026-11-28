@@ -47,7 +47,7 @@ def _image_model()->str:
     if v:return v
     return 'moss'
 def _safe_lora_dir()->Path:
-    safe=_data()/'loras-safe';safe.mkdir(parents=True,exist_ok=True)
+    safe=Path(os.path.expanduser('~/.local/share/ami/loras-safe'));safe.mkdir(parents=True,exist_ok=True)
     try:os.chmod(safe,0o700)
     except OSError:pass
     return safe
