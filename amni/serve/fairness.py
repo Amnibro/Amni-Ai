@@ -11,8 +11,12 @@ WANT=re.compile(r'\b(?:fair\w*|odds|rng|rig\w*|house\s+edge|legit\w*|random\w*|p
 _CLAIM=re.compile(r'equal|fair|odds|chance|exactly|average|add(?:s)? up|probab|uniform|random|break-?even|expected|house|edge|rig',re.I)
 _IDX=re.compile(r'randomInt\([^;\n]*|Math\.floor\([^;\n]*Math\.random[^;\n]*|Math\.round\([^;\n]*Math\.random[^;\n]*|Math\.random\(\)[^;\n]*|\w*[Rr]andom\w*\([^;\n]*\)\s*%[^;\n]*|(?:readUInt32\w*|getRandomValues|randomBytes)\([^;\n]*%[^;\n]*')
 _PORT=re.compile(r'\b(?:re-?write|port(?:ing)?|translate|convert|implement)\b|\b(?:in|into|to)\s+(?:helium|goose|gold)\b',re.I)
+def asked(text:str)->str:
+    t=re.sub(r'(?ms)\[quote\].*?\[/quote\]','',str(text or ''),flags=re.I)
+    t=re.sub(r'(?m)^[ \t]*>[ \t]?.*\n?','',t)
+    return t.strip()
 def wants(text:str)->bool:
-    t=str(text or '')
+    t=asked(text)
     return bool(WANT.search(t) and not _PORT.search(t))
 def money(cents,places=2)->str:return f"USD {cents/100:,.{places}f}"
 def md(t:str)->str:return str(t or '').replace('$','\\$')
