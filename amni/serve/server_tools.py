@@ -3,12 +3,12 @@ from datetime import date,datetime
 from html.parser import HTMLParser
 from typing import Any,Dict,List
 from zoneinfo import ZoneInfo
-from amni.serve import atex_tools as _ax
+from amni.serve import atex_tools as _ax,helium_tools as _ht,stock_tools as _sk,ami_memory as _am,ami_self as _as,repo_tools as _rt,fetch_cache as _fc
 UA='Mozilla/5.0 (X11; Linux x86_64) AmniAI/1.0'
 _TZ=ZoneInfo('America/New_York')
 _OPS={ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul,ast.Div:operator.truediv,ast.FloorDiv:operator.floordiv,ast.Mod:operator.mod,ast.Pow:operator.pow,ast.USub:operator.neg,ast.UAdd:operator.pos}
-READ=['now','date_diff','calc','web_search','web_fetch','image_read','haven_list_channels','haven_read_messages']
-ALL=READ+['haven_post_message','haven_reply']
+READ=['now','date_diff','calc','web_search','web_fetch','github_repo','recall_fetched','stock_quote','self_info','image_read','helium_docs','helium_run','haven_list_channels','haven_read_messages']
+ALL=READ+['remember_fact','forget_fact','haven_post_message','haven_reply']
 def _f(n:str,d:str,p:Dict[str,Any],req:List[str])->Dict:return {'type':'function','function':{'name':n,'description':d,'parameters':{'type':'object','properties':p,'required':req}}}
 _S={'type':'string'};_I={'type':'integer'}
 SPECS={
@@ -17,7 +17,15 @@ SPECS={
 'calc':_f('calc','Evaluate a basic arithmetic expression (+ - * / // % ** and parentheses). Use this for numeric answers instead of guessing.',{'expression':_S},['expression']),
 'web_search':_f('web_search','Search the web. Returns titles, URLs and snippets.',{'query':_S,'limit':_I},['query']),
 'web_fetch':_f('web_fetch','Fetch a web page by URL and return its readable text. For image URLs, downloads raw image bytes and returns OCR text; never treats a downloaded image as a broken web page.',{'url':_S},['url']),
-'image_read':_f('image_read','Download an image by URL (Imgur direct i.imgur.com links, Haven /uploads with session) and return text found by OCR. Use this instead of web_fetch for pictures.',{'url':_S},['url']),
+'stock_quote':_f('stock_quote','Get a live stock quote from Yahoo Finance for a ticker symbol or company name (NVDA or NVIDIA): regular-session price and change, pre-market and after-hours price and change, and timestamps in Eastern time. Use this for any stock, ETF or index price instead of web_search.',{'symbol':_S},['symbol']),
+'github_repo':_f('github_repo','Read a public GitHub repository without auth. action tree lists files (optionally under path), read returns a file in complete chunks (use next_offset to continue until complete is true), grep searches every text file for a regex. Pass the repo or tree/blob URL. Use this, not web_fetch, to read code or find files such as a probabilities or config file.',{'url':_S,'action':_S,'path':_S,'pattern':_S,'offset':_I},['url']),
+'recall_fetched':_f('recall_fetched','Re-read a file or page that was fetched earlier in THIS channel, by name (for example wheel.js). Use it when the user refers to a file or link from earlier without pasting it again. Returns full chunks; continue with next_offset until complete is true.',{'name':_S,'offset':_I},['name']),
+'self_info':_f('self_info','Read live facts about yourself: the PC you run on, its CPU, RAM and GPU with VRAM use, your language model, vision model and context size. Call it before answering questions about your own hardware, model, size or speed; never guess.',{},[]),
+'remember_fact':_f('remember_fact','Store one short fact permanently so you can recite it in future answers. Owner only, and only when the owner explicitly asks you to remember, learn or note something in this very message; never call it on your own.',{'text':_S},['text']),
+'forget_fact':_f('forget_fact','Remove remembered facts matching a phrase or id (or all). Owner only, and only when the owner explicitly asks you to forget or remove something in this very message; never call it on your own.',{'query':_S},['query']),
+'image_read':_f('image_read','Download an image by URL (Imgur direct i.imgur.com links, Haven /uploads with session) and return a vision-model description plus the text found by OCR. Optionally pass a question about the picture. Use this instead of web_fetch for pictures.',{'url':_S,'question':_S},['url']),
+'helium_docs':_f('helium_docs','Search the local knowledge base of the real Helium, Gold and helium-graphics docs, stdlib and working examples. Call this with keywords before writing Helium, Goose or Gold code, and never invent syntax or commands.',{'query':_S},['query']),
+'helium_run':_f('helium_run','Compile and run code in a sandbox (7 second limit, no network) with the real compiler. lang is helium (default), goose, python, c or cpp. Returns ok and the output or the compiler error. Run your code with it and fix errors before you show code.',{'code':_S,'lang':_S,'args':_S},['code']),
 'haven_list_channels':_f('haven_list_channels','List the Haven channels you can read and post in.',{},[]),
 'haven_read_messages':_f('haven_read_messages','Read recent messages in a Haven channel (name or code).',{'channel':_S,'limit':_I},['channel']),
 'haven_post_message':_f('haven_post_message','Post a new message in a Haven channel (name or code).',{'channel':_S,'text':_S},['channel','text']),
@@ -104,15 +112,21 @@ def ocr_bytes(raw:bytes)->str:
     finally:
         try:os.remove(path)
         except OSError:pass
-def image_read(url:str)->str:
+VL_ASK='Describe this image in two or three sentences. Then transcribe any visible text exactly, and if it shows a math problem or equation, write the problem out.'
+def vl_read(raw:bytes,kind:str,ask:str='')->str:
+    import base64,requests
+    try:return str(requests.post(os.environ.get('AMI_VISION_URL','http://127.0.0.1:8798')+'/v1/chat/completions',json={'messages':[{'role':'user','content':[{'type':'image_url','image_url':{'url':f'data:{kind};base64,'+base64.b64encode(raw).decode()}},{'type':'text','text':ask or VL_ASK}]}],'max_tokens':400,'temperature':0.1},timeout=77).json()['choices'][0]['message']['content']).strip()
+    except Exception:return ''
+def _described(url:str,raw:bytes,kind:str,ask:str='')->str:
+    cap=vl_read(raw,kind,ask);txt=ocr_bytes(raw)
+    return json.dumps({'url':url,'type':kind,'bytes':len(raw),'vision_description':cap or '(vision model unavailable)','ocr_text':txt or '(no text found by OCR)'},ensure_ascii=False)
+def image_read(url:str,question:str='')->str:
     err=''
     for u in _image_candidates(url):
         try:raw,ct=_get_image(u)
         except Exception as e:err=f'{type(e).__name__}: {str(e)[:200]}';continue
         kind=_img_kind(raw,ct)
-        if not kind:continue
-        txt=ocr_bytes(raw)
-        return json.dumps({'url':u,'type':kind,'bytes':len(raw),'text':txt or '(no text found in image)'},ensure_ascii=False)
+        if kind:return _described(u,raw,kind,question)
     return f'image_read failed: could not download image bytes from {url}'+(f' ({err})' if err else '')
 def _ddgs(query:str,k:int)->List[Dict[str,str]]:
     try:
@@ -131,10 +145,9 @@ def web_search(query:str,limit:int=7)->str:
     return json.dumps(rows,ensure_ascii=False) if rows else 'No results.'
 def web_fetch(url:str,query:str='')->str:
     if _looks_image_url(url):return image_read(url)
+    if _rt.is_repo_url(url):return _rt.github_repo(url)
     raw,ct=_get(url)
-    if _img_kind(raw,ct):
-        txt=ocr_bytes(raw)
-        return json.dumps({'url':url,'type':_img_kind(raw,ct),'bytes':len(raw),'text':txt or '(no text found in image)'},ensure_ascii=False)
+    if _img_kind(raw,ct):return _described(url,raw,_img_kind(raw,ct))
     if 'html' not in (ct or '') and 'xml' not in (ct or ''):return (raw.decode('utf-8','ignore') if (ct or '').startswith('text') or 'json' in (ct or '') else f'Non-text content ({ct}).')[:17000]
     h=raw.decode('utf-8','ignore');p=_Text();p.feed(h)
     try:import trafilatura;txt=trafilatura.extract(h,include_tables=True,include_comments=False) or ''
@@ -145,19 +158,28 @@ def execute(name:str,args:Dict[str,Any],allow:List[str],query:str='',call_id:str
     if name not in allow:return f'Tool {name} is not allowed for this request.'
     try:
         from amni.serve import haven_ami as _h
-        fn={'now':lambda a:now(),'date_diff':lambda a:date_diff(a.get('end',''),a.get('start') or ''),'calc':lambda a:calc(a.get('expression','')),'web_search':lambda a:web_search(a.get('query',''),a.get('limit') or 7),'web_fetch':lambda a:web_fetch(a.get('url',''),query),'image_read':lambda a:image_read(a.get('url','')),'haven_list_channels':lambda a:_h.client().list_channels(),'haven_read_messages':lambda a:_h.client().read(a.get('channel',''),a.get('limit') or 17),'haven_post_message':lambda a:_h.client().post(a.get('channel',''),a.get('text','')),'haven_reply':lambda a:_h.client().post(a.get('channel',''),a.get('text',''),int(a.get('message_id') or 0) or None)}[name]
+        fn={'now':lambda a:now(),'date_diff':lambda a:date_diff(a.get('end',''),a.get('start') or ''),'calc':lambda a:calc(a.get('expression','')),'web_search':lambda a:web_search(a.get('query',''),a.get('limit') or 7),'web_fetch':lambda a:web_fetch(a.get('url',''),query),'self_info':lambda a:_as.info(),'recall_fetched':lambda a:_fc.recall(a.get('name',''),a.get('offset') or 0),'github_repo':lambda a:_rt.github_repo(a.get('url',''),a.get('action') or '',a.get('path') or '',a.get('pattern') or '',a.get('offset') or 0),'remember_fact':lambda a:_am.remember(a.get('text','')),'forget_fact':lambda a:_am.forget(a.get('query','')),'stock_quote':lambda a:_sk.quote(a.get('symbol','')),'image_read':lambda a:image_read(a.get('url',''),a.get('question') or ''),'helium_docs':lambda a:_ht.docs(a.get('query','')),'helium_run':lambda a:_ht.run(a.get('code',''),a.get('lang') or 'helium',a.get('args') or ''),'haven_list_channels':lambda a:_h.client().list_channels(),'haven_read_messages':lambda a:_h.client().read(a.get('channel',''),a.get('limit') or 17),'haven_post_message':lambda a:_h.client().post(a.get('channel',''),a.get('text','')),'haven_reply':lambda a:_h.client().post(a.get('channel',''),a.get('text',''),int(a.get('message_id') or 0) or None)}[name]
         out=fn(args or {});out=out if isinstance(out,str) else json.dumps(out,ensure_ascii=False)
     except Exception as e:out=f'Tool {name} failed: {type(e).__name__}: {str(e)[:300]}'
-    return _ax.shrink(name,out,call_id,query) if _ax.on() else out[:int(os.environ.get('AMNI_TOOL_MAX_CHARS','17000'))]
+    return out[:24777] if name in ('github_repo','helium_run','recall_fetched') else (_ax.shrink(name,out,call_id,query) if _ax.on() else out[:int(os.environ.get('AMNI_TOOL_MAX_CHARS','17000'))])
 def _args(s):
     return json.loads(s) if isinstance(s,str) and s.strip() else (s or {})
 def _apply(tcs,allow,q,msgs,trace,seen):
+    n=0
     for tc in tcs:
         fn=tc.get('function') or {};a=_args(fn.get('arguments'));sig=(fn.get('name'),json.dumps(a or {},sort_keys=True,default=str))
         yield ('tool',{'tool':fn.get('name'),'args':a})
         out='This exact tool call was already run. Use the earlier result instead of calling it again.' if sig in seen else execute(fn.get('name',''),a,allow,q,tc.get('id') or '')
-        if sig not in seen:seen.add(sig)
+        n+=sig not in seen;seen.add(sig)
         trace.append({'tool':fn.get('name'),'args':a,'chars':len(out)});msgs.append({'role':'tool','tool_call_id':tc.get('id'),'content':out});yield ('tool_done',trace[-1])
+    return n
+def _flat(msgs):
+    names={};out=[];res=[]
+    for m in msgs:
+        if m.get('role')=='assistant' and m.get('tool_calls'):names.update({tc.get('id'):f"{(tc.get('function') or {}).get('name')}({str((tc.get('function') or {}).get('arguments'))[:200]})" for tc in m['tool_calls']})
+        elif m.get('role')=='tool':res+=[] if str(m.get('content')).startswith('This exact tool call') else [f"[{names.get(m.get('tool_call_id'),'tool')}]\n{str(m.get('content'))[:12777]}"]
+        else:out.append(m)
+    return out+[{'role':'user','content':('Tool results already fetched (do not call tools again):\n\n'+'\n\n'.join(res)[-27777:]+'\n\n' if res else '')+'Now answer the question above in plain text using these results. Put code in fenced blocks and include every part that was asked for. Do not write tool_call or function tags.'}]
 def _sse_round(b:Dict[str,Any]):
     from amni.serve import gguf_runtime as _gr
     from amni.serve.tool_protocol import leaks_tool_markup
@@ -181,20 +203,20 @@ def _sse_round(b:Dict[str,Any]):
 def events(body:Dict[str,Any],stream:bool=False):
     from amni.serve import gguf_runtime as _gr
     from amni.serve.tool_protocol import FALLBACK,leaks_tool_markup,strip_tool_calls
-    allow=allowed(body.get('amni_tools'));specs=[SPECS[n] for n in allow];msgs=list(body.get('messages') or []);trace=[];rounds=int(os.environ.get('AMNI_TOOL_ROUNDS','7'));t_dec=float(os.environ.get('AMNI_TOOL_TEMP','0.17'));seen=set();r={};m={};tcs=[]
+    allow=allowed(body.get('amni_tools'));specs=[SPECS[n] for n in allow];msgs=list(body.get('messages') or []);trace=[];rounds=int(os.environ.get('AMNI_TOOL_ROUNDS','7'));t_dec=float(os.environ.get('AMNI_TOOL_TEMP','0.17'));seen=set();r={};m={};tcs=[];done=False
     q=next((str(m.get('content') or '') for m in reversed(msgs) if isinstance(m,dict) and m.get('role')=='user'),'')
     for i in range(rounds+1):
         last=i==rounds
         b={**body,'messages':msgs,'temperature':(body.get('temperature') if last or not specs else t_dec),**({'tools':specs} if specs and not last else {}),'amni_atex':False}
         r=(yield from _sse_round(b)) if stream else _gr.chat_tools(b);m=(r.get('choices') or [{}])[0].get('message') or {};tcs=list(m.get('tool_calls') or [])
         if tcs and not last:
-            msgs.append({'role':'assistant','content':strip_tool_calls(m.get('content') or '') or '','tool_calls':tcs});yield from _apply(tcs,allow,q,msgs,trace,seen);continue
+            msgs.append({'role':'assistant','content':strip_tool_calls(m.get('content') or '') or '','tool_calls':tcs});done=True
+            if (yield from _apply(tcs,allow,q,msgs,trace,seen)):done=False;continue
         break
     raw=str(m.get('content') or '');text=strip_tool_calls(raw) or ''
     if tcs or leaks_tool_markup(raw) or leaks_tool_markup(text):
-        if tcs:
-            msgs.append({'role':'assistant','content':text,'tool_calls':tcs});yield from _apply(tcs,allow,q,msgs,trace,seen)
-        b={**body,'messages':msgs+[{'role':'user','content':'Answer in plain text only. Do not write tool_call or function tags.'}],'temperature':body.get('temperature',0.7),'amni_atex':False}
+        if tcs and not done:msgs.append({'role':'assistant','content':text,'tool_calls':tcs});yield from _apply(tcs,allow,q,msgs,trace,seen)
+        b={**body,'messages':_flat(msgs),'temperature':body.get('temperature',0.7),'amni_atex':False}
         r=(yield from _sse_round(b)) if stream else _gr.chat_tools(b);m=(r.get('choices') or [{}])[0].get('message') or {};raw=str(m.get('content') or '');text=strip_tool_calls(raw) or '';tcs=list(m.get('tool_calls') or [])
         if tcs or leaks_tool_markup(raw) or leaks_tool_markup(text) or not text:text=FALLBACK;m['content']=text;m.pop('tool_calls',None)
         else:m['content']=text

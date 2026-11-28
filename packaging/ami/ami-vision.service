@@ -1,0 +1,10 @@
+[Unit]
+Description=Ami vision (Qwen2.5-VL 3B Q4_K_M plus mmproj, Vulkan on RX 9060 XT, 127.0.0.1 only)
+After=ami-llama.service
+[Service]
+Environment=GGML_VK_VISIBLE_DEVICES=0
+ExecStart=%h/.local/share/ami-llama/llama-b12818/llama-server -m %h/ai/models/ami-vision/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf --mmproj %h/ai/models/ami-vision/mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf -c 6144 -ngl 99 -fa on -np 1 --image-min-tokens 1024 --image-max-tokens 1536 --host 127.0.0.1 --port 8798
+Restart=on-failure
+RestartSec=7
+[Install]
+WantedBy=default.target
