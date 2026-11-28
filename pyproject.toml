@@ -27,3 +27,5 @@ Issues = "https://github.com/Amnibro/Amni-Ai/issues"
 [tool.setuptools.packages.find]
 include = ["amni*"]
 exclude = ["tests*","docs*","backups*","experiences*","data*","models*","downloaded_models*","bakes*","logs*","ptex_hf*","hf_cache*","textures*","checkpoints*","eval_reports*","full_lexicon_atlas*","learnings*","archive*","examples*","environment_files*","node_modules*"]
+[tool.setuptools.package-data]
+"amni.serve" = ["*.md","kb/**"]

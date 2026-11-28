@@ -42,7 +42,11 @@ def build_kb()->str:
     for i,f in enumerate(sorted(f for f in (o/'samples').glob('*.goose') if f.stat().st_size<9000)[:27]):shutil.copy(f,s/'goose'/f'sample_{i}_{f.name}')
     pr=Path(_p('AMI_HELIUM_PRIMER','~/ai/Language/helium-run/primer.md'))
     if pr.is_file():cp(pr.parent,'helium','primer.md')
-    return subprocess.run([_atex(),'init',str(s),'--atex-dir',kb_dir()],capture_output=True,text=True,timeout=170).stdout.strip()
+    out=subprocess.run([_atex(),'init',str(s),'--atex-dir',kb_dir()],capture_output=True,text=True,timeout=170).stdout.strip()
+    try:
+        from amni.serve.kb_tools import seed as _seed;_seed()
+    except Exception:pass
+    return out
 def _sandbox(d:str)->list:
     r=_roots();b=['bwrap','--unshare-all','--die-with-parent','--new-session','--ro-bind','/usr','/usr','--symlink','usr/bin','/bin','--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64','--ro-bind','/etc','/etc']
     for k in ('helium','goose'):b+=['--ro-bind',r[k],r[k]]

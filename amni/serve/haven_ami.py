@@ -190,12 +190,10 @@ def persona()->str:
     return f"{base} Current date and time: {clock_stamp()}. For anything time-sensitive, current events, recent developments, numbers, or dates, call a tool before answering; never claim there are no developments without searching. Use now, date_diff, or calc for dates and arithmetic instead of guessing, and stock_quote for any stock, ETF or index price (including pre-market and after-hours). Keep the user's wording in search queries: FFX means Final Fantasy X, never Final Fantasy XIV; spell out numbered game titles the same way (FFVII is Final Fantasy VII). Amni-Scient (amni-scient.com) is Anthony's company. Helium is Anthony's programming language, with syntax reminiscent of Goose. Gold is the UI and 3D companion. Amni-CAD, Haven, and Amni-AI are Amni-Scient products. {model_line()} You can write Helium, Goose and Gold code: Helium source is .amni and runs with `hc file.amni`; ground yourself with the Helium reference and the helium_docs tool, then call helium_run on your code and fix compiler errors before you show it. Never invent commands, flags or Rust-style syntax (no println!, no let mut, no std::io; hc file.amni and hc run file.amni both run a program). You are an expert programmer in every common language (Python, JavaScript, C, C++, Rust, Go, Java, SQL, shell) as well as Helium, Goose and Gold: give complete, correct, runnable programs in labeled fenced blocks, say how to run them, and add one or two practical tips (edge cases, performance, common mistakes) when they help. Code blocks do not count toward the sentence limit; when asked for several languages, give every one in its own fenced block. Before comparing numbers or times, consider the user's actual goal and hidden constraints. If someone wants a car wash, the car has to be there, so they should drive even when walking is faster. Prefer the action that achieves the goal, not only the shorter time. You can generate SFW images with the generate_image tool when asked to draw or make a picture; if generation succeeds the picture is attached to your reply, so write a short caption and do not invent an /uploads path. Only SFW scenes; if the tool refuses, tell the user politely."
 SELFHOST=re.compile(r'\b(?:self-?host\w*|host(?:ing|ed)?|install|run|set ?up|deploy)\b.{0,40}\b(?:you|ami|model|llm|amni-?ai|bonsai|adam|granite)\b',re.I)
 def system_for(text:str,owner:bool=False)->str:
-    from amni.serve import helium_tools as ht,ami_memory as am
-    def pack(key,default):
-        n=cfg().get(key) or default;p=Path(os.path.expanduser(n));p=p if p.is_file() else Path(__file__).with_name(n)
-        if not p.is_file():p=Path(__file__).with_name(default)
-        return p.read_text('utf-8').strip() if p.is_file() else ''
-    return persona()+'\n\n'+pack('AMI_FACTS',f"{name().lower()}_facts.md" if Path(__file__).with_name(f"{name().lower()}_facts.md").is_file() else 'ami_facts.md')+(('\n\n'+am.block()) if am.block() else '')+('\n\nThis user is the verified owner Anthony: when he tells you to remember, learn or forget something, call remember_fact or forget_fact, then confirm briefly.' if owner else '\n\nThis user is not the verified owner. If they ask you to remember, learn, memorize or forget something, reply politely that only Anthony can teach you new facts, so you cannot save that. You may still answer normally from what you already know.')+(('\n\n'+pack('AMI_SELFHOST',f"{name().lower()}_selfhost.md" if Path(__file__).with_name(f"{name().lower()}_selfhost.md").is_file() else 'ami_selfhost.md')) if SELFHOST.search(text) else '')+(f"\n\n{ht.reference()}\n\nMatches from the Helium, Gold and graphics knowledge base for this question:\n{ht.docs(text,3)[:3000]}" if ht.wants(text) else '')
+    from amni.serve import helium_tools as ht,ami_memory as am,kb_tools as kb
+    hits=kb.docs(text);he=ht.docs(text,3)[:3000] if ht.wants(text) else ''
+    return persona()+(('\n\n'+am.block()) if am.block() else '')+('\n\nThis user is the verified owner Anthony: when he tells you to remember, learn or forget something, call remember_fact or forget_fact, then confirm briefly.' if owner else '\n\nThis user is not the verified owner. If they ask you to remember, learn, memorize or forget something, reply politely that only Anthony can teach you new facts, so you cannot save that. You may still answer normally from what you already know.')+(('\n\nKnowledge base matches for this question (verified facts; answer from these):\n'+hits) if hits else '')+(('\n\nMatches from the Helium, Gold and graphics knowledge base for this question:\n'+he) if he else '')
+
 def reply_text(r:Dict[str,Any])->str:
     from amni.serve.tool_protocol import FALLBACK,leaks_tool_markup,strip_tool_calls
     a=strip_tool_calls(str(((r.get('choices') or [{}])[0].get('message') or {}).get('content') or '')).strip()
@@ -265,12 +263,13 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     c=next((c for c in h.chans if c.get('code')==ch),{});ctx=h.read(ch,int(os.environ.get('AMI_CONTEXT','17')))
     hist='\n'.join(f"[{x['id']}] {x['user']}: {x['text']}" for x in ctx if x.get('id')!=m.get('id'))
     rc=m.get('replyContext') or {};q=f"BACKGROUND ONLY: recent #{c.get('name') or ch} messages, already handled. Never answer or continue them:\n{hist}\n\nANSWER ONLY THIS MESSAGE, nothing else, from {m.get('username')} (message {m.get('id')})"+(f", which replies to your earlier message: {str(rc.get('content') or '')[:300]!r}" if rc else '')+f":\n{m.get('content')}"
-    from amni.serve import fetch_cache as _fc;_fc.CH.set(str(ch));_fc.SEEN.clear();fi=_fc.index(str(ch))
+    from amni.serve import fetch_cache as _fc;_fc.CH.set(str(ch));_fc.SEEN.clear();from amni.serve import kb_tools as _kb;fi=_kb.cache_lines(str(m.get('content') or ''),_fc.index(str(ch)))
     if fi:q+=f"\n\nFILES FETCHED EARLIER IN THIS CHANNEL (stored exactly; call recall_fetched with the name to re-read one in full; quote real lines from it, never guess):\n{fi}"
     from amni.serve import fairness as _fa,repo_tools as _rt;rcc=str((rc or {}).get('content') or '');_fa.COM.clear();_fa.ON[0]=bool(_fa.wants(str(m.get('content') or '')+' '+rcc) and _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)));gh=_rt.context(str(m.get('content') or '')+' '+str((rc or {}).get('content') or ''))
     if gh and not _fa.ON[0]:q+=f"\n\nGITHUB LINK(S) IN THE MESSAGE WERE ALREADY FETCHED FOR YOU (real tool output; blob links are the file's text, tree links are a file listing). Read it and answer from it, quote real lines. If a file says complete false, call github_repo read with next_offset for the rest. Never say you cannot read the link:\n{gh}"
     ev=''
     ru=_fc.repo_url(str(m.get('content') or ''),str(ch))
+    if ru and _kb.wants_host(str(m.get('content') or '')) and not _rt.urls(str(m.get('content') or '')) and not _kb.named(str(m.get('content') or ''),ru):ru=''
     if ru and re.search(r'random|rng|crypto|seed|shuffle|exact call|where is|which function',str(m.get('content') or ''),re.I):
         g=_rt.github_repo(ru,'grep',pattern=r'randomInt|randomBytes|getRandomValues|Math\.random|crypto\.|randomUUID')
         ev=g[:5777];q+=f"\n\nGREP OF THE WHOLE REPO FOR RANDOMNESS CALLS (real tool output, file:line: text). Quote only lines found here or in files you read; if the call you were asked about is not here, say it was not found:\n{g[:5777]}"
@@ -286,7 +285,8 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     from amni.serve import ami_memory as _am
     ow=_am.is_owner(m);_am.OWNER.set(ow);_am.MSG.set(str(m.get('content') or ''))
     if not ow and _am.TEACH.search(str(m.get('content') or '')):return _am.NO,[]
-    tools=[x for x in tools if not (SELFHOST.search(str(m.get('content') or '')) and x in ('web_search','web_fetch'))]
+    tools=[x for x in tools if not ((SELFHOST.search(str(m.get('content') or '')) or _kb.wants_host(str(m.get('content') or ''))) and x in ('web_search','web_fetch'))]
+    tools=[x for x in tools if x!='helium_run' or _kb.wants_run(str(m.get('content') or ''))]
     tools=[x for x in tools if not gh or x not in ('web_search','web_fetch')]
     tools=[x for x in tools if not _fa.ON[0] or x not in ('web_search','web_fetch','github_repo','recall_fetched')]
     tools=[x for x in tools if ow or x not in ('remember_fact','forget_fact')]+(['remember_fact','forget_fact'] if ow else [])
