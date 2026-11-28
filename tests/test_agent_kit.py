@@ -84,4 +84,52 @@ class T(unittest.TestCase):
         fixed='The free wheel has 20 equal slices, each about 5% per spin.'
         s.assertEqual(fa.defer(bad,None,lambda ms:{'choices':[{'message':{'content':fixed}}]},[{'role':'system','content':'x'}],'ami'),fixed)
         s.assertEqual(fa.defer(fixed,None,None,None,'ami'),fixed)
+    def test_privacy_filter_and_persona(s):
+        import os,tempfile
+        from amni.serve import priv_out as po,haven_ami as ha
+        f=tempfile.NamedTemporaryFile('w',delete=False);f.write('SecretFirst\tAmnibro\nSecretLast\tAmnibro\nsecretlogin\tthe host\n');f.close();os.environ['AMI_PRIV_FILE']=f.name;os.environ['AMI_NAME']='Ami'
+        out=po.scrub("Hey SecretFirst! I'm Rikku, and I've got your back. Ask secretlogin on SecretLast's box.")
+        s.assertNotIn('SecretFirst',out);s.assertNotIn('SecretLast',out);s.assertNotIn('Rikku',out,out);s.assertNotIn('secretlogin',out.lower());s.assertIn('Amnibro',out);s.assertIn('Ami',out);s.assertTrue(po.check(out));s.assertFalse(po.check("I'm Rikku"))
+        os.environ.pop('AMI_PRIV_FILE',None)
+    def test_topic_routing_skips_other_games(s):
+        from amni.serve import haven_ami as ha
+        s.assertFalse(ha.about_wheel("why y'all talkin about Havoc wheel when I ask about 007 AUF"))
+        s.assertFalse(ha.about_havoc("why y'all talkin about Havoc wheel when I ask about 007 AUF"))
+        s.assertFalse(ha.about_wheel('what is golden accuracy in agent under fire'))
+        s.assertFalse(ha.about_havoc('what is golden accuracy* in agent under fire'))
+        s.assertFalse(ha.about_wheel('he wasnt talking about havoc'))
+        s.assertFalse(ha.about_havoc("he wasn't talking about havoc"))
+        s.assertFalse(ha.about_wheel('what is a ghost in Phasmophobia'))
+        s.assertTrue(ha.about_wheel('is the havoc wheel fair?'))
+        s.assertTrue(ha.about_havoc('@Adam can you play with havoc'))
+        s.assertFalse(ha.about_wheel('@Adam can you play with havoc'))
+    def test_junk_command_rejected(s):
+        h=H({});hp.bind(h,'bots',{'content':'@Adam can you play with havoc','user_id':3},False)
+        s.assertIn('not an allowed',hp.play('hello','bots'));s.assertEqual(h.posted,[])
+        s.assertIn('not an allowed',hp.play('hello world','bots'));s.assertEqual(h.posted,[])
+    def test_havoc_gif_not_read(s):
+        from amni.serve import haven_ami as ha
+        s.assertTrue(ha.from_havoc({'username':'havoc','content':'https://x/jackpot.gif'}))
+        s.assertTrue(ha.from_havoc({'username':'amnibro','content':'wow','replyContext':{'username':'havoc','content':'gif'}}))
+        s.assertEqual(ha.image_context({'username':'havoc','content':'https://i.imgur.com/x.gif'}), '')
+    def test_weather_graceful(s):
+        from amni.serve import server_tools as st
+        # force failure by pointing at a blocked host via monkeypatch
+        def boom(*a,**k):raise OSError('ssrf_blocked: test')
+        real=st.weather
+        import amni.serve.code_safety as cs
+        old=cs.safe_urlopen;cs.safe_urlopen=boom
+        try:s.assertIn("can't reach weather",st.weather('Albany').lower())
+        finally:cs.safe_urlopen=old
+    def test_lang_retry_then_admit(s):
+        from amni.serve import lang_reply as lr
+        s.assertTrue(lr.ok('这是中文。','zh','hello'))
+        s.assertTrue(lr.ok('Это русский текст.','ru','hello'))
+        s.assertIn("can't reliably",lr.polish([],'hello','Now chinese','hello',lambda ms:{'choices':[{'message':{'content':'hello'}}]}).lower())
+        s.assertEqual(lr.polish([],'hello','Now russian','hello',lambda ms:{'choices':[{'message':{'content':'Это перевод.'}}]}),'Это перевод.')
+    def test_normal_path_compacts(s):
+        from amni.serve import agent_loop as lp
+        msgs=[{'role':'system','content':'s'},{'role':'user','content':'GOAL x'}]+[{'role':'user','content':'OBSERVATION '+('z'*400)} for _ in range(12)]+[{'role':'user','content':'q'}]
+        out,mem=lp.compact(msgs,200,keep=2)
+        s.assertTrue(mem or any('WORKING MEMORY' in m['content'] for m in out));s.assertLess(lp.tokens(out),lp.tokens(msgs))
 if __name__=='__main__':unittest.main()

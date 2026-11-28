@@ -26,7 +26,7 @@ def ok(text:str,lang:str,src:str)->bool:
     if admitted(t) and not copied(t,src):return True
     if copied(t,src):return False
     pat=SCRIPT.get(lang)
-    if pat:return len(re.findall(pat,t))>=7
+    if pat:return len(re.findall(pat,t))>=2
     return bool(t.strip())
 def sorry(lang:str)->str:
     lab=LABEL.get(lang,lang or 'that language')

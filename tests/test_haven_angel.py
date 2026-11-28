@@ -14,7 +14,7 @@ class T(unittest.TestCase):
     def test_ami_defaults(s):
         os.environ['AMI_NAME']='Ami'
         s.assertEqual(ha.name(),'Ami');s.assertEqual(ha.peers(),{'adam'})
-        s.assertIn('Bonsai 27B',ha.model_line());s.assertNotIn('Granite',ha.model_line())
+        s.assertIn('Amni-AI',ha.model_line());s.assertIn('not in the cloud',ha.model_line());s.assertNotIn('Llama 3',ha.model_line());os.environ['AMI_MODEL_LINE']='You run on UniqueAmiModel';s.assertIn('UniqueAmiModel',ha.model_line());os.environ.pop('AMI_MODEL_LINE',None)
         h=FakeH('Ami',10);m={'user_id':7,'username':'bo0sted','content':'@Ami hello','replyContext':{}}
         s.assertTrue(ha.addressed(h,m))
         s.assertFalse(ha.addressed(h,{'user_id':7,'username':'bo0sted','content':'@Adam hello','replyContext':{}}))
@@ -23,7 +23,7 @@ class T(unittest.TestCase):
     def test_adam_defaults(s):
         os.environ['AMI_NAME']='Adam'
         s.assertEqual(ha.name(),'Adam');s.assertEqual(ha.peers(),{'ami'})
-        s.assertIn('Granite 4.2 3B',ha.model_line());s.assertNotIn('Bonsai',ha.model_line())
+        os.environ['AMNI_GGUF_URL']='http://127.0.0.1:8807';s.assertIn('Amni-AI',ha.model_line());s.assertIn('not in the cloud',ha.model_line());s.assertNotIn('Bonsai',ha.model_line());os.environ['AMI_MODEL_LINE']='You run on UniqueAdamModel';s.assertIn('UniqueAdamModel',ha.model_line());os.environ.pop('AMI_MODEL_LINE',None);os.environ.pop('AMNI_GGUF_URL',None)
         h=FakeH('Adam',1101)
         s.assertTrue(ha.addressed(h,{'user_id':7,'username':'bo0sted','content':'@Adam hello','replyContext':{}}))
         s.assertTrue(ha.addressed(h,{'user_id':7,'username':'bo0sted','content':'Adam, is the wheel fair?','replyContext':{}}))

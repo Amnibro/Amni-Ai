@@ -45,7 +45,9 @@ def validate(bot:str='',now:float=0.0,recheck=None)->list:
 def render(bot:str='')->str:
     r=root(bot);src=r/'src';src.mkdir(exist_ok=True);d=load(bot)
     (src/'learned.md').write_text(''.join(f"--- ::{k}\n{k}: {f['value']} (tier {f['tier']}, confirmed {f['confirmations']}x, contradicted {f['contradictions']}x, source {f['source']})\n" for k,f in sorted(d.items())),'utf-8')
-    try:return subprocess.run([os.environ.get('AMI_ATEX_BIN') or os.path.expanduser('~/.local/bin/atex'),'init',str(src),'--atex-dir',str(r/'kb')],capture_output=True,text=True,timeout=77).stdout.strip()
+    try:
+        out=subprocess.run([os.environ.get('AMI_ATEX_BIN') or os.path.expanduser('~/.local/bin/atex'),'init',str(src),'--atex-dir',str(r/'kb')],capture_output=True,text=True,timeout=77).stdout.strip()
+        from amni.serve.kb_tools import drop_global;drop_global(r/'kb');return out
     except Exception as e:return f'atex init failed: {type(e).__name__}'
 def lookup(query:str,bot:str='',k:int=7,prefix:str='')->list:
     q=set(re.findall(r'[a-z0-9]+',str(query or '').lower()));d=load(bot)
