@@ -1,5 +1,5 @@
 HELIUM REFERENCE (real compiler hc 0.7; source files end in .amni; it is NOT Rust)
-- Run: `hc file.amni` (compiles and runs). Check only: `hc check file.amni`. Executable: `hc build file.amni -o out`. Program arguments go after `--`: `hc file.amni -- 10`. `hc run file.amni` is the same as `hc file.amni`. `-DNAME=V` is a real runtime-define option, but pass inputs as program arguments after `--` and read them with args().
+- Run: `hc file.amni` (compiles and runs). Check only: `hc check file.amni`. Executable: `hc build file.amni -o out`. WebAssembly: `hc build --web file.amni -o out.wasm` writes `out.wasm` and `helium.js`. Program arguments go after `--`: `hc file.amni -- 10`. `hc run file.amni` is the same as `hc file.amni`. `-DNAME=V` is a real runtime-define option, but pass inputs as program arguments after `--` and read them with args().
 - Statements end in `;`, blocks use braces, `//` comments. `import std;` is implicit; add `import os;` (args() arg_count() read_file) or `import math;` (sqrt sin cos pow floor PI).
 - Types are written WITHOUT a colon and results WITHOUT an arrow: `fn f(a int, b real) int`, `struct P { x real, y real }`, `var n int = 0;`. Types: int=i64 uint=u64 byte=u8 real=f64 bool i32 u32 f32.
 - `let x = 1;` is immutable, `var x = 1;` is mutable. The last expression of a block is its value, so `fn sq(x int) int { x * x }` needs no return. `return v;` also works.
@@ -23,6 +23,6 @@ fn main() {
 	for i in 0..n { print("F(", i, ") = ", fib(i)); }
 }
 ```
-- Graphics and UI live in modules `gfx` and `ui` (import gfx; import ui;), for example `ui::Context`, `gfx::Texture`, `gfx::mouse_pos()`. Never invent their functions; call helium_docs first.
+- Graphics and UI live in modules `gfx` and `ui` (import gfx; import ui;), for example `ui::Context`, `gfx::Texture`, `gfx::mouse_pos()`. Never invent their functions; call helium_docs first. Amni-Gen is an image generator, not a Helium or WebAssembly toolchain.
 GOOSE (github.com/aardappel/goose, compiler `goose file.goose`): same as Helium except types use a colon and results an arrow, and ints are i64: `fn fib(n: int) -> int { var a = 0; var b = 1; for i in 0..n { let c = a + b; a = b; b = c; } a }`, `fn main() { for i in 0..10 { print(fib(i), " "); } }`. In Goose use a fixed n instead of command-line arguments; do not copy Helium's args() code into Goose.
-GOLD is plain English that compiles to Helium: header `use <pack>`, `into <file>`, then one dense English paragraph per function, built with `gold build f.gold`; it is not a programming syntax.
+GOLD is plain English that compiles to Helium: header `use <pack>`, `into <file>`, then one dense English paragraph per function, built with `gold build f.gold`; it writes Helium, not wasm, and there is no `gold build f.gold -o out.wasm`. It is not a programming syntax.
