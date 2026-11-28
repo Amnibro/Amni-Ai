@@ -1,4 +1,5 @@
-import os,unittest
+import json,os,stat,tempfile,time,unittest
+from pathlib import Path
 from amni.serve import haven_policy as hp,haven_ami as ha,image_gen,gen_safety
 PNG=b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82'
 class FakeH:
@@ -78,4 +79,90 @@ class T(unittest.TestCase):
         os.environ['AMNI_GEN_IMAGE_MODEL']='moss';_,mf=c._assets()
         s.assertIn('MOSS-Image',str(mf['--diffusion-model']));s.assertNotIn('--lora-model-dir',mf)
         os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
+
+    def test_filter_edit_safe_temps_evidence(s):
+        data=tempfile.mkdtemp(prefix='ami-pol-');tmp=Path(data)/'tmp-img';tmp.mkdir()
+        os.environ['AMI_DATA']=data;os.environ['AMI_IMG_TMP']=str(tmp)
+        leak='Generated a SFW image. It will be attached to the reply. Write a short caption and do not invent an /uploads path. Local path: /home/anmire/.local/share/ami/outputs/ami-1795844213625.png on Antman-PC'
+        for who in ('Ami','Adam'):
+            with s.subTest(who=who):
+                h=_who(who)
+                s.assertEqual(hp.caption(leak,True),'Here you go.')
+                s.assertNotIn('/home/',hp.sanitize_out(leak));s.assertNotIn('Local path',hp.sanitize_out(leak))
+                s.assertIn('/uploads/ami.png',hp.sanitize_out('Here you go.\n/uploads/ami.png'))
+                s.assertNotIn('Antman-PC',hp.sanitize_out(leak))
+                fired=[]
+                def gen(p,negative='',init=None,**k):
+                    fired.append({'p':p,'neg':negative,'init':init});return PNG
+                image_gen.reset();image_gen.CTX.init=PNG
+                out=image_gen.run('make this logo cooler',user_id='u1',user='bo0sted',generate=gen,scan=lambda b:{'ok':True,'action':'allow'},classify=lambda t,as_image=True:{'action':'allow'})
+                s.assertTrue(fired);s.assertEqual(fired[-1]['init'],PNG);s.assertIn('logo',fired[-1]['p'].lower())
+                s.assertNotIn('/home/',out);s.assertEqual(image_gen.LAST.png,PNG)
+                path=Path(image_gen.LAST.path);s.assertTrue(path.is_file() and path.name.startswith('ami-img-'))
+                s.assertFalse((Path(data)/'outputs').exists() and any((Path(data)/'outputs').glob('*')))
+                image_gen.attach_post(h,'c1',leak,7,image_gen.LAST.png)
+                s.assertFalse(path.exists());s.assertTrue(h.posts)
+                s.assertNotIn('/home/',h.posts[-1]['text']);s.assertNotIn('Local path',h.posts[-1]['text']);s.assertNotIn('anmire',h.posts[-1]['text'])
+                fired.clear();image_gen.reset()
+                out=image_gen.run('draw a baddie',user_id='u2',user='bo0sted',generate=gen,scan=lambda b:{'ok':True,'action':'allow'},classify=lambda t,as_image=True:{'action':'allow'})
+                s.assertNotEqual(out,gen_safety.REFUSE);s.assertTrue(fired);s.assertNotIn('baddie',fired[0]['p'].lower())
+                s.assertRegex(fired[0]['p'],r'(?i)fully clothed|tasteful');s.assertIn('lingerie',(fired[0]['neg'] or hp.SAFE_NEG).lower())
+                image_gen.drop()
+                image_gen.reset();image_gen.LAST.msg=leak;image_gen.LAST.png=None
+                orig=image_gen.run;called=[]
+                def fake(*a,**k):
+                    called.append(1);image_gen.LAST.png=PNG;image_gen.LAST.msg=image_gen.OK;return image_gen.OK
+                image_gen.run=fake
+                try:cap=image_gen.finish(leak,'@%s take this logo and make it cooler'%who,force=True)
+                finally:image_gen.run=orig
+                s.assertTrue(called);s.assertNotIn('/home/',cap);s.assertNotIn('Local path',cap)
+                image_gen.reset();image_gen.CTX.channel='c1';image_gen.CTX.message_id=77
+                nope=[]
+                out=image_gen.run('lolicon portrait',user_id='u-ev-'+who,user='bad',generate=lambda p:nope.append(p) or PNG,init=PNG)
+                s.assertEqual(out,gen_safety.REFUSE_BAN);s.assertFalse(nope)
+                hits=[d for d in (Path(data)/'ban-evidence').iterdir() if d.is_dir() and 'u-ev-'+who in d.name]
+                s.assertTrue(hits);d=sorted(hits)[-1]
+                s.assertEqual(stat.S_IMODE(d.stat().st_mode),0o700)
+                meta=json.loads((d/'meta.json').read_text())
+                s.assertEqual(stat.S_IMODE((d/'meta.json').stat().st_mode),0o600)
+                s.assertEqual(meta['user_id'],'u-ev-'+who);s.assertEqual(meta['username'],'bad')
+                s.assertEqual(str(meta['channel']),'c1');s.assertEqual(meta['message_id'],77)
+                s.assertIn('lolicon',meta['prompt']);s.assertTrue(meta['timestamp']);s.assertTrue(meta.get('reason'))
+                s.assertTrue((d/'input.png').is_file());s.assertEqual(stat.S_IMODE((d/'input.png').stat().st_mode),0o600)
+                s.assertEqual((d/'input.png').read_bytes(),PNG)
+                s.assertNotIn('ami-img-', ' '.join(x.name for x in d.iterdir()))
+                old=tmp/'ami-img-old.png';old.write_bytes(PNG);os.utime(old,(time.time()-4000,time.time()-4000))
+                fresh=tmp/'ami-img-new.png';fresh.write_bytes(PNG)
+                image_gen.sweep(3600)
+                s.assertFalse(old.exists());s.assertTrue(fresh.exists());s.assertTrue((d/'meta.json').exists())
+                fresh.unlink()
+
+    def test_followup_capability_and_moss_lora(s):
+        for who in ('Ami','Adam'):
+            with s.subTest(who=who):
+                h=_who(who)
+                s.assertFalse(ha._code_q('But you just did'))
+                s.assertFalse(ha._code_q('You uploaded pictures before'))
+                s.assertTrue(ha._code_q('quote the odds from wheel.js'))
+                s.assertIn('generate and attach',hp.cap_fix("I cannot upload files directly into the chat.",False).lower())
+                s.assertEqual(hp.cap_fix("I cannot upload files directly into the chat.",True),'The picture is attached.')
+                m={'id':9,'user_id':'8','username':'bo0sted','content':'@%s thats not a hexagon. Fix both please'%who,'reply_to':7,'replyContext':{'id':7,'username':who,'content':'Here you go.\n/uploads/logo.png','attachments':['/uploads/logo.png']}}
+                s.assertTrue(ha._image_follow(h,m,[]))
+                s.assertTrue(hp.image_followup(m['content'],m,True,True))
+                s.assertFalse(hp.image_followup('hello there',None,False,False))
+                s.assertFalse(ha.about_wheel(m['content']))
+        from amni.serve import amni_gen_client as c
+        os.environ.pop('AMNI_GEN_IMAGE_MODEL',None);c.MODE[0]='txt'
+        s.assertEqual(c._image_model(),'iris');s.assertEqual(c._loras(),[])
+        data=tempfile.mkdtemp(prefix='ami-lora-');os.environ['AMI_DATA']=data
+        os.environ['AMNI_GEN_IMAGE_MODEL']='moss'
+        lr=c._loras();os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
+        s.assertEqual(len(lr),1);s.assertEqual(lr[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr[0]['multiplier'],1.0)
+        s.assertNotIn('pussy',str(lr).lower());s.assertNotIn('moss/loras',str(lr))
+        c.MODE[0]='edit'
+        lr2=c._loras();c.MODE[0]='txt';os.environ.pop('AMI_DATA',None)
+        s.assertEqual(c._image_model(),'iris')
+        s.assertEqual(len(lr2),1);s.assertEqual(lr2[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr2[0]['multiplier'],1.0)
+        names=[x.name for x in (Path(data)/'loras-safe').glob('*')] if (Path(data)/'loras-safe').exists() else []
+        s.assertTrue(all('pussy' not in n.lower() and 'nsfw' not in n.lower() for n in names));s.assertEqual(names,['moss_image_sft_4step_v2.0.safetensors'])
 if __name__=='__main__':unittest.main()

@@ -1,4 +1,4 @@
-import base64,fcntl,json,os,re,signal,subprocess,threading,time,urllib.error,urllib.request
+import base64,fcntl,json,os,re,shutil,signal,subprocess,threading,time,urllib.error,urllib.request
 from pathlib import Path
 ROOT=Path(os.environ.get('AMNI_GEN_ROOT',os.path.expanduser('~/ai/Creative/Amni-Gen')))
 LOCK=Path(os.environ.get('AMNI_GEN_LOCK',os.path.expanduser('~/.cache/amni-art/gpu.lock')))
@@ -41,7 +41,11 @@ def vram(uid:str='')->tuple:
 def busy(uid:str='')->bool:return vram(uid or xt7800()[0])[2]<NEED
 def _data()->Path:
     p=Path(os.environ.get('AMI_DATA',os.path.expanduser('~/.local/share/ami')));p.mkdir(parents=True,exist_ok=True);return p
-def _image_model()->str:return (os.environ.get('AMNI_GEN_IMAGE_MODEL') or 'iris').strip().lower()
+MODE=['txt']
+def _image_model()->str:
+    v=(os.environ.get('AMNI_GEN_IMAGE_MODEL') or '').strip().lower()
+    if v:return v
+    return 'moss' if MODE[0]=='edit' else 'iris'
 def _safe_lora_dir()->Path:
     safe=_data()/'loras-safe';safe.mkdir(parents=True,exist_ok=True)
     try:os.chmod(safe,0o700)
@@ -132,7 +136,9 @@ def _ensure():
         if busy():raise TimeoutError('the image GPU is busy; try again later')
         srv,files=_assets();_gpu_lock()
         env={**os.environ,**xt_env()}
-        cmd=[str(srv),'--listen-ip','127.0.0.1','--listen-port',str(PORT)]+[x for k,f in files.items() for x in (k,str(f))]+['--backend','vulkan0','--flash-attn','off,diffusion=on','--eager-load','--sampling-method','euler','--rng','cpu','--cfg-scale','1','--steps','4','-W','1024','-H','1024','--params-backend','te=cpu']
+        if _image_model()=='moss':_loras();cmd_lora=['--lora-model-dir',str(_safe_lora_dir())]
+        else:cmd_lora=[]
+        cmd=[str(srv),'--listen-ip','127.0.0.1','--listen-port',str(PORT)]+[x for k,f in files.items() for x in (k,str(f))]+cmd_lora+['--backend','vulkan0','--flash-attn','off,diffusion=on','--eager-load','--sampling-method','euler','--rng','cpu','--cfg-scale','1','--steps','4','-W','1024','-H','1024','--params-backend','te=cpu']
         out=_log();_ST['proc']=subprocess.Popen(cmd,cwd=str(srv.parent),env=env,stdout=out,stderr=subprocess.STDOUT if out is not subprocess.DEVNULL else subprocess.DEVNULL)
         t0=time.time();base=vram()[1]
         while time.time()-t0<420:
@@ -166,34 +172,63 @@ def _via_http(url:str,prompt:str,negative:str,width:int,height:int,steps:int)->b
                 if msg.get('type') in ('error','cancelled'):raise RuntimeError(msg.get('message') or msg['type'])
     raise RuntimeError('Amni-Gen stream ended without an image')
 def _loras()->list:
-    out=[]
-    for f in _safe_lora_dir().glob('*.safetensors'):
-        if _BLOCK_RE.search(f.name) or not f.is_file() or f.is_symlink():continue
-        if '4step' in f.name or '4_step' in f.name:out.append({'path':f.name,'multiplier':1})
-    return out
-def _via_sd(prompt:str,negative:str,width:int,height:int,steps:int)->bytes:
+    if _image_model()!='moss':return []
+    name='moss_image_sft_4step_v2.0.safetensors'
+    if _BLOCK_RE.search(name):return []
+    src=ROOT/'models'/'moss'/'loras'/name
+    if not src.is_file() or src.is_symlink():
+        try:src=src.resolve() if src.exists() else src
+        except Exception:return []
+    if (not src.is_file()) or src.is_symlink() or _BLOCK_RE.search(src.name) or 'pussy' in src.name.lower() or 'nsfw' in src.name.lower():return []
+    dest=_safe_lora_dir()/name
+    if dest.is_symlink() or (dest.exists() and dest.stat().st_size!=src.stat().st_size):
+        try:dest.unlink()
+        except OSError:pass
+    if not dest.is_file():
+        try:os.link(src,dest)
+        except OSError:shutil.copy2(src,dest)
+    if dest.is_symlink() or _BLOCK_RE.search(dest.name):return []
+    return [{'path':name,'multiplier':1.0}]
+def _b64(raw:bytes)->str:return base64.b64encode(raw).decode()
+def _wait_job(body:dict)->bytes:
+    last=None
+    for i in range(7):
+        try:
+            jid=_post(f'http://127.0.0.1:{PORT}/sdcpp/v1/img_gen',body)['id'];t0=time.time()
+            while time.time()-t0<1800:
+                j=_get(f'http://127.0.0.1:{PORT}/sdcpp/v1/jobs/{jid}')
+                st=j.get('status')
+                if st=='completed':
+                    imgs=(j.get('result') or {}).get('images') or []
+                    if not imgs:raise RuntimeError('sd-server returned no image')
+                    return base64.b64decode(imgs[0]['b64_json'])
+                if st=='failed':raise RuntimeError(str((j.get('error') or {}).get('message') or 'generation failed'))
+                if st=='cancelled':raise RuntimeError('cancelled')
+                time.sleep(0.4)
+            raise RuntimeError('generation timed out')
+        except urllib.error.HTTPError as e:
+            last=e
+            if e.code in (400,502,503) and i<6:time.sleep(1+i);continue
+            raise
+    raise last or RuntimeError('image gen is offline right now')
+def _via_sd(prompt:str,negative:str,width:int,height:int,steps:int,init=None)->bytes:
     W,H=max(64,int(width)//16*16),max(64,int(height)//16*16)
     body={'prompt':prompt,'negative_prompt':negative or '','width':W,'height':H,'seed':-1,'batch_count':1,'sample_params':{'sample_method':'euler','sample_steps':int(steps),'guidance':{'txt_cfg':1},'scheduler':'simple'},'lora':_loras(),'preview':'none','output_format':'png'}
     last=None
+    tries=[]
+    if init:
+        b=_b64(init)
+        tries.append({**body,'init_image':b,'strength':0.35})
+        tries.append({**body,'ref_images':[b],'strength':0.35})
+    else:tries.append(body)
     try:
-        for i in range(7):
-            try:
-                jid=_post(f'http://127.0.0.1:{PORT}/sdcpp/v1/img_gen',body)['id'];t0=time.time()
-                while time.time()-t0<1800:
-                    j=_get(f'http://127.0.0.1:{PORT}/sdcpp/v1/jobs/{jid}')
-                    st=j.get('status')
-                    if st=='completed':
-                        imgs=(j.get('result') or {}).get('images') or []
-                        if not imgs:raise RuntimeError('sd-server returned no image')
-                        return base64.b64decode(imgs[0]['b64_json'])
-                    if st=='failed':raise RuntimeError(str((j.get('error') or {}).get('message') or 'generation failed'))
-                    if st=='cancelled':raise RuntimeError('cancelled')
-                    time.sleep(0.4)
-                raise RuntimeError('generation timed out')
-            except urllib.error.HTTPError as e:
+        for i,bd in enumerate(tries):
+            try:return _wait_job(bd)
+            except Exception as e:
                 last=e
-                if e.code in (400,502,503) and i<6:time.sleep(1+i);continue
-                break
+                if i+1<len(tries):continue
+                if init:raise
+        if init:raise last or RuntimeError('image edit failed')
         req=urllib.request.Request(f'http://127.0.0.1:{PORT}/sdapi/v1/txt2img',data=json.dumps({'prompt':prompt,'negative_prompt':negative or '','steps':int(steps),'cfg_scale':1,'width':W,'height':H,'seed':42,'sampler_name':'euler','batch_size':1,'n_iter':1,'lora':_loras()}).encode(),headers={'Content-Type':'application/json'})
         try:
             with urllib.request.urlopen(req,timeout=1800) as r:data=json.loads(r.read().decode())
@@ -203,11 +238,12 @@ def _via_sd(prompt:str,negative:str,width:int,height:int,steps:int)->bytes:
         if not imgs:raise RuntimeError('sd-server returned no image')
         return base64.b64decode(imgs[0])
     finally:_kick_idle()
-def generate(prompt:str,negative:str='',width:int=1024,height:int=1024,steps:int=4,wait:float=77)->bytes:
+def generate(prompt:str,negative:str='',width:int=1024,height:int=1024,steps:int=4,wait:float=77,init=None)->bytes:
+    MODE[0]='edit' if init else 'txt'
     url=(os.environ.get('AMNI_GEN_URL') or '').rstrip('/')
     if url:return _via_http(url,prompt,negative,width,height,steps)
     t0=time.time()
     while busy():
         if time.time()-t0>=wait:raise TimeoutError('the image GPU is busy; try again later')
         time.sleep(7)
-    _ensure();return _via_sd(prompt,negative,width,height,steps)
+    _ensure();return _via_sd(prompt,negative,width,height,steps,init=init)
