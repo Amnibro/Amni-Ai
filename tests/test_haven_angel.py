@@ -39,4 +39,22 @@ class T(unittest.TestCase):
         os.environ['AMI_NAME']='Ami'
         h=FakeH('Ami',99)
         s.assertFalse(ha.addressed(h,{'user_id':1101,'username':'Adam','content':'@Ami pong','replyContext':{'user_id':99},'reply_to':2}))
+    def test_copied_rejects_peer_wording(self):
+        adam='Here are three ways to improve Havoc and my top 3 suggestions:\n\n1. Add dynamic difficulty scaling – Adjust bet amounts based on player win/loss history to keep sessions engaging without overwhelming new players.\n2. Richer reward tiers – Add more mid-tier prizes so sessions feel rewarding without waiting on the jackpot.\n3. UI/UX clarity – Label every slice outcome in plain language so players can see the odds at a glance.'
+        bad='VERDICT: The code matches the developer comments. Here are three ways to improve Havoc and my top 3 suggestions: 1. Add dynamic difficulty scaling – Adjust bet amounts based on player win/loss history to keep sessions engaging without overwhelming new players. 2. Richer reward tiers – Add more mid-tier prizes so sessions feel rewarding without waiting on the jackpot. 3. UI/UX clarity – Label every slice outcome in plain language so players can see the odds at a glance.'
+        own='Here is a Helium port of the wheel tables. Three changes from the code itself: the wild options should share one struct, cash amounts should live in one list, and spin-again should have a cap so a streak cannot loop forever.'
+        self.assertTrue(ha.copied(bad,[adam]));self.assertFalse(ha.copied(own,[adam]));self.assertTrue(ha.copied(bad,[bad]))
+    def test_rewrite_request_does_not_arm_fairness(self):
+        from amni.serve import fairness as fa
+        content='Can you rewrite it in helium and propose 3 improvements'
+        rcc='VERDICT: The code matches the developer comments. Every slice lands about 5% and the house edge is 0% after a simulation of the odds and the RNG.'
+        self.assertFalse(fa.wants(content));self.assertTrue(fa.wants(rcc));self.assertFalse(fa.wants(content) and fa.wants(rcc))
+    def test_unseen_skips_new_helium_blocks(self):
+        from amni.serve import fetch_cache as fc
+        fc.SEEN[:]=['const WHEELS = { free: [] }']
+        a='Here is a port:\n```helium\nfn main() {\n\tprint("hello wheel");\n}\n```\n'
+        self.assertTrue(fc.unseen(a,''));self.assertFalse(fc.unseen(a,'',skip=('helium','amni')))
+    def test_port_src_loads_wheel(self):
+        src=ha.port_src('Can you rewrite the wheel.js in helium','fd689b3b')
+        self.assertIn('export const WHEELS',src);self.assertIn('src/wheel.js',src.split(':',1)[0].replace('\\','/'))
 if __name__=='__main__':unittest.main()

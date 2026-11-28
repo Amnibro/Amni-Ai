@@ -46,10 +46,11 @@ def recall(name:str,offset:int=0,ch:str='')->str:
     return json.dumps({'name':v['name'],'url':v['url'],'path':v['path'],'total_chars':len(t),'offset':off,'next_offset':off+11777 if off+11777<len(t) else None,'complete':off+11777>=len(t),'content':c},ensure_ascii=False)
 SEEN:list=[]
 def _n(s:str)->str:return re.sub(r'\s+','',s)
-def unseen(a:str,extra:str='')->list:
+def unseen(a:str,extra:str='',skip=())->list:
     c=_n(''.join(SEEN)+extra)
     if not c:return []
-    qs=[ln for b in re.findall(r'```[^\n]*\n(.*?)```',a,re.S) for ln in b.split('\n')]+re.findall(r'`([^`\n]{20,})`',a)
+    skip={str(x).lower() for x in (skip or ())}
+    qs=[ln for lang,b in re.findall(r'```([^\n]*)\n(.*?)```',a,re.S) if (lang or '').split()[0].lower() not in skip for ln in b.split('\n')]+re.findall(r'`([^`\n]{20,})`',a)
     ok=[x.strip() for x in qs if len(_n(x))>=14 and not x.strip().startswith(('//','#','...','*','/*')) and '...' not in x and _n(x) not in c]
     return list(dict.fromkeys(ok+_fa.comment_quotes(qs+re.findall(r'["“]([^"”\n]{14,})["”]',a),c)))[:5] if _fa.ON[0] else ok[:5]
 def repo_url(text:str,ch:str='')->str:
