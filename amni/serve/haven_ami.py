@@ -441,6 +441,10 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if follow:q+='\n\nThis message is a follow-up about an attached or just-posted image. Call generate_image to fix or edit that image. Do not mention Havoc, wheels, slices, odds, fairness, or any verdict. Never say you cannot upload or attach images.'
     from amni.serve import havoc_play as _hp
     _hp.bind(h,ch,m,ow)
+    from amni.serve import intent as _in
+    if _in.stage('conf') and os.environ.get('AMNI_GGUF_URL') and not follow and _in.vague(str(m.get('content') or ''),ow,src):
+        gq,gi=_in.gate(str(m.get('content') or ''),'\n'.join(_hp.priors((ctx or [])[-7:],m,src)),name(),name());__import__('amni.serve.ptex',fromlist=['write']).write(name(),{'type':'gate','uid':str(m.get('user_id') or ''),'msg':str(m.get('content') or '')[:377],**gi})
+        if gq:return gq,[{'tool':'clarify','args':gi,'chars':len(gq)}]
     if _NOT_HAVOC.search(str(m.get('content') or '')) or _OTHER.search(str(m.get('content') or '')):q+='\n\nThis message is not about Havoc or any wheel game. Do not mention Havoc, wheels, slices, odds, or any prior Havoc simulation. If you are not sure, say so.'
     if _hp.asked(str(m.get('content') or '')) and about_havoc(str(m.get('content') or '')) and _hp.is_goal(str(m.get('content') or '')):
         a=_hp.goal_play(str(ch));tr=[{'tool':'play_havoc','args':{'command':'goal'},'chars':len(a)}];return plain_ts(_ig.finish(a,str(m.get('content') or ''),force=False)),tr
@@ -452,7 +456,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if lf:q+=f"\n\nFACTS YOU LEARNED BY PLAYING (tier permanent is verified, transient may change):\n{lf}"
     if _hp.asked(str(m.get('content') or '')) and about_havoc(str(m.get('content') or '')):
         tools=tools+['play_havoc'] if 'play_havoc' not in tools else tools
-        q+="\n\nThe user asked you to play Havoc in this message. You have your own Havoc account; playing it, including paid commands on that account (shop, buy, sell, fish, mine, wheel paid, bet), is allowed and is not acting as another user. Never say you cannot play the bot for someone or that you are not allowed to act as another user. Call play_havoc with a command such as fish, mine, daily, shop, sell all, wheel, wheel free, wheel paid, or bet. It posts that command as your own plain message and returns Havoc's reply. If Havoc's reply suggests a command such as ?shop, the tool should run it. After a goal run, give one short progress summary (balance and next step), never one comment per step. Never paste Havoc's text or a [id] Name: line, and never say you lack a Havoc account. Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
+        q+="\n\nThe user asked you to play Havoc in this message. You have your own Havoc account; playing it, including paid commands on that account, is allowed and is not acting as another user. Never say you cannot play the bot for someone or that you are not allowed to act as another user. Call play_havoc with one command you have seen in Havoc's help or replies. It posts that command as your own plain message and returns Havoc's reply. If Havoc's reply suggests a command, the tool runs it. After a goal run, give one short progress summary (balance and next step), never one comment per step. Never paste Havoc's text or a [id] Name: line, and never say you lack a Havoc account. Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
     base=[{'role':'system','content':system_for(str(m.get('content') or ''),ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}]
     def call(ms):
         from amni.serve import agent_loop as _lp

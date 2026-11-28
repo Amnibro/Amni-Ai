@@ -6,8 +6,7 @@ WAIT_S=10
 _ASK=re.compile(r'(?i)(?:\byou try\b|\btry (?:it|that|one|again)\b|\byour turn\b|\bhave a go\b|\bgo ahead\b|\bnow you\b|\bplay\b|\bgo (?:fish|mine|hunt)\b|\bspin\b(?:\s+the\s+wheel)?|\b(?:free|paid)\s+wheel\b|\bbet\b|\binteract with (?:it|them|him|her|havoc|(?:the\s+)?(?:bot|game|wheel))\b|\bdo (?:it|them) yourself\b|\bdo it\b|\brun (?:the |those |these )?(?:commands?|it|them)\b|\byou (?:do|run|play) (?:it|them|yourself)\b|\basking you to (?:do|run|play|interact)\b|\bcheck (?:your|ur|the) (?:balance|money|stats|wallet)\b|\bhow much (?:money |cash |coins? )?(?:do )?(?:you|u) (?:have|got)\b|\buse (?:the |a |your )?(?:free|paid) (?:wheel|spin)|\bearn\b|\bkeep (?:playing|going)\b|\bcontinue playing\b|\buntil you reach\b|^\s*\?(?:fish|mine|daily|wheel|spin|bet|money|balance|stats|shop|sell)\b)')
 _GIFT={'give','zelle','gift'}
 _ALIAS={'spin':'wheel','bank':'money','balance':'money','stats':'money','zelle':'give','gift':'give','leaderboard':'top','charms':'charm'}
-_FREE={'help':r'(?:\s+\??[a-z]{2,17})?$','cat':r'$','dog':r'$','fox':r'$','duck':r'$','funfact':r'$','dadjoke':r'$','advice':r'$','pokemon':r'(?:\s+\S+)?$','fish':r'$','mine':r'$','daily':r'$','charm':r'(?:\s+(?:list|\S+))?$','value':r'\s+\S+$','top':r'$','gdp':r'$','money':r'(?:\s+extra)?(?:\s+@?\S+)?$','wheel':r'(?:\s+(?:free|paid|buy))?$','bet':r'(?:\s+record(?:\s+@?\S+)?)?$|(?:\s+(?:coin|rps|dice|wheel)\s+(?:all|\d+))$','shop':r'(?:\s+(?:buy\s+)?\S+(?:\s+\S+){0,4})?$','sell':r'\s+(?:all|\S+)$','buy':r'\s+\S+(?:\s+\S+){0,4}$','energy':r'$','cooldown':r'$','hunt':r'(?:\s+\S+)?$','crew':r'(?:\s+\S+(?:\s+\S+)?)?$','lottery':r'$','hangman':r'(?:\s+\S+)?$'}
-_REAL={'help','cat','dog','fox','duck','funfact','dadjoke','advice','pokemon','fish','mine','hunt','crew','money','bank','balance','stats','sell','give','zelle','gift','safe','shop','gdp','daily','lottery','hangman','top','leaderboard','bet','blowup','explode','boom','id','cooldown','botchannel','energy','remote','pfp','status','console','delete','wheel','spin','charm','charms','value','remind','reminder','snooze','keys','link'}
+_REAL={'help','buy','cat','dog','fox','duck','funfact','dadjoke','advice','pokemon','fish','mine','hunt','crew','money','bank','balance','stats','sell','give','zelle','gift','safe','shop','gdp','daily','lottery','hangman','top','leaderboard','bet','blowup','explode','boom','id','cooldown','botchannel','energy','remote','pfp','status','console','delete','wheel','spin','charm','charms','value','remind','reminder','snooze','keys','link'}
 _FAKE=re.compile(r'(?i)\?([a-z]+)(?:\s+([a-z]+))?')
 _NOSUB={('wheel','odds'),('wheel','help'),('spin','odds'),('spin','help')}
 def invented(text:str,question:str='')->str:
@@ -45,29 +44,22 @@ def is_owner()->bool:
     except Exception:oid=OWNER_ID
     return str(u or '')==str(oid) and str(u or '') not in ('','0','None')
 def pick(text:str)->str:
-    t=str(text or '').lower()
-    if re.search(r'\bbet\b',t):return '?bet'
-    if re.search(r'\b(?:paid\s+wheel|wheel\s+paid|\bbuy\b)',t):return '?wheel paid'
-    if re.search(r'\b(?:free\s+(?:wheel|spin)|wheel\s+free|\bspin\b|\bwheel\b)',t):return '?wheel free'
-    if re.search(r'\b(?:mine|mining|pyrite|pickaxe)\b',t):return '?mine'
-    if re.search(r'\bdaily\b',t):return '?daily'
-    if re.search(r'\b(?:balance|money|stats|wallet|how much)\b',t):return '?money'
-    return '?fish'
+    from amni.serve import agent_learn as _al
+    w=set(re.findall(r'[a-z]{3,}',str(text or '').lower()))
+    return next((f['value'].split(': ',1)[-1] for k,f in _al.lookup(text,_bot(),7,GAME['name']+':works:') if k.rsplit(':',1)[-1] in w),'')
 def _norm(cmd:str)->str:
     t=re.sub(r'\s+',' ',str(cmd or '').strip().strip('`'))
     if t.startswith('?'):t=t[1:]
     return '?'+t.lower().strip()
 def resolve(cmd:str,owner:bool=False):
     t=_norm(cmd)
-    if t=='?':return '', 'Name a Havoc command such as ?fish, ?mine, ?daily, ?wheel, ?wheel paid or ?bet.'
-    word,*rest=t[1:].split(' ');name=_ALIAS.get(word,word);args=' '.join(rest);pat=_FREE.get(name)
+    if t=='?':return '', 'Name one Havoc command from ?help.'
+    word,*rest=t[1:].split(' ');name=_ALIAS.get(word,word);args=' '.join(rest)
     if name in _GIFT or word in _GIFT:
         if not owner:return '', 'Transfers and gifts (?give, ?zelle, ?gift) are blocked unless the owner asks in this message.'
         if not args:return '', 'Usage: ?give <user> <amount|item>.'
         return '?'+word+(' '+args if args else ''), ''
-    if pat is None and name in _learned():pat=r'$'
-    if pat is None:return '', f'`?{word}` is not an allowed Havoc command. Allowed on your own account: fish, mine, hunt, daily, shop, sell, buy, energy, cooldown, wheel (free or paid), bet, money/balance/stats, help, charm, value, top, gdp, crew, and the free fun commands. Transfers and gifts need the owner.'
-    if not re.fullmatch(pat,(' '+args if args else '')):return '', f'`{t}` is not allowed. For ?{name}, use a free or self-play form (for example ?wheel, ?wheel free, ?wheel paid, ?bet coin 100). Transfers of items or cash to other users are blocked.'
+    if name not in _REAL|_learned() or (name,(rest or [''])[0]) in _NOSUB:return '', f'`{t}` is not a Havoc command. Copy one from ?help.'
     return '?'+name+(' '+args if args else ''), ''
 def _learned()->set:
     try:
@@ -129,11 +121,11 @@ def goal_play(channel:str='',start:str='')->str:
     if not asked(msg):return 'play_havoc only runs when the CURRENT message asks to play. Do not copy another bot or invent commands such as hc file.js. Tell the user to ask you to play.'
     from amni.serve import agent_loop as _lp,reason_loop as _rl
     if not getattr(CTX,'outs',None):CTX.outs=[]
-    from amni.serve import intent as _in
     from amni.serve import havoc_agent as _hx
-    prev=(_hx.state().get(ch) or {}).get('summary','');goal=goal_amount(msg);r=_rl.run(_rl.squeeze(msg,277)+(f' Start with: {start}.' if start else '')+(f' Last time: {_rl.squeeze(prev,277)}' if prev else ''),game(),lambda c:_send(h,ch,c),getattr(CTX,'chat',None) or _lp.llama(),_bot(),ch,goal,is_owner(),lambda:owner_stop(h,ch),_in.stage('think'),str(getattr(CTX,'mid',None) or int(time.time())))
+    prev=(_hx.state().get(ch) or {}).get('summary','');goal=goal_amount(msg);r=_rl.run(_rl.squeeze(msg,277)+(f' Start with: {start}.' if start else '')+(f' Last time: {_rl.squeeze(prev,277)}' if prev else ''),game(),lambda c:_send(h,ch,c),getattr(CTX,'chat',None) or _lp.llama(),_bot(),ch,goal,is_owner(),lambda:owner_stop(h,ch),str(getattr(CTX,'mid',None) or int(time.time())),str(getattr(CTX,'user_id','') or ''))
     CTX.reason=r;from amni.serve import haven_policy as _po
-    out=_po.drop_verdict(_rl.private(_progress(goal,r['balance'],r['end'],r['cmds'],r['facts'])));d=_hx.state();d.setdefault(ch,{'cooldowns':{},'last':[]})['summary']=_rl.squeeze(out+' Plan was: '+next((x['plan'] for x in reversed(r['trace']) if x.get('plan')),''),377);_hx._put(d)
+    if r['end']=='clarify':return r['question']
+    out=_po.drop_verdict(_rl.private(summary(r['outs']) if goal is None and r['outs'] else _progress(goal,r['balance'],r['end'],r['cmds'],r['facts'])));d=_hx.state();d.setdefault(ch,{'cooldowns':{},'last':[]})['summary']=_rl.squeeze(out+' Plan was: '+next((x['align'] for x in reversed(r['trace']) if x.get('plan')),''),377);_hx._put(d)
     return out
 def _send(h,ch,cmd,user:str='havoc')->str:
     gap=max(0.0,float(GAP)- (time.time()-_LAST[0]))
@@ -157,10 +149,10 @@ def play(command:str='',channel:str='')->str:
     given=str(command or '').strip()
     if not given and not _GAMEW.search(msg):return 'No game command was asked for in this message. Do not play Havoc; answer the person in text.'
     if is_goal(msg):return goal_play(ch,given)
-    want=pick(msg) if (not given) and not getattr(CTX,'outs',None) and re.search(r'(?i)\b(?:free|paid|buy|bet|mine|daily|balance|money|stats|how much|fish)\b',msg) else ''
-    cmd,err=resolve(given or want or pick(msg),is_owner())
+    want='' if given or getattr(CTX,'outs',None) else pick(msg)
+    if not given and not want:return goal_play(ch)
+    cmd,err=resolve(given or want,is_owner())
     if err:return err
-    if cmd=='?wheel paid' and not re.search(r'(?i)\b(?:paid|buy)\b',msg):cmd='?wheel free'
     if cmd in {o.get('cmd') for o in (getattr(CTX,'outs',None) or [])}:
         prev=next((o.get('text') or '' for o in CTX.outs if o.get('cmd')==cmd),'')
         return f'You already ran `{cmd}` and it did not work (Havoc: {prev[:177]}). Do not repeat it; pick a different command or stop.' if (getattr(CTX,'failed',None) or {}).get(cmd) else f'You already ran `{cmd}`. Do not repeat it; pick a different command or stop.'
@@ -191,9 +183,9 @@ def _copies(a:str,outs:list)->bool:
     return bool(_HINT.search(a or '') and outs) or any(o.get('text') and (w(o['text'])==aw or (len(ga)>0 and len(ga-g(w(o['text'])))<=1 and len(ga&g(w(o['text'])))>=0.6*max(1,len(g(w(o['text'])))))) for o in outs)
 def ensure(a:str,tr:list,content:str,channel:str='')->tuple:
     a,tr=_ensure(a,tr,content,channel)
-    from amni.serve import haven_policy as _po,intent as _in,reason_loop as _rl
+    from amni.serve import haven_policy as _po,reason_loop as _rl
     if getattr(CTX,'outs',None) is not None and asked(content):return _po.drop_verdict(_rl.private(a)),tr
-    return (_in.check(a,content,_bot().title()) if _in.stage('check') and os.environ.get('AMNI_GGUF_URL') and not any((x.get('tool') if isinstance(x,dict) else '') not in ('play_havoc','haven_read','havoc_help') for x in (tr or [])) else a),tr
+    return a,tr
 def _ensure(a:str,tr:list,content:str,channel:str='')->tuple:
     outs=getattr(CTX,'outs',None)
     if outs is None or not asked(content) or getattr(CTX,'abstained',False):return a,tr

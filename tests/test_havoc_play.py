@@ -1,5 +1,6 @@
-import time,unittest
-from amni.serve import havoc_play as hp,helium_tools as ht,haven_ami as ha
+import json,os,tempfile,time,unittest
+D=tempfile.mkdtemp();os.environ.update(AMI_LEARN_DIR=D+'/learned',AMI_SCRATCH_DIR=D+'/scratch',AMI_PTEX_DIR=D+'/ptex')
+from amni.serve import agent_learn as al,havoc_play as hp,helium_tools as ht,haven_ami as ha
 class FakeH:
     def __init__(s,reply,delay=0):
         s.posted=[];s.reply=reply;s.delay=delay;s.cv=__import__('threading').Condition();s.box={};s.chans=[{'name':'bots','code':'bots'}];s.me={'id':1,'username':'Adam'}
@@ -104,9 +105,9 @@ class T(unittest.TestCase):
     def test_transcript_play_with_havoc_no_parrot(s):
         h=SeqH(WHEEL);hp.bind(h,'bots',{'content':'@Adam can you play with havoc','user_id':3},False)
         out=hp.play('wheel paid','bots')
-        s.assertEqual([p['text'] for p in h.posted],['?wheel free'])
+        s.assertEqual([p['text'] for p in h.posted],['?wheel paid','?wheel free'])
         a,tr=hp.ensure('You still have 2 free spins: use ?wheel free.',[{'tool':'play_havoc'}],'@Adam can you play with havoc','bots')
-        s.assertNotIn('use ?wheel free',a);s.assertIn('won 250 coins',a);s.assertEqual(len(h.posted),1)
+        s.assertNotIn('use ?wheel free',a);s.assertIn('won 250 coins',a);s.assertEqual(len(h.posted),2)
     def test_paid_hint_runs_free_next(s):
         h=SeqH(WHEEL);hp.bind(h,'bots',{'content':'@Adam spin the paid wheel','user_id':3},False)
         out=hp.play('wheel paid','bots')
@@ -114,7 +115,7 @@ class T(unittest.TestCase):
         s.assertIn('already ran',hp.play('wheel paid','bots'));s.assertEqual(len(h.posted),2)
     def test_use_free_wheel_spin_forces_tool(s):
         h=SeqH(WHEEL);msg='@Adam use the free wheel spin';hp.bind(h,'bots',{'content':msg,'user_id':3},False)
-        s.assertEqual(hp.pick(msg),'?wheel free')
+        s.assertEqual(hp.pick(msg),'');al.observe('havoc:works:wheel','works: ?wheel free','t',hp._bot());s.assertEqual(hp.pick(msg),'?wheel free')
         a,tr=hp.ensure('You still have 2 free spins: use ?wheel free.',[],msg,'bots')
         s.assertEqual([p['text'] for p in h.posted],['?wheel free']);s.assertNotIn('use ?wheel free',a);s.assertEqual(tr[-1]['tool'],'play_havoc')
     def test_self_formatted_command_runs_tool(s):
@@ -123,10 +124,12 @@ class T(unittest.TestCase):
         s.assertEqual([p['text'] for p in h.posted],['?wheel free']);s.assertNotIn('[47798]',a)
     def test_never_deny_account(s):
         h=SeqH({'?money':'Adam has 1200 coins.'});msg='@Adam check your balance';hp.bind(h,'bots',{'content':msg,'user_id':3},False)
-        s.assertTrue(hp.asked(msg))
-        a,tr=hp.ensure("I don't have a user account on Havoc.",[],msg,'bots')
+        s.assertTrue(hp.asked(msg));it=iter([{'reading':'show balance','goal_conf':8,'progress':'see cash','dead_ends':'none','open':'','question':''},{'happened':'','cause':'none','belief':'','criteria':'','goal_conf':8,'align':'balance','move_conf':8,'kind':'act','command':'?money','subgoal':'','question':''}])
+        hp.CTX.chat=lambda *a,**k:json.dumps(next(it,{'happened':'saw 1200','cause':'rule','belief':'','criteria':'','goal_conf':8,'align':'','move_conf':8,'kind':'done','command':'','subgoal':'','question':''}))
+        try:a,tr=hp.ensure("I don't have a user account on Havoc.",[],msg,'bots')
+        finally:hp.CTX.chat=None
         s.assertEqual([p['text'] for p in h.posted],['?money']);s.assertNotIn('account',a);s.assertIn('1200',a)
-    def test_how_much_you_have(s):s.assertTrue(hp.asked('@Ami how much do you have'));s.assertEqual(hp.pick('how much do you have'),'?money')
+    def test_how_much_you_have(s):s.assertTrue(hp.asked('@Ami how much do you have'));s.assertEqual(hp.pick('how much do you have'),'')
     def test_plain_ts(s):s.assertEqual(ha.plain_ts('ready <t:1795839697:R>'),'ready '+__import__('datetime').datetime.fromtimestamp(1795839697,__import__('zoneinfo').ZoneInfo('America/New_York')).strftime('%b %-d, %-I:%M %p ET'))
     def test_mention_routing(s):
         h=FakeH(None);h.mine=set();h.me={'id':1,'username':'Adam'};__import__('os').environ['AMI_PEERS']='Ami,Adam';__import__('os').environ['AMI_NAME']='Adam'
