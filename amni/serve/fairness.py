@@ -122,10 +122,45 @@ def report(text:str,ch:str='')->tuple:
     ck=checks(ws,' '.join(c for t in dict.fromkeys(w['file'] for w in ws) for c in scan(raw[t],t)[1])) if ws else ''
     cm='DEVELOPER COMMENTS (CLAIMS ONLY, NOT EVIDENCE: never quote them as proof; compare each against the code and the simulation, and say plainly whether the code matches them):\n'+'\n'.join(f'- {t}: {c}' for t,c in cl)+'\n\n'+ck if cl else ck
     cd='\n\n'.join(f"EXECUTABLE CODE of {t} (comments removed, line numbers preserved):\n{strip(raw[t],t).strip()[:6000]}" for t in dict.fromkeys(w['file'] for w in ws))[:12000]
-    SUM[0]=summary(ws,idx,nm)
+    SUM[0]=summary(ws,idx,nm);pin_sim(ws,f'{p[0]}/{p[1]}')
     return cm,sel+'\n\n'+sim,cd
 def finish(a:str)->str:return a.rstrip()+'\n\n'+md(SUM[0]) if a and SUM[0] else a
 def unquote(a:str,bad:list)->str:
     for q in bad:a=a.replace(f'"{q}"',q).replace(f'`{q}`',q).replace(f'“{q}”',q)
     return a
 RULE="FAIRNESS REVIEW MODE (answer in 3 to 5 friendly full sentences, no tables, no lists, no headings; open with a VERDICT line that says plainly whether the code matches the developer's comments, taken from the CLAIM CHECKS, then name any real bug you can point to in the executable code with file and line, or say you found none; a program appends the simulation numbers after your reply, so do not repeat them; never put quote marks around comment text, restate claims in your own words; the free and paid wheels are prize wheels with no multipliers, multipliers exist only on the bet wheel): the code you were given has all comments removed on purpose. Developer comments are claims, never evidence, so never quote or cite a comment as proof. Reason only from executable code: the slice arrays, weights, the random call and index math (modulo bias, off-by-one, floor of Math.random times length, rerolls or filters, paid versus free paths). Use the computed SIMULATION numbers for per-slice frequencies, EV and house edge. Your verdict must state plainly whether the code matches the developer's comments, list any real bugs with file and line, and separate chance equality from payout break-even."
+_SL=re.compile(r'(?i)\b(\d{1,3})\s+(?:distinct\s+|different\s+|equal\s+|unique\s+|possible\s+)?(?:slices|segments|outcomes|sections|prizes)\b')
+_PCT=re.compile(r'(\d{1,3}(?:\.\d+)?)\s*%')
+def _bot()->str:
+    from amni.serve import haven_ami as ha;return ha.name().lower()
+def pin_sim(ws:list,repo:str,bot:str='')->None:
+    from amni.serve import agent_learn as al
+    for w in ws:
+        f=w['freq'];al.pin(f"wheel:{repo}:{w['wheel']}",f"{w['wheel']} in {w['file']}: {w['slices']} slices, {'weighted' if w['weighted'] else 'all equal'}, each lands {min(z['pct'] for z in f)}% to {max(z['pct'] for z in f)}% over {w['spins']:,} spins (expected {f[0]['exactPct']}%), {'uniform' if w['uniform'] else 'NOT uniform'}",'fair_sim seed 7777',bot or _bot())
+def wheel_facts(bot:str='')->list:
+    from amni.serve import agent_learn as al
+    return [(k,f['value']) for k,f in al.load(bot or _bot()).items() if k.startswith('wheel:') and f['tier']=='permanent']
+def conflict(a:str,facts:list)->str:
+    bad=[]
+    for k,v in facts:
+        n=re.search(r'(\d+) slices',v);n=int(n.group(1)) if n else 0;eq='all equal' in v;ex=re.search(r'expected ([\d.]+)%',v);ex=float(ex.group(1)) if ex else 0
+        bad+=[f'{m.group(1)} slices (verified: {n})' for m in _SL.finditer(a or '') if n and int(m.group(1))!=n]
+        if eq and ex and re.search(r'(?i)wheel|slice|spin',a or ''):bad+=[f'{x}% per outcome (verified: about {ex}% each, all equal)' for x in dict.fromkeys(_PCT.findall(a or '')) if abs(float(x)-ex)>1.5 and float(x)<100]
+        if eq and re.search(r'(?i)\b(?:varying|different|unequal|weighted|non-?uniform)\s+(?:probabilit|odds|chances|weights)',a or ''):bad.append('varying probabilities (verified: all equal)')
+    return '; '.join(dict.fromkeys(bad))
+def defer(a:str,recheck=None,call=None,base=None,bot:str='')->str:
+    fx=wheel_facts(bot);bad=conflict(a,fx)
+    if not bad:return a
+    if recheck:
+        try:recheck();fx=wheel_facts(bot);bad=conflict(a,fx)
+        except Exception:pass
+    if not bad:return a
+    note='VERIFIED FACTS (from the full-file simulation, seed 7777; they win over anything read in partial chunks):\n'+'\n'.join(f'- {v}' for k,v in fx)
+    if call and base:
+        try:
+            r=call([*base,{'role':'assistant','content':a},{'role':'user','content':f'Your draft contradicts verified facts: {bad}.\n{note}\nRewrite the answer so it agrees with these facts. A file read in chunks is partial: never describe the whole wheel from chunks. Reply with only the corrected answer.'}])
+            b=((r.get('choices') or [{}])[0].get('message') or {}).get('content') or ''
+            if b and not conflict(b,fx):return b
+        except Exception:pass
+    return 'Going by my verified full-file simulation (seed 7777, no network): '+' '.join(v.rstrip('.')+'.' for k,v in fx)
+
