@@ -176,7 +176,7 @@ def peers()->set:
     me=(name() or '').lower();return {x.strip().lower() for x in (cfg().get('AMI_PEERS') or 'Ami,Adam').split(',') if x.strip() and x.strip().lower()!=me}
 def from_peer(m:Dict[str,Any])->bool:u=str(m.get('username') or '').strip().lower();return u!='havoc' and u in peers()
 def addressed(h:Haven,m:Dict[str,Any])->bool:
-    if from_peer(m):return False
+    if from_peer(m) or str(m.get('username') or '').strip().lower()=='havoc':return False
     n=re.escape(h.me.get('username') or name());rc=m.get('replyContext') or {}
     return rc.get('user_id')==h.me.get('id') or m.get('reply_to') in h.mine or bool(re.search(rf'@{n}\b|^\s*{n}\b[,:!?]',str(m.get('content') or ''),re.I))
 def model_line()->str:
@@ -218,12 +218,13 @@ def fresh(base:list,a:str,prior:list,call,content:str)->str:
         a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':"Your reply copies a recent message too closely, including another bot's wording. Write a new answer from the code you read. Improvements must be your own, taken from that code, and must not reuse another person's phrases. The original request was: "+repr(content[:500])+". Reply again with every part that request asked for."}]))
     return a
 def settle(base:list,a:str,content:str,call)->str:
-    from amni.serve import helium_tools as ht
-    for _ in range(3 if ht.wants(content) else 1):
-        e=ht.verify(a,content)
+    from amni.serve import helium_tools as ht,havoc_play as hp
+    def err(x):return ht.verify(x,content) or hp.invented(x)
+    for _ in range(3 if ht.wants(content) or hp.asked(content) else 1):
+        e=err(a)
         if not e:return a
         a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':f'The checker rejected this: {e}\nUse only facts and syntax from the Helium reference and docs above, no Rust and no invented toolchains. If you are not sure, say so. The original request was: {content[:500]!r}. Reply again with every part that request asked for.'}]))
-    e=ht.verify(a,content)
+    e=err(a)
     if not e:return a
     if not ht.wants(content):return f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
     return f"I tried three times but could not get that code past the real compiler, so I am not posting it unverified. Last error: {e[:300]}" if ('code block failed' in e or 'missing a fenced' in e) else f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
