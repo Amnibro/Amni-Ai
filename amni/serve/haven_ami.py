@@ -1,19 +1,89 @@
 import json,os,queue,re,sys,threading,time
 from pathlib import Path
 from typing import Any,Dict,List,Optional
+from urllib.parse import urlparse
 import requests
 def cfg()->Dict[str,str]:
     p=os.path.expanduser(os.environ.get('AMI_ENV','~/.config/amni/ami.env'));f={}
     if os.path.isfile(p):f={k.strip():v.strip().strip('"\'') for k,_,v in (l.partition('=') for l in open(p,encoding='utf-8').read().splitlines()) if k.strip() and not k.strip().startswith('#') and _}
     return {k:os.environ.get(k) or f.get(k,'') for k in ('AMI_HAVEN_URL','AMI_HAVEN_TOKEN','AMI_HAVEN_USER','AMI_HAVEN_PASSWORD','AMI_NAME','AMI_TOOLS','AMI_PERSONA','AMI_PEERS','AMI_MODEL_LINE','AMI_FACTS','AMI_SELFHOST')}
+_LINK_ERR=re.compile(r"Links to (\S+) aren't allowed here",re.I)
+_MD_LINK=re.compile(r'(!?\[([^\]]*)\]\(\s*([^\s)]+)\s*\))')
+_SCHEME_LINK=re.compile(r'\bhttps?://[^\s<>"\']+',re.I)
+_BARE_LINK=re.compile(r'\b(?:www\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|co|gg|tv|me|app|dev|gov|edu|info|biz|xyz|online|site|shop|store|live|link|click|top|fun|icu|uk|de|fr|nl|ru|cn|jp|br|au|ca|us|eu|ch|se|no|fi|dk|pl|es|it|pt|ie|nz|za|in|mx|ar|kr)(?::\d{1,5})?(?:/[^\s<>"\']*)?',re.I)
+def _err_s(e)->str:
+    if isinstance(e,BaseException):e=e.args[0] if e.args else str(e)
+    if isinstance(e,dict):e=e.get('message') or e.get('error') or e.get('msg') or str(e)
+    return str(e or '')
+def blocked_host(e)->str:
+    m=_LINK_ERR.search(_err_s(e));return norm_host(m.group(1)) if m else ''
+def norm_host(h:str)->str:
+    h=str(h or '').strip().lower()
+    if h.startswith('[') and h.endswith(']'):h=h[1:-1]
+    h=h.rstrip('.')
+    return h[4:] if h.startswith('www.') else h
+def link_host(u:str)->str:
+    t=str(u or '').strip()
+    if not t:return ''
+    if re.match(r'^[a-z][a-z0-9+.-]*://',t,re.I) is None:t='http://'+t
+    try:return norm_host(urlparse(t).hostname or '')
+    except Exception:return ''
+def _match_row(host:str,row)->bool:
+    d=norm_host(row.get('domain') if isinstance(row,dict) else row)
+    sub=(row.get('includeSubdomains') is not False) if isinstance(row,dict) else True
+    return bool(d) and (host==d or (sub and host.endswith('.'+d)))
+def link_blocked(host:str,blocked:set,policy=None)->bool:
+    h=norm_host(host)
+    if not h:return False
+    if any(h==b or h.endswith('.'+b) for b in blocked):return True
+    if not policy or not policy.get('enabled') or policy.get('mode') in (None,'off'):return False
+    if any(_match_row(h,r) for r in (policy.get('deny') or [])):return True
+    return policy.get('mode')=='allowlist' and not any(_match_row(h,r) for r in (policy.get('allow') or []))
+def _kept(u:str,keep_hosts=None)->bool:
+    t=str(u or '')
+    if t.startswith('/uploads/') or '/uploads/' in t:return True
+    h=link_host(t)
+    return bool(h and keep_hosts and (h in keep_hosts or any(h.endswith('.'+k) for k in keep_hosts)))
+def _plain(u:str)->str:
+    t=str(u or '').strip();h=link_host(t)
+    if not h:return t
+    raw=t if re.match(r'^[a-z][a-z0-9+.-]*://',t,re.I) else 'http://'+t
+    try:
+        p=urlparse(raw);path=(p.path or '')+('?'+p.query if p.query else '')+('#'+p.fragment if p.fragment else '')
+    except Exception:path=''
+    return h.replace('.',' . ')+path
+def _label(lab:str,u:str,all_urls:bool)->str:
+    lab=str(lab or '').strip()
+    if lab and not re.match(r'https?://',lab,re.I) and lab not in (u,str(u).rstrip('/')):return lab
+    return '' if all_urls else _plain(u)
+def scrub(text:str,blocked:set,policy=None,all_urls:bool=False,keep_hosts=None)->str:
+    def drop(u:str)->bool:
+        return (not _kept(u,keep_hosts)) and (all_urls or link_blocked(link_host(u),blocked,policy))
+    held=[]
+    def hold(s:str)->str:
+        held.append(s);return '\x00%d\x00'%(len(held)-1)
+    def md(m):
+        u=m.group(3)
+        return hold(m.group(0)) if not drop(u) else _label(m.group(2),u,all_urls)
+    t=_MD_LINK.sub(md,str(text or ''))
+    def sch(m):
+        raw=m.group(0);u=raw.rstrip('.,;:!?');tail=raw[len(u):]
+        return hold(raw) if not drop(u) else _label('',u,all_urls)+tail
+    t=_SCHEME_LINK.sub(sch,t)
+    def bare(m):
+        raw=m.group(0);u=raw.rstrip('.,;:!?');tail=raw[len(u):]
+        return hold(raw) if not drop(u) else _label('',u,all_urls)+tail
+    t=_BARE_LINK.sub(bare,t)
+    for i,s in enumerate(held):t=t.replace('\x00%d\x00'%i,s)
+    return re.sub(r'[ \t]{2,}',' ',t).strip()
 class Haven:
     def __init__(s,c:Dict[str,str]):
-        s.c=c;s.url=(c.get('AMI_HAVEN_URL') or 'http://127.0.0.1:3000').rstrip('/');s.me={};s.chans=[];s.box={};s.cv=threading.Condition();s.mine=set();s.on_message=None;s.sio=None
+        s.c=c;s.url=(c.get('AMI_HAVEN_URL') or 'http://127.0.0.1:3000').rstrip('/');s.me={};s.chans=[];s.box={};s.cv=threading.Condition();s.mine=set();s.on_message=None;s.sio=None;s.policy=None;s._blocked={}
     def _put(s,k,v):
         with s.cv:s.box[k]=v;s.cv.notify_all()
     def _take(s,k,t=17):
         with s.cv:
-            s.cv.wait_for(lambda:k in s.box,timeout=t)
+            s.cv.wait_for(lambda:k in s.box or (str(k).startswith('sent:') and 'err' in s.box),timeout=t)
             v=s.box.pop(k,None)
         if v is None:raise TimeoutError(f'Haven did not answer {k}'+(f" ({s.box.pop('err')})" if 'err' in s.box else ''))
         return v
@@ -31,9 +101,15 @@ class Haven:
         o('channels-list',lambda d:(setattr(s,'chans',d or []),s._put('chans',d)))
         o('message-history',lambda d:s._put('hist:'+str((d or {}).get('channelCode')),d))
         o('error-msg',lambda d:s._put('err',d))
+        o('link-policy',lambda d:(setattr(s,'policy',d or {}),s._put('policy',d)))
         o('new-message',s._new)
-        s.sio.connect(s.url,auth={'token':s.token()},transports=os.environ.get('AMI_TRANSPORTS','polling,websocket').split(','),headers={'Origin':s.url},wait_timeout=27);s._take('me');s.sio.emit('get-channels');s._take('chans')
+        s.sio.connect(s.url,auth={'token':s.token()},transports=os.environ.get('AMI_TRANSPORTS','polling,websocket').split(','),headers={'Origin':s.url},wait_timeout=27);s._take('me');s.sio.emit('get-channels');s._take('chans');s._load_policy()
         return s
+    def _load_policy(s)->None:
+        if s.sio is None or s.policy is not None:return
+        s.sio.emit('get-link-policy')
+        try:s._take('policy',7)
+        except TimeoutError:s.policy={}
     def _new(s,d):
         m=(d or {}).get('message') or {};ch=(d or {}).get('channelCode')
         if m.get('user_id')==s.me.get('id'):s.mine.add(m.get('id'));s._put('sent:'+str(ch),m);return
@@ -62,9 +138,20 @@ class Haven:
         if image:
             raw=image if isinstance(image,bytes) else Path(image).read_bytes();url=s.upload(raw);t=(t or 'Here you go.').rstrip()+'\n'+url
         if not t:raise ValueError('Empty message')
-        with s.cv:s.box.pop('sent:'+c['code'],None);s.box.pop('err',None)
-        s.sio.emit('send-message',{'code':c['code'],'content':t[:1977],**({'replyTo':int(reply_to)} if reply_to else {})});m=s._take('sent:'+c['code'])
-        return {'ok':True,'channel':c.get('name'),'message_id':m.get('id'),'reply_to':m.get('reply_to')}
+        s._load_policy();keep={norm_host(urlparse(s.url).hostname or '')};code=c['code'];known=s._blocked.setdefault(code,set());t=scrub(t,known,s.policy,keep_hosts=keep)
+        if not t:raise ValueError('Empty message')
+        last=None
+        for step in (0,1,2):
+            with s.cv:s.box.pop('sent:'+code,None);s.box.pop('err',None)
+            s.sio.emit('send-message',{'code':code,'content':t[:1977],**({'replyTo':int(reply_to)} if reply_to else {})})
+            try:
+                m=s._take('sent:'+code);return {'ok':True,'channel':c.get('name'),'message_id':m.get('id'),'reply_to':m.get('reply_to')}
+            except TimeoutError as e:
+                last=e;host=blocked_host(e)
+                if not host:raise
+                known.add(host);t=scrub(t,known,s.policy,all_urls=step>=1,keep_hosts=keep)
+                if not t:raise
+        raise last
 _cl=[None]
 def client()->Haven:
     _cl[0]=_cl[0] or Haven(cfg());return _cl[0].connect()
