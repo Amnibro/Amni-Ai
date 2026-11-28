@@ -75,10 +75,13 @@ _SELF=re.compile(r'(?im)^\s*(?:\[\d+\]\s*)?(?:[\w.-]+:\s*)?`?(\?[a-z]+(?:\s+[a-z
 _DENY=re.compile(r"(?i)\b(?:i )?(?:do not|don't|dont) have (?:a |an |my own )?(?:user )?account\b|\bi can(?:no|')t (?:play|run|use) (?:havoc|it|that|commands)")
 MAX_CMDS=30
 MAX_S=600
+GAP=2.0
+_LAST=[0.0]
 _GOAL_N=re.compile(r'(?i)(?:earn|make|reach|until(?:\s+you\s+reach)?|get to)\s+\$?\s*(\d[\d,]{2,})')
 _BAL=re.compile(r'(?i)(?:balance|wallet|money|now have|you (?:now )?have|has)\s*[:\s]*\$?\s*(\d[\d,]{2,})|\$\s*(\d[\d,]{2,})')
 _ENERGY=re.compile(r"(?i)\b(?:no energy|out of energy|not enough energy|energy is (?:empty|0|zero)|need more energy)\b")
-_CD=re.compile(r'(?i)\b(?:on cooldown|cooldown|wait (?:another )?(?:\d+|a (?:few|couple|minute))|try again in)\b')
+_CD=re.compile(r'(?i)\b(?:on cooldown|\bcooldown\b|wait (?:another )?(?:a (?:few|couple) minutes?|\d+\s*min))')
+_SLOW=re.compile(r'(?i)(?:slow down[:!.]?\s*)?(?:try \S+ again in|try again in|again in)\s+(\d+)\s*(s(?:ec(?:ond)?s?)?|m(?:in(?:ute)?s?)?)?')
 _STOP=re.compile(r'(?i)^\s*(?:@?(?:ami|adam)\b[,:]?\s*)?(?:stop|halt|cancel|quit)(?:\s+(?:that|it|playing|havoc))?\s*[.!?]?\s*$')
 _ACT=re.compile(r"(?i)i can(?:no|'?)t play (?:the )?(?:havoc )?bot for you|i(?:'m| am) not allowed to act as another user")
 def goal_amount(text:str):
@@ -91,6 +94,20 @@ def parse_balance(text:str):
     if not m:return None
     g=next((x for x in m.groups() if x),None)
     return int(g.replace(',','')) if g else None
+_SHOP_ROW=re.compile(r'(?i)(?:^|[\s:])(?:#|\[)?(\d+)(?:[.:)\]]|\b)\s+([A-Za-z][A-Za-z0-9][A-Za-z0-9 \'-]{0,40})')
+def shop_buy(text:str,want:str='fishing pole')->str:
+    want=re.sub(r'\s+',' ',want or 'fishing pole').strip().lower()
+    for m in _SHOP_ROW.finditer(text or ''):
+        n,raw=m.group(1),re.sub(r'\s+',' ',m.group(2)).strip()
+        name=re.split(r'\s+[—\-|]\s+|\s{2,}',raw)[0].strip()
+        nlow=name.lower()
+        if want in nlow or nlow in want or want.replace('pole','rod') in nlow or want.replace('rod','pole') in nlow:return f'?shop buy {n}'
+    return ''
+def slow_wait(text:str):
+    m=_SLOW.search(text or '')
+    if not m:return None
+    n=int(m.group(1));u=(m.group(2) or 's').lower()
+    return None if u.startswith('m') else n+1
 def hints(text:str)->list:
     out=[]
     for m in _HINT.finditer(text or ''):
@@ -100,9 +117,8 @@ def hints(text:str)->list:
             if c not in out:out.append(c)
     t=str(text or '')
     if re.search(r'(?i)need a (?:fishing )?(?:pole|rod)|check \?shop',t) and '?shop' not in out:out.append('?shop')
-    if re.search(r'(?i)(?:fishing pole|free (?:pole|rod|one)|buy the free)',t) and not re.search(r'(?i)\bbought\b',t):
-        buy='?shop buy fishing pole'
-        if buy not in out and re.search(r'(?i)(?:shop|pole|rod|free one)',t):out.append(buy)
+    buy=shop_buy(t)
+    if buy and buy not in out and not re.search(r'(?i)\bbought\b',t):out.append(buy)
     return out
 def owner_stop(h,ch)->bool:
     try:ctx=h.read(ch,17) if h is not None and hasattr(h,'read') else []
@@ -122,9 +138,11 @@ def next_cmd(reply:str,last:str,ran:list,goal,bal)->str:
     for h in hints(reply):
         cmd,err=resolve(h,is_owner())
         if not err and cmd and ran.count(cmd)<7:return cmd
-    if last=='?shop' and re.search(r'(?i)fishing pole|free (?:pole|rod|one)',reply or ''):
-        cmd,err=resolve('?shop buy fishing pole',is_owner())
-        if not err:return cmd
+    if last=='?shop':
+        buy=shop_buy(reply or '')
+        if buy:
+            cmd,err=resolve(buy,is_owner())
+            if not err:return cmd
     if last.startswith('?shop buy') or (re.search(r'(?i)\bbought\b',reply or '') and re.search(r'(?i)pole|rod',(reply or '')+last)):
         cmd,err=resolve('?fish',is_owner())
         if not err:return cmd
@@ -171,7 +189,10 @@ def goal_play(channel:str='',start:str='')->str:
             nxt=next_cmd(failed,c,ran,goal,bal)
             if not nxt or nxt==c:blocked=failed;break
             cmd=nxt;continue
-        text=_send(h,ch,c);ran.append(c)
+        text=_send(h,ch,c);n=0
+        while slow_wait(text) and n<7:
+            time.sleep(slow_wait(text));text=_send(h,ch,c);n+=1
+        ran.append(c)
         got=parse_balance(text);bal=got if got is not None else bal
         if re.search(r'(?i)\bbought\b',text or '') and c.startswith('?shop buy') and (getattr(CTX,'failed',None) or {}).get('?fish'):
             try:del CTX.failed['?fish']
@@ -185,6 +206,9 @@ def goal_play(channel:str='',start:str='')->str:
     CTX.outs=getattr(CTX,'outs',[]) or []
     return _progress(goal,bal,blocked,ran)
 def _send(h,ch,cmd)->str:
+    gap=max(0.0,float(GAP)- (time.time()-_LAST[0]))
+    if gap and _LAST[0]:time.sleep(gap)
+    _LAST[0]=time.time()
     try:
         code=str((h.channel(ch) or {}).get('code') or ch)
         with h.cv:h.box.pop('from:'+code+':havoc',None)

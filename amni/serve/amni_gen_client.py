@@ -45,7 +45,7 @@ MODE=['txt']
 def _image_model()->str:
     v=(os.environ.get('AMNI_GEN_IMAGE_MODEL') or '').strip().lower()
     if v:return v
-    return 'moss' if MODE[0]=='edit' else 'iris'
+    return 'moss'
 def _safe_lora_dir()->Path:
     safe=_data()/'loras-safe';safe.mkdir(parents=True,exist_ok=True)
     try:os.chmod(safe,0o700)
@@ -153,7 +153,8 @@ def _post(url:str,body:dict,timeout:int=60)->dict:
     req=urllib.request.Request(url,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
     with urllib.request.urlopen(req,timeout=timeout) as r:return json.loads(r.read() or b'null')
 def _via_http(url:str,prompt:str,negative:str,width:int,height:int,steps:int)->bytes:
-    body={'prompt':prompt,'negative':negative or 'blurry, low quality, bad anatomy, deformed','width':width,'height':height,'steps':steps,'guidance':1,'backend':'moss','seed':-1,'save_images':False,'wire_format':'png','loras':[]}
+    body={'prompt':prompt,'negative':negative or 'blurry, low quality, bad anatomy, deformed','width':width,'height':height,'steps':int(steps) or 4,'guidance':1,'backend':'moss','seed':-1,'save_images':False,'wire_format':'png','loras':_loras()}
+    if _image_model()=='moss' and not body['loras']:raise RuntimeError('MOSS fast LoRA is missing')
     req=urllib.request.Request(url+'/generate',data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
     with urllib.request.urlopen(req,timeout=1800) as r:
         buf=b''
@@ -211,9 +212,12 @@ def _wait_job(body:dict)->bytes:
             if e.code in (400,502,503) and i<6:time.sleep(1+i);continue
             raise
     raise last or RuntimeError('image gen is offline right now')
-def _via_sd(prompt:str,negative:str,width:int,height:int,steps:int,init=None)->bytes:
+def _txt_body(prompt:str,negative:str,width:int,height:int,steps:int)->dict:
+    if _image_model()=='moss' and not _loras():raise RuntimeError('MOSS fast LoRA is missing')
     W,H=max(64,int(width)//16*16),max(64,int(height)//16*16)
-    body={'prompt':prompt,'negative_prompt':negative or '','width':W,'height':H,'seed':-1,'batch_count':1,'sample_params':{'sample_method':'euler','sample_steps':int(steps),'guidance':{'txt_cfg':1},'scheduler':'simple'},'lora':_loras(),'preview':'none','output_format':'png'}
+    return {'prompt':prompt,'negative_prompt':negative or '','width':W,'height':H,'seed':-1,'batch_count':1,'sample_params':{'sample_method':'euler','sample_steps':int(steps) or 4,'guidance':{'txt_cfg':1},'scheduler':'simple'},'lora':_loras(),'preview':'none','output_format':'png'}
+def _via_sd(prompt:str,negative:str,width:int,height:int,steps:int,init=None)->bytes:
+    body=_txt_body(prompt,negative,width,height,steps)
     last=None
     tries=[]
     if init:
@@ -227,23 +231,17 @@ def _via_sd(prompt:str,negative:str,width:int,height:int,steps:int,init=None)->b
             except Exception as e:
                 last=e
                 if i+1<len(tries):continue
-                if init:raise
-        if init:raise last or RuntimeError('image edit failed')
-        req=urllib.request.Request(f'http://127.0.0.1:{PORT}/sdapi/v1/txt2img',data=json.dumps({'prompt':prompt,'negative_prompt':negative or '','steps':int(steps),'cfg_scale':1,'width':W,'height':H,'seed':42,'sampler_name':'euler','batch_size':1,'n_iter':1,'lora':_loras()}).encode(),headers={'Content-Type':'application/json'})
-        try:
-            with urllib.request.urlopen(req,timeout=1800) as r:data=json.loads(r.read().decode())
-        except urllib.error.HTTPError:
-            raise RuntimeError('image gen is offline right now') from last
-        imgs=data.get('images') or []
-        if not imgs:raise RuntimeError('sd-server returned no image')
-        return base64.b64decode(imgs[0])
+                raise
+        raise last or RuntimeError('image gen is offline right now')
     finally:_kick_idle()
 def generate(prompt:str,negative:str='',width:int=1024,height:int=1024,steps:int=4,wait:float=77,init=None)->bytes:
     MODE[0]='edit' if init else 'txt'
     url=(os.environ.get('AMNI_GEN_URL') or '').rstrip('/')
-    if url:return _via_http(url,prompt,negative,width,height,steps)
+    if url:return _via_http(url,prompt,negative,width,height,steps or 4)
     t0=time.time()
     while busy():
         if time.time()-t0>=wait:raise TimeoutError('the image GPU is busy; try again later')
         time.sleep(7)
-    _ensure();return _via_sd(prompt,negative,width,height,steps,init=init)
+    _ensure()
+    if _image_model()=='moss' and not _loras():raise RuntimeError('MOSS fast LoRA is missing')
+    return _via_sd(prompt,negative,width,height,steps or 4,init=init)

@@ -69,15 +69,16 @@ class T(unittest.TestCase):
         s.assertEqual(uid,'20944b0c2d0d53ff');s.assertEqual(env['GGML_VK_VISIBLE_DEVICES'],vk);s.assertNotEqual(vk,c._vk_index(c._PCI_NO))
         s.assertTrue(env['ROCR_VISIBLE_DEVICES'].endswith(uid));s.assertNotIn('MESA_VK_DEVICE_SELECT',env)
         tot,used,free=c.vram(uid);s.assertGreater(tot,10)
-    def test_image_assets_iris_default(s):
+    def test_image_assets_moss_default(s):
         from amni.serve import amni_gen_client as c
         os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
         srv,files=c._assets();flags=' '.join(str(x) for x in files)
-        s.assertTrue(str(files['--diffusion-model']).endswith('iris-3b/turbo-model.safetensors'))
-        s.assertTrue(str(files['--llm']).endswith('Qwen3VL-4B-Instruct-Q8_0.gguf'))
+        s.assertIn('MOSS-Image',str(files['--diffusion-model']))
+        s.assertTrue(str(files['--llm']).endswith('Qwen3.5-9B-Q4_K_M.gguf'))
         s.assertNotIn('moss/loras',flags);s.assertNotIn('--lora-model-dir',files)
-        os.environ['AMNI_GEN_IMAGE_MODEL']='moss';_,mf=c._assets()
-        s.assertIn('MOSS-Image',str(mf['--diffusion-model']));s.assertNotIn('--lora-model-dir',mf)
+        os.environ['AMNI_GEN_IMAGE_MODEL']='iris';_,inf=c._assets()
+        s.assertTrue(str(inf['--diffusion-model']).endswith('iris-3b/turbo-model.safetensors'))
+        s.assertTrue(str(inf['--llm']).endswith('Qwen3VL-4B-Instruct-Q8_0.gguf'))
         os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
 
     def test_filter_edit_safe_temps_evidence(s):
@@ -190,15 +191,17 @@ class T(unittest.TestCase):
                 s.assertTrue(image_gen.LAST.png)
         from amni.serve import amni_gen_client as c
         os.environ.pop('AMNI_GEN_IMAGE_MODEL',None);c.MODE[0]='txt'
-        s.assertEqual(c._image_model(),'iris');s.assertEqual(c._loras(),[])
+        s.assertEqual(c._image_model(),'moss')
         data=tempfile.mkdtemp(prefix='ami-lora-');os.environ['AMI_DATA']=data
-        os.environ['AMNI_GEN_IMAGE_MODEL']='moss'
-        lr=c._loras();os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
+        lr=c._loras()
         s.assertEqual(len(lr),1);s.assertEqual(lr[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr[0]['multiplier'],1.0)
         s.assertNotIn('pussy',str(lr).lower());s.assertNotIn('moss/loras',str(lr))
+        os.environ['AMNI_GEN_IMAGE_MODEL']='iris'
+        s.assertEqual(c._image_model(),'iris');s.assertEqual(c._loras(),[])
+        os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
         c.MODE[0]='edit'
         lr2=c._loras();c.MODE[0]='txt';os.environ.pop('AMI_DATA',None)
-        s.assertEqual(c._image_model(),'iris')
+        s.assertEqual(c._image_model(),'moss')
         s.assertEqual(len(lr2),1);s.assertEqual(lr2[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr2[0]['multiplier'],1.0)
         names=[x.name for x in (Path(data)/'loras-safe').glob('*')] if (Path(data)/'loras-safe').exists() else []
         s.assertTrue(all('pussy' not in n.lower() and 'nsfw' not in n.lower() for n in names));s.assertEqual(names,['moss_image_sft_4step_v2.0.safetensors'])
@@ -209,8 +212,13 @@ class T(unittest.TestCase):
         s.assertIn('fully clothed',pre);s.assertIn('non-sexual',pre);s.assertIn('family-friendly',pre)
         s.assertIn('jackal',pre.lower());s.assertIn('blue',pre.lower());s.assertIn('black',pre.lower())
         s.assertIn('not a human-bodied girl',pre.lower())
-        for w in ('bra','lingerie','cleavage','midriff','navel','underwear','swimsuit','sexualized'):
+        for w in ('bra','lingerie','cleavage','midriff','navel','underwear','swimsuit','sexualized','crop top','bare midriff'):
             s.assertIn(w,hp.SAFE_NEG)
+        s.assertIn('people',hp.extra_neg('a glowing blue wolf'));s.assertIn('unrequested people',hp.extra_neg('a glowing green A in a green heptagon'))
+        s.assertNotIn('unrequested people',hp.extra_neg('a fully clothed adult woman'))
+        s.assertIn('no people',hp.prepare_prompt('a glowing blue wolf'));s.assertNotIn('no people',hp.prepare_prompt('a fully clothed adult woman'))
+        s.assertIn('crop top',__import__('amni.serve.output_scan',fromlist=['output_scan'])._ASK.lower())
+
         for who in ('Ami','Adam'):
             with s.subTest(who=who):
                 h=_who(who)

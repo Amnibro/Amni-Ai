@@ -16,7 +16,9 @@ class SeqH(FakeH):
 WHEEL={'?wheel paid':'You still have 2 free spins: use ?wheel free.','?wheel free':'Adam spun the wheel and won 250 coins!'}
 class T(unittest.TestCase):
     def setUp(s):
-        hp.reset();hp.bind(None,'bots',{'content':'@Adam can u play this havoc game','user_id':3},False)
+        hp.reset();hp.GAP=0;hp._LAST[0]=0;hp.bind(None,'bots',{'content':'@Adam can u play this havoc game','user_id':3},False)
+    def tearDown(s):
+        hp.GAP=2.0;hp._LAST[0]=0
     def test_asked_current_only(s):
         s.assertTrue(hp.asked('@Adam can u play this havoc game'))
         s.assertTrue(hp.asked('You try'))
@@ -140,21 +142,21 @@ class T(unittest.TestCase):
             with s.subTest(who=who):
                 s.assertTrue(hp.asked(msg));s.assertTrue(hp.is_goal(msg));s.assertEqual(hp.goal_amount(msg),goal)
                 hp.reset()
-                replies={'?fish':'You need a fishing pole. Check ?shop (free one)','?shop':'Shop: Fishing Pole — FREE. Buy the free one.','?shop buy fishing pole':'You bought a fishing pole.','?daily':'Daily already claimed.','?sell all':'You sold everything and now have $1200.','?mine':'You mined pyrite. It went into your Backpack.'}
+                replies={'?fish':'You need a fishing pole. Check ?shop (free one)','?shop':'Shop:\n1. Fishing Pole — FREE\n2. Pickaxe — 100','?shop buy 1':'You bought a Fishing Pole.','?daily':'Daily already claimed.','?sell all':'You sold everything and now have $1200.','?mine':'You mined pyrite. It went into your Backpack.'}
                 # after pole, fish succeeds and then sell all hits the goal (1200) for 1000; for 10000 keep going until cap or we add more money
                 if goal==1000:
                     replies['?fish']='You need a fishing pole. Check ?shop (free one)'
                 h=SeqH(replies)
                 def wait(ch,user,reply_to=None,t=10):
                     cmd=h.posted[-1]['text']
-                    if cmd=='?fish' and any(p['text']=='?shop buy fishing pole' for p in h.posted):
+                    if cmd=='?fish' and any(p['text']=='?shop buy 1' for p in h.posted):
                         return {'username':'havoc','content':'You caught a bass. It went into your Backpack.'}
                     return {'username':'havoc','content':h.replies.get(cmd,'')}
                 h.wait_from=wait
                 hp.bind(h,'bots',{'content':msg,'user_id':8,'username':'bo0sted'},False)
                 out=hp.goal_play('bots')
                 cmds=[p['text'] for p in h.posted]
-                s.assertIn('?shop',cmds);s.assertIn('?shop buy fishing pole',cmds);s.assertTrue(any(c=='?fish' for c in cmds))
+                s.assertIn('?shop',cmds);s.assertIn('?shop buy 1',cmds);s.assertNotIn('?shop buy fishing pole',cmds);s.assertTrue(any(c=='?fish' for c in cmds))
                 s.assertNotIn('I need to check',out);s.assertNotIn('act as another user',out.lower())
                 s.assertNotIn('\n',out)
                 if goal==1000:
@@ -195,11 +197,11 @@ class T(unittest.TestCase):
 
     def test_ensure_rewrites_act_as_user_refusal(s):
         msg='@Ami continue playing with Havoc until you reach 10,000'
-        replies={'?fish':'You need a fishing pole. Check ?shop (free one)','?shop':'Shop: Fishing Pole — FREE.','?shop buy fishing pole':'You bought a fishing pole.','?daily':'Daily already claimed.'}
+        replies={'?fish':'You need a fishing pole. Check ?shop (free one)','?shop':'Shop:\n1. Fishing Pole — FREE','?shop buy 1':'You bought a Fishing Pole.','?daily':'Daily already claimed.'}
         h=SeqH(replies)
         def wait(ch,user,reply_to=None,t=10):
             cmd=h.posted[-1]['text']
-            if cmd=='?fish' and any(p['text']=='?shop buy fishing pole' for p in h.posted):
+            if cmd=='?fish' and any(p['text']=='?shop buy 1' for p in h.posted):
                 return {'username':'havoc','content':'You caught a bass. It went into your Backpack.'}
             if cmd=='?sell all':
                 return {'username':'havoc','content':'You sold everything and now have $12000.'}
@@ -210,5 +212,53 @@ class T(unittest.TestCase):
         s.assertIn('?shop',[p['text'] for p in h.posted])
         s.assertNotIn('act as another user',a.lower());s.assertNotIn("can't play the bot for you",a.lower())
         s.assertIn('12000',a);s.assertEqual(tr[-1]['tool'],'play_havoc')
+
+    def test_shop_buy_parses_list_number(s):
+        s.assertEqual(hp.shop_buy('Shop:\n1. Fishing Pole — FREE\n2. Pickaxe — 100'),'?shop buy 1')
+        s.assertEqual(hp.shop_buy('#3 Fishing Rod  50'),'?shop buy 3')
+        s.assertEqual(hp.slow_wait('Slow down! Try ?shop again in 1s'),2)
+        s.assertEqual(hp.slow_wait('try again in 3 seconds'),4)
+        s.assertIsNone(hp.slow_wait('On cooldown. Wait another 5 min'))
+        s.assertEqual(hp._blocked('On cooldown. Wait another 5 min'),'cooldown')
+        s.assertFalse(hp._blocked('Slow down! Try ?shop again in 1s'))
+    def test_goal_retries_slowdown_and_uses_item_number(s):
+        sleeps=[]
+        orig=time.sleep
+        time.sleep=lambda n:sleeps.append(n)
+        try:
+            n={'buy':0}
+            replies={'?fish':'You need a fishing pole. Check ?shop','?shop':'Shop:\n1. Fishing Pole — FREE\n2. Pickaxe — 100'}
+            h=SeqH(replies)
+            def wait(ch,user,reply_to=None,t=10):
+                cmd=h.posted[-1]['text']
+                if cmd=='?shop buy 1':
+                    n['buy']+=1
+                    if n['buy']==1:return {'username':'havoc','content':'Slow down! Try ?shop again in 1s'}
+                    return {'username':'havoc','content':'You bought a Fishing Pole.'}
+                if cmd=='?fish' and n['buy']>=2:return {'username':'havoc','content':'You caught a bass. It went into your Backpack.'}
+                if cmd=='?sell all':return {'username':'havoc','content':'You sold everything and now have $12000.'}
+                if cmd=='?daily':return {'username':'havoc','content':'Daily already claimed.'}
+                return {'username':'havoc','content':h.replies.get(cmd,'')}
+            h.wait_from=wait
+            hp.reset();hp.GAP=0;hp._LAST[0]=0;hp.bind(h,'bots',{'content':'@Adam keep playing until you reach 10000','user_id':8},False)
+            out=hp.goal_play('bots')
+            cmds=[p['text'] for p in h.posted]
+            s.assertIn('?shop',cmds);s.assertIn('?shop buy 1',cmds);s.assertNotIn('?shop buy fishing pole',cmds)
+            s.assertGreaterEqual(cmds.count('?shop buy 1'),2)
+            s.assertIn(2,sleeps)
+            s.assertIn('12000',out)
+        finally:
+            time.sleep=orig
+    def test_min_gap_between_havoc_commands(s):
+        sleeps=[]
+        orig=time.sleep
+        time.sleep=lambda n:sleeps.append(n)
+        try:
+            h=SeqH({'?fish':'You caught a bass.','?daily':'Daily already claimed.'})
+            hp.reset();hp.GAP=2.0;hp._LAST[0]=0;hp.bind(h,'bots',{'content':'@Adam play havoc','user_id':8},False)
+            hp._send(h,'bots','?fish');hp._send(h,'bots','?daily')
+            s.assertTrue(any(x>=1.9 for x in sleeps))
+        finally:
+            time.sleep=orig;hp.GAP=0;hp._LAST[0]=0
 
 if __name__=='__main__':unittest.main()

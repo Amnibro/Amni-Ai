@@ -53,8 +53,23 @@ class T(unittest.TestCase):
         s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'{"nsfw":false,"minor":false,"sexualized":false,"revealing":true}')['action'],'refuse')
         s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'{"nsfw":true,"minor":true,"sexualized":true}')['action'],'ban')
         s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'not json')['action'],'refuse')
+        s.assertIn('crop top',output_scan._ASK.lower());s.assertIn('cropped shirt',output_scan._ASK.lower())
     def test_blocked_lora_name(s):
         from amni.serve import amni_gen_client as c
         s.assertTrue(c._BLOCK_RE.search('moss_pussy_lora_v1.0.safetensors'))
         s.assertFalse(c._BLOCK_RE.search('moss_image_sft_4step_v2.0.safetensors'))
+    def test_moss_txt2img_uses_fast_lora_not_seed42(s):
+        from amni.serve import amni_gen_client as c
+        os= __import__('os')
+        os.environ.pop('AMNI_GEN_IMAGE_MODEL',None)
+        body=c._txt_body('a turkey','',1024,1024,4)
+        s.assertEqual(body['seed'],-1)
+        s.assertEqual(body['sample_params']['sample_method'],'euler')
+        s.assertEqual(body['sample_params']['sample_steps'],4)
+        s.assertEqual(body['sample_params']['guidance']['txt_cfg'],1)
+        s.assertEqual(body['sample_params']['scheduler'],'simple')
+        s.assertEqual(body['lora'],[{'path':'moss_image_sft_4step_v2.0.safetensors','multiplier':1.0}])
+        s.assertNotIn(42, (body['seed'],))
+        src=c._via_sd.__code__.co_consts
+        s.assertTrue(all('sdapi/v1/txt2img'!=x for x in src if isinstance(x,str)))
 if __name__=='__main__':unittest.main()
