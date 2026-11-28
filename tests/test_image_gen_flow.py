@@ -1,6 +1,7 @@
 import os,tempfile,unittest
 from pathlib import Path
-os.environ['AMI_DATA']=tempfile.mkdtemp(prefix='ami-flow-')
+_AMI_DATA=tempfile.TemporaryDirectory(prefix='ami-flow-')
+os.environ['AMI_DATA']=_AMI_DATA.name
 from amni.serve import ami_bans,gen_safety,haven_ami,image_gen,output_scan
 PNG=b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82'
 class FakeHaven:
