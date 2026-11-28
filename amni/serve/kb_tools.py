@@ -11,7 +11,9 @@ def src()->Path:return root()/'src'
 def shipped()->Path:return root()/'atex'
 def kb_dir()->str:
     d=os.environ.get('AMI_ANGEL_ATEX_DIR')
-    return str(Path(os.path.expanduser(d))) if d else os.path.expanduser('~/.local/share/ami-atex/angel')
+    if d:return str(Path(os.path.expanduser(d)))
+    who=(os.environ.get('AMI_NAME') or 'ami').lower()
+    return os.path.expanduser(f'~/.local/share/ami-atex/angel/{who}')
 def wants_host(t:str)->bool:return bool(_HOST.search(str(t or '')))
 def wants_run(t:str)->bool:return bool(_RUN.search(str(t or '')))
 def named(text:str,url:str='')->bool:
@@ -28,9 +30,10 @@ def cache_lines(text:str,fi:str)->str:
         m=re.search(r'\((https?://[^,]+),',ln)
         if m and named(text,m.group(1)):keep.append(ln)
     return '\n'.join(keep)
-def packs()->list:
-    d=Path(__file__).resolve().parent
-    out=[d/'ami_facts.md',d/'adam_facts.md',d/'ami_selfhost.md',d/'adam_selfhost.md',d/'helium_ref.md',root()/'haven_selfhost.md']
+def packs(who:str='')->list:
+    d=Path(__file__).resolve().parent;w=(who or os.environ.get('AMI_NAME') or '').lower()
+    own=[d/f'{w}_facts.md',d/f'{w}_selfhost.md'] if w in ('ami','adam') else [d/'ami_facts.md',d/'adam_facts.md',d/'ami_selfhost.md',d/'adam_selfhost.md']
+    out=own+[d/'helium_ref.md',root()/'haven_selfhost.md']
     for k in ('AMI_FACTS','AMI_SELFHOST'):
         n=os.environ.get(k)
         if n:
@@ -72,8 +75,8 @@ def drop_global(dest)->None:
 def ensure(dest=None)->str:
     d=Path(dest or kb_dir())
     if (d/'index.json').is_file():drop_global(d);return str(d)
-    s=shipped()
-    if (s/'index.json').is_file() and s.resolve()!=d.resolve():
+    s=shipped();own=(os.environ.get('AMI_NAME') or '').lower() in ('ami','adam')
+    if (not own) and (s/'index.json').is_file() and s.resolve()!=d.resolve():
         try:
             shutil.copytree(s,d,dirs_exist_ok=True,ignore=shutil.ignore_patterns('update'))
             if (d/'index.json').is_file():return str(d)
@@ -90,6 +93,9 @@ def _pick(query:str,t:str)->str:
         keep=[p for p in parts if 'haven_selfhost.md' in _name(p)]
         if keep:return ''.join(keep).strip()
     return t.strip()
+def _own(t:str,who:str='')->str:
+    who=(who or os.environ.get('AMI_NAME') or 'Ami').lower();other={'ami':'adam','adam':'ami'}.get(who,'')
+    return t if not other else ''.join(p for p in _chunks(t) if other not in _name(p))
 def load(name:str)->str:
     p=root()/name if Path(name).name=='haven_selfhost.md' else Path(__file__).resolve().parent/Path(name).name
     return p.read_text('utf-8').strip() if p.is_file() else ''
@@ -99,7 +105,7 @@ def docs(query:str,k:int=5)->str:
         t=load('haven_selfhost.md')
         return t[:5777] if t else ''
     if _OLD.search(str(query or '')):
-        who=(os.environ.get('AMI_NAME') or 'Ami').lower();t=load(f'{who}_selfhost.md') or load('ami_selfhost.md');f=load(f'{who}_facts.md') or load('ami_facts.md')
+        who=(os.environ.get('AMI_NAME') or 'Ami').lower();t=load(f'{who}_selfhost.md');f=load(f'{who}_facts.md')
         t='\n\n'.join(x for x in (t,f) if x)
         return t[:5777] if t else ''
     old=ht.kb_dir;ht.kb_dir=lambda:kb_dir()
@@ -107,12 +113,12 @@ def docs(query:str,k:int=5)->str:
         try:t=ht._mcp('atex_search',{'query':str(query or '')[:200],'k':max(1,min(int(k or 5),7)),'max_chars':700})
         except Exception:return ''
     finally:ht.kb_dir=old
-    t=_pick(query,(t or '').strip())
+    t=_own(_pick(query,(t or '').strip()))
     return '' if (not t or t.lower().startswith('no ') or 'no matches' in t.lower()) else t[:5777]
 def old_injected(text:str,who:str='Ami')->str:
     d=Path(__file__).resolve().parent;who=who.lower()
-    facts=d/f'{who}_facts.md';facts=facts if facts.is_file() else d/'ami_facts.md'
-    host=d/f'{who}_selfhost.md';host=host if host.is_file() else d/'ami_selfhost.md'
+    facts=d/f'{who}_facts.md'
+    host=d/f'{who}_selfhost.md'
     parts=[facts.read_text('utf-8').strip()] if facts.is_file() else []
     if _OLD.search(text or '') and host.is_file():parts.append(host.read_text('utf-8').strip())
     if ht.wants(text or ''):parts.append((d/'helium_ref.md').read_text('utf-8').strip())

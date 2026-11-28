@@ -46,6 +46,14 @@ class T(unittest.TestCase):
         for q in ("@Adam how can @sn0wdrift host a haven server?","@Ami how can @sn0wdrift host a haven server?"):
             d=kb.docs(q)
             self.assertIn("docker run",d);self.assertIn("github.com/ancsemi/Haven",d);self.assertNotIn("HOW SOMEONE CAN SELF-HOST AMI",d)
+    def test_docs_keeps_own_facts(self):
+        import os
+        os.environ['AMI_NAME']='Adam'
+        t=kb.docs('who are you').lower()
+        self.assertIn('adam_facts.md',t);self.assertNotIn('you are ami',t);self.assertNotIn('ami_facts.md',t);self.assertNotIn('9060',t)
+        os.environ['AMI_NAME']='Ami'
+        t=kb.docs('who are you').lower()
+        self.assertIn('ami_facts.md',t);self.assertNotIn('you are adam',t);self.assertNotIn('adam_facts.md',t)
     def test_seed_shipped(self):
         self.assertTrue((kb.shipped()/'index.json').is_file())
         with tempfile.TemporaryDirectory() as d:
