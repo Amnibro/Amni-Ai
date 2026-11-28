@@ -399,6 +399,8 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     from amni.serve import havoc_play as _hp
     _hp.bind(h,ch,m,ow)
     if _NOT_HAVOC.search(str(m.get('content') or '')) or _OTHER.search(str(m.get('content') or '')):q+='\n\nThis message is not about Havoc or any wheel game. Do not mention Havoc, wheels, slices, odds, or any prior Havoc simulation. If you are not sure, say so.'
+    if _hp.asked(str(m.get('content') or '')) and about_havoc(str(m.get('content') or '')) and _hp.is_goal(str(m.get('content') or '')):
+        a=_hp.goal_play(str(ch));tr=[{'tool':'play_havoc','args':{'command':'goal'},'chars':len(a)}];return plain_ts(_ig.finish(a,str(m.get('content') or ''),force=False)),tr
     if _hp.asked(str(m.get('content') or '')) and about_havoc(str(m.get('content') or '')) and os.environ.get('AMI_AGENT','1')=='1':
         from amni.serve import havoc_agent as _hx
         a,tr,_r=_hx.run(h,ch,m,ow,f'You are {name()}, playing the Havoc game in Haven with your own Havoc account. {model_line()} Be brief and friendly.');a,tr=_hp.ensure(a,tr,str(m.get('content') or ''),ch);return plain_ts(_ig.finish(a,str(m.get('content') or ''),force=True)),tr
@@ -407,7 +409,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if lf:q+=f"\n\nFACTS YOU LEARNED BY PLAYING (tier permanent is verified, transient may change):\n{lf}"
     if _hp.asked(str(m.get('content') or '')) and about_havoc(str(m.get('content') or '')):
         tools=tools+['play_havoc'] if 'play_havoc' not in tools else tools
-        q+="\n\nThe user asked you to play Havoc in this message. Call play_havoc with a command such as fish, mine, daily, wheel, wheel free, wheel paid, or bet. It posts that command as your own plain message and returns Havoc's reply. If Havoc's reply suggests a command, the tool already ran it for you. Summarize the outcome in your own words in one line; never paste Havoc's text or a [id] Name: line, and never say you lack a Havoc account (you have one and you just played). Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
+        q+="\n\nThe user asked you to play Havoc in this message. You have your own Havoc account; playing it, including paid commands on that account (shop, buy, sell, fish, mine, wheel paid, bet), is allowed and is not acting as another user. Never say you cannot play the bot for someone or that you are not allowed to act as another user. Call play_havoc with a command such as fish, mine, daily, shop, sell all, wheel, wheel free, wheel paid, or bet. It posts that command as your own plain message and returns Havoc's reply. If Havoc's reply suggests a command such as ?shop, the tool should run it. After a goal run, give one short progress summary (balance and next step), never one comment per step. Never paste Havoc's text or a [id] Name: line, and never say you lack a Havoc account. Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
     base=[{'role':'system','content':system_for(str(m.get('content') or ''),ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}]
     def call(ms):
         from amni.serve import agent_loop as _lp

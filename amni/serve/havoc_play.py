@@ -2,10 +2,10 @@ import re,threading,time
 CTX=threading.local()
 OWNER_ID=10
 WAIT_S=10
-_ASK=re.compile(r'(?i)(?:\byou try\b|\btry (?:it|that|one|again)\b|\byour turn\b|\bhave a go\b|\bgo ahead\b|\bnow you\b|\bplay\b|\bgo (?:fish|mine|hunt)\b|\bspin\b(?:\s+the\s+wheel)?|\b(?:free|paid)\s+wheel\b|\bbet\b|\binteract with (?:it|them|him|her|havoc|(?:the\s+)?(?:bot|game|wheel))\b|\bdo (?:it|them) yourself\b|\bdo it\b|\brun (?:the |those |these )?(?:commands?|it|them)\b|\byou (?:do|run|play) (?:it|them|yourself)\b|\basking you to (?:do|run|play|interact)\b|\bcheck (?:your|ur|the) (?:balance|money|stats|wallet)\b|\bhow much (?:money |cash |coins? )?(?:do )?(?:you|u) (?:have|got)\b|\buse (?:the |a |your )?(?:free|paid) (?:wheel|spin)|^\s*\?(?:fish|mine|daily|wheel|spin|bet|money|balance|stats)\b)')
+_ASK=re.compile(r'(?i)(?:\byou try\b|\btry (?:it|that|one|again)\b|\byour turn\b|\bhave a go\b|\bgo ahead\b|\bnow you\b|\bplay\b|\bgo (?:fish|mine|hunt)\b|\bspin\b(?:\s+the\s+wheel)?|\b(?:free|paid)\s+wheel\b|\bbet\b|\binteract with (?:it|them|him|her|havoc|(?:the\s+)?(?:bot|game|wheel))\b|\bdo (?:it|them) yourself\b|\bdo it\b|\brun (?:the |those |these )?(?:commands?|it|them)\b|\byou (?:do|run|play) (?:it|them|yourself)\b|\basking you to (?:do|run|play|interact)\b|\bcheck (?:your|ur|the) (?:balance|money|stats|wallet)\b|\bhow much (?:money |cash |coins? )?(?:do )?(?:you|u) (?:have|got)\b|\buse (?:the |a |your )?(?:free|paid) (?:wheel|spin)|\bearn\b|\bkeep (?:playing|going)\b|\bcontinue playing\b|\buntil you reach\b|^\s*\?(?:fish|mine|daily|wheel|spin|bet|money|balance|stats|shop|sell)\b)')
 _GIFT={'give','zelle','gift'}
 _ALIAS={'spin':'wheel','bank':'money','balance':'money','stats':'money','zelle':'give','gift':'give','leaderboard':'top','charms':'charm'}
-_FREE={'help':r'(?:\s+\??[a-z]{2,17})?$','cat':r'$','dog':r'$','fox':r'$','duck':r'$','funfact':r'$','dadjoke':r'$','advice':r'$','pokemon':r'(?:\s+\S+)?$','fish':r'$','mine':r'$','daily':r'$','charm':r'(?:\s+(?:list|\S+))?$','value':r'\s+\S+$','top':r'$','gdp':r'$','money':r'(?:\s+extra)?(?:\s+@?\S+)?$','wheel':r'(?:\s+(?:free|paid|buy))?$','bet':r'(?:\s+record(?:\s+@?\S+)?)?$|(?:\s+(?:coin|rps|dice|wheel)\s+(?:all|\d+))$'}
+_FREE={'help':r'(?:\s+\??[a-z]{2,17})?$','cat':r'$','dog':r'$','fox':r'$','duck':r'$','funfact':r'$','dadjoke':r'$','advice':r'$','pokemon':r'(?:\s+\S+)?$','fish':r'$','mine':r'$','daily':r'$','charm':r'(?:\s+(?:list|\S+))?$','value':r'\s+\S+$','top':r'$','gdp':r'$','money':r'(?:\s+extra)?(?:\s+@?\S+)?$','wheel':r'(?:\s+(?:free|paid|buy))?$','bet':r'(?:\s+record(?:\s+@?\S+)?)?$|(?:\s+(?:coin|rps|dice|wheel)\s+(?:all|\d+))$','shop':r'(?:\s+(?:buy\s+)?\S+(?:\s+\S+){0,4})?$','sell':r'\s+(?:all|\S+)$','buy':r'\s+\S+(?:\s+\S+){0,4}$','energy':r'$','cooldown':r'$','hunt':r'(?:\s+\S+)?$','crew':r'(?:\s+\S+(?:\s+\S+)?)?$','lottery':r'$','hangman':r'(?:\s+\S+)?$'}
 _REAL={'help','cat','dog','fox','duck','funfact','dadjoke','advice','pokemon','fish','mine','hunt','crew','money','bank','balance','stats','sell','give','zelle','gift','safe','shop','gdp','daily','lottery','hangman','top','leaderboard','bet','blowup','explode','boom','id','cooldown','botchannel','energy','remote','pfp','status','console','delete','wheel','spin','charm','charms','value','remind','reminder','snooze','keys','link'}
 _FAKE=re.compile(r'(?i)\?([a-z]+)(?:\s+([a-z]+))?')
 _NOSUB={('wheel','odds'),('wheel','help'),('spin','odds'),('spin','help')}
@@ -55,7 +55,7 @@ def resolve(cmd:str,owner:bool=False):
         if not args:return '', 'Usage: ?give <user> <amount|item>.'
         return '?'+word+(' '+args if args else ''), ''
     if pat is None and name in _learned():pat=r'$'
-    if pat is None:return '', f'`?{word}` is not an allowed Havoc command. Allowed: fish, mine, daily, wheel (free or paid), bet, money/balance/stats, help, charm, value, top, gdp, and the free fun commands (cat, dog, fox, duck, funfact, dadjoke, advice, pokemon). Transfers need the owner.'
+    if pat is None:return '', f'`?{word}` is not an allowed Havoc command. Allowed on your own account: fish, mine, hunt, daily, shop, sell, buy, energy, cooldown, wheel (free or paid), bet, money/balance/stats, help, charm, value, top, gdp, crew, and the free fun commands. Transfers and gifts need the owner.'
     if not re.fullmatch(pat,(' '+args if args else '')):return '', f'`{t}` is not allowed. For ?{name}, use a free or self-play form (for example ?wheel, ?wheel free, ?wheel paid, ?bet coin 100). Transfers of items or cash to other users are blocked.'
     return '?'+name+(' '+args if args else ''), ''
 def _learned()->set:
@@ -68,11 +68,122 @@ def _bot()->str:
         from amni.serve import haven_ami as ha;return (ha.name() or 'ami').lower()
     except Exception:return 'ami'
 def _txt(m)->str:return re.sub(r'\s+',' ',str((m or {}).get('content') or (m or {}).get('text') or '')).strip()
-_HINT=re.compile(r'(?i)\buse\s+`?(\?[a-z]+(?:\s+(?:free|paid|buy|record))?)`?')
-_BAD=re.compile(r'(?i)\b(?:still have|use \?|cooldown|wait|try again|can(?:no|\')t|not enough|already|you need|invalid|unknown command)')
+_HINT=re.compile(r'(?i)\b(?:use|check|try|run|see|type|do)\s+`?(\?[a-z]+(?:\s+(?:free|paid|buy|all|record|[a-z0-9-]+))?)`?|\b(\?[a-z]+)(?:\s+\((?:free)[^)]*\))?')
+_BAD=re.compile(r'(?i)\b(?:invalid|unknown command|already (?:bought|claimed|done|used|spun)|daily already)\b')
 _GIST=re.compile(r'(?i)\b(won|got|caught|mined|landed on|earned|lost|received|found|have|has)\b\s*([^.!\n]{1,97})')
 _SELF=re.compile(r'(?im)^\s*(?:\[\d+\]\s*)?(?:[\w.-]+:\s*)?`?(\?[a-z]+(?:\s+[a-z0-9@]+){0,2})`?\s*$')
 _DENY=re.compile(r"(?i)\b(?:i )?(?:do not|don't|dont) have (?:a |an |my own )?(?:user )?account\b|\bi can(?:no|')t (?:play|run|use) (?:havoc|it|that|commands)")
+MAX_CMDS=30
+MAX_S=600
+_GOAL_N=re.compile(r'(?i)(?:earn|make|reach|until(?:\s+you\s+reach)?|get to)\s+\$?\s*(\d[\d,]{2,})')
+_BAL=re.compile(r'(?i)(?:balance|wallet|money|now have|you (?:now )?have|has)\s*[:\s]*\$?\s*(\d[\d,]{2,})|\$\s*(\d[\d,]{2,})')
+_ENERGY=re.compile(r"(?i)\b(?:no energy|out of energy|not enough energy|energy is (?:empty|0|zero)|need more energy)\b")
+_CD=re.compile(r'(?i)\b(?:on cooldown|cooldown|wait (?:another )?(?:\d+|a (?:few|couple|minute))|try again in)\b')
+_STOP=re.compile(r'(?i)^\s*(?:@?(?:ami|adam)\b[,:]?\s*)?(?:stop|halt|cancel|quit)(?:\s+(?:that|it|playing|havoc))?\s*[.!?]?\s*$')
+_ACT=re.compile(r"(?i)i can(?:no|'?)t play (?:the )?(?:havoc )?bot for you|i(?:'m| am) not allowed to act as another user")
+def goal_amount(text:str):
+    m=_GOAL_N.search(text or '')
+    return int(m.group(1).replace(',','')) if m else None
+def is_goal(text:str)->bool:
+    return goal_amount(text) is not None or bool(re.search(r'(?i)\b(?:keep (?:playing|going)|continue playing|grind)\b',text or ''))
+def parse_balance(text:str):
+    m=_BAL.search(text or '')
+    if not m:return None
+    g=next((x for x in m.groups() if x),None)
+    return int(g.replace(',','')) if g else None
+def hints(text:str)->list:
+    out=[]
+    for m in _HINT.finditer(text or ''):
+        g=next((x for x in m.groups() if x), '')
+        if g:
+            c=g if str(g).startswith('?') else '?'+g
+            if c not in out:out.append(c)
+    t=str(text or '')
+    if re.search(r'(?i)need a (?:fishing )?(?:pole|rod)|check \?shop',t) and '?shop' not in out:out.append('?shop')
+    if re.search(r'(?i)(?:fishing pole|free (?:pole|rod|one)|buy the free)',t) and not re.search(r'(?i)\bbought\b',t):
+        buy='?shop buy fishing pole'
+        if buy not in out and re.search(r'(?i)(?:shop|pole|rod|free one)',t):out.append(buy)
+    return out
+def owner_stop(h,ch)->bool:
+    try:ctx=h.read(ch,17) if h is not None and hasattr(h,'read') else []
+    except Exception:ctx=[]
+    for x in reversed(ctx or []):
+        uid=str(x.get('user_id') or x.get('uid') or '')
+        user=str(x.get('user') or x.get('username') or '')
+        if (uid==str(OWNER_ID) or user.lower()=='amnibro') and _STOP.search(str(x.get('text') or x.get('content') or '')):return True
+    return False
+def _blocked(text:str)->str:
+    if _ENERGY.search(text or ''):return 'energy'
+    if _CD.search(text or ''):return 'cooldown'
+    return ''
+def next_cmd(reply:str,last:str,ran:list,goal,bal)->str:
+    block=_blocked(reply)
+    if block:return ''
+    for h in hints(reply):
+        cmd,err=resolve(h,is_owner())
+        if not err and cmd and ran.count(cmd)<7:return cmd
+    if last=='?shop' and re.search(r'(?i)fishing pole|free (?:pole|rod|one)',reply or ''):
+        cmd,err=resolve('?shop buy fishing pole',is_owner())
+        if not err:return cmd
+    if last.startswith('?shop buy') or (re.search(r'(?i)\bbought\b',reply or '') and re.search(r'(?i)pole|rod',(reply or '')+last)):
+        cmd,err=resolve('?fish',is_owner())
+        if not err:return cmd
+    if last in ('?fish','?mine','?hunt') and re.search(r'(?i)(?:caught|mined|backpack|inventory|went into)',reply or ''):
+        cmd,err=resolve('?sell all',is_owner())
+        if not err and ran.count('?sell all')<7:return cmd
+    if '?daily' not in ran:
+        cmd,err=resolve('?daily',is_owner())
+        if not err:return cmd
+    cmd,err=resolve('?fish' if last!='?fish' or '?fish' not in ran[-1:] else ('?mine' if last=='?fish' else '?fish'),is_owner())
+    if err:return ''
+    if ran.count(cmd)>=7:return ''
+    return cmd
+def _progress(goal,bal,blocked,ran)->str:
+    cmds=', '.join(f'`{c}`' for c in ran) or 'no commands'
+    if blocked=='stopped by owner':core='Stopped at the owner\'s request.'
+    elif blocked=='energy':core='Stopped: energy is empty.'
+    elif blocked=='cooldown':core='Stopped: a command is on cooldown.'
+    elif goal is not None and bal is not None and bal>=goal:core=f'Reached ${bal} (goal ${goal}).'
+    elif bal is not None and goal is not None:core=f'Balance ${bal} of ${goal}.'
+    elif bal is not None:core=f'Balance ${bal}.'
+    else:core='Played on my own Havoc account.'
+    nxt='wait, then try again' if blocked in ('energy','cooldown') else ('done' if (goal is not None and bal is not None and bal>=goal) else (f'`{ran[-1]}`' if ran else '?fish'))
+    if blocked in ('energy','cooldown'):nxt='wait for '+blocked+', then `?fish`'
+    elif goal is not None and bal is not None and bal>=goal:nxt='done'
+    elif ran:nxt='`?fish`'
+    return f'{core} Ran {len(ran)} command'+('s' if len(ran)!=1 else '')+f' ({cmds}). Next: {nxt}.'
+def goal_play(channel:str='',start:str='')->str:
+    ch=str(channel or getattr(CTX,'channel','') or '')
+    if not ch:return 'play_havoc needs a channel.'
+    h=getattr(CTX,'haven',None)
+    if h is None:
+        from amni.serve import haven_ami as ha;h=ha.client()
+    msg=str(getattr(CTX,'msg','') or '')
+    if not asked(msg):return 'play_havoc only runs when the CURRENT message asks to play. Do not copy another bot or invent commands such as hc file.js. Tell the user to ask you to play.'
+    goal=goal_amount(msg);t0=time.time();ran=[];bal=None;blocked='';cmd=start or pick(msg)
+    if not getattr(CTX,'outs',None):CTX.outs=[]
+    while len(ran)<MAX_CMDS and time.time()-t0<MAX_S:
+        if owner_stop(h,ch):blocked='stopped by owner';break
+        c,err=resolve(cmd,is_owner())
+        if err:blocked=err;break
+        failed=(getattr(CTX,'failed',None) or {}).get(c)
+        if failed and re.search(r'(?i)invalid|unknown command',failed or ''):
+            nxt=next_cmd(failed,c,ran,goal,bal)
+            if not nxt or nxt==c:blocked=failed;break
+            cmd=nxt;continue
+        text=_send(h,ch,c);ran.append(c)
+        got=parse_balance(text);bal=got if got is not None else bal
+        if re.search(r'(?i)\bbought\b',text or '') and c.startswith('?shop buy') and (getattr(CTX,'failed',None) or {}).get('?fish'):
+            try:del CTX.failed['?fish']
+            except Exception:pass
+        if goal is not None and bal is not None and bal>=goal:break
+        blocked=_blocked(text)
+        if blocked:break
+        nxt=next_cmd(text or '',c,ran,goal,bal)
+        if not nxt:break
+        cmd=nxt
+    CTX.outs=getattr(CTX,'outs',[]) or []
+    return _progress(goal,bal,blocked,ran)
 def _send(h,ch,cmd)->str:
     try:
         code=str((h.channel(ch) or {}).get('code') or ch)
@@ -90,10 +201,14 @@ def play(command:str='',channel:str='')->str:
     ch=str(channel or getattr(CTX,'channel','') or '')
     if not ch:return 'play_havoc needs a channel.'
     given=str(command or '').strip()
+    if is_goal(msg):return goal_play(ch,given)
     want=pick(msg) if (not given) and not getattr(CTX,'outs',None) and re.search(r'(?i)\b(?:free|paid|buy|bet|mine|daily|balance|money|stats|how much|fish)\b',msg) else ''
     cmd,err=resolve(given or want or pick(msg),is_owner())
     if err:return err
     if cmd=='?wheel paid' and not re.search(r'(?i)\b(?:paid|buy)\b',msg):cmd='?wheel free'
+    if cmd in {o.get('cmd') for o in (getattr(CTX,'outs',None) or [])}:
+        prev=next((o.get('text') or '' for o in CTX.outs if o.get('cmd')==cmd),'')
+        return f'You already ran `{cmd}` and it did not work (Havoc: {prev[:177]}). Do not repeat it; pick a different command or stop.' if (getattr(CTX,'failed',None) or {}).get(cmd) else f'You already ran `{cmd}`. Do not repeat it; pick a different command or stop.'
     bad=(getattr(CTX,'failed',None) or {}).get(cmd)
     if bad:return f'You already ran `{cmd}` and it did not work (Havoc: {bad[:177]}). Do not repeat it; pick a different command or stop.'
     h=getattr(CTX,'haven',None)
@@ -101,7 +216,7 @@ def play(command:str='',channel:str='')->str:
         from amni.serve import haven_ami as ha;h=ha.client()
     t=_send(h,ch,cmd);ran=[cmd]
     for _ in range(2):
-        m=_HINT.search(t or '');nxt,e=resolve(m.group(1),is_owner()) if m else ('','x')
+        hs=hints(t or '');nxt,e=resolve(hs[0],is_owner()) if hs else ('','x')
         if e or nxt in ran or nxt in (getattr(CTX,'failed',None) or {}):break
         t=_send(h,ch,nxt);ran.append(nxt)
     if len(ran)==1:return f'Posted `{cmd}`, but Havoc did not reply within {WAIT_S}s.' if not t else f'Havoc: {t[:277]}'
@@ -120,8 +235,15 @@ def _copies(a:str,outs:list)->bool:
 def ensure(a:str,tr:list,content:str,channel:str='')->tuple:
     outs=getattr(CTX,'outs',None)
     if outs is None or not asked(content):return a,tr
+    if is_goal(content):
+        if not outs:
+            o=goal_play(channel);tr=list(tr or [])+[{'tool':'play_havoc','args':{'command':'goal'},'chars':len(o)}]
+            return o,tr
+        return _progress(goal_amount(content),None,'', [o['cmd'] for o in outs]),tr
     m=_SELF.search(a or '')
     if not outs:
         o=play(m.group(1) if m else '',channel);tr=list(tr or [])+[{'tool':'play_havoc','args':{'command':m.group(1) if m else ''},'chars':len(o)}]
         return (summary(outs) if outs else o),tr
+    if _ACT.search(a or '') or _DENY.search(a or ''):
+        return (summary(outs) or 'I play Havoc on my own account; I am not acting as another user.'),tr
     return (summary(outs) if (_copies(a,outs) or _SELF.search(a or '') or _DENY.search(a or '')) else a),tr
