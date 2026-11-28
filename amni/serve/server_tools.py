@@ -80,6 +80,14 @@ def _img_kind(raw:bytes,ct:str='')->str:
 def _looks_image_url(url:str)->bool:
     u=(url or '').lower()
     return bool(re.search(r'\.(png|jpe?g|gif|webp)(\?|$)',u) or 'imgur.com' in u or '/uploads/' in u)
+def _remote_image_url(url:str)->str:
+    u=(url or '').strip()
+    if u.startswith('/uploads/'):
+        if '..' in u or '\\' in u or not re.fullmatch(r'/uploads/(?:[\w.-]+/)?[\w.-]+',u):raise ValueError('invalid Haven upload path')
+        return u
+    p=urllib.parse.urlparse(u)
+    if (p.scheme or '').lower() not in ('http','https') or not p.hostname:raise ValueError('image_read allows only http(s) URLs or Haven /uploads paths')
+    return u
 def _image_candidates(url:str)->list:
     u=(url or '').strip();out=[]
     if not u:return out
@@ -94,7 +102,7 @@ def _get_image(url:str)->tuple:
     from amni.serve.code_safety import safe_urlopen
     from amni.serve import haven_ami as _h
     headers={'User-Agent':'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36','Accept':'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'}
-    raw_url=url
+    raw_url=_remote_image_url(url)
     try:
         base=(_h.cfg().get('AMI_HAVEN_URL') or '').rstrip('/')
         if raw_url.startswith('/uploads/') and base:raw_url=base+raw_url
@@ -122,6 +130,8 @@ def _described(url:str,raw:bytes,kind:str,ask:str='')->str:
     cap=vl_read(raw,kind,ask);txt=ocr_bytes(raw)
     return json.dumps({'url':url,'type':kind,'bytes':len(raw),'vision_description':cap or '(vision model unavailable)','ocr_text':txt or '(no text found by OCR)'},ensure_ascii=False)
 def image_read(url:str,question:str='')->str:
+    try:_remote_image_url(url)
+    except ValueError as e:return f'image_read failed: {e}'
     err=''
     for u in _image_candidates(url):
         try:raw,ct=_get_image(u)
