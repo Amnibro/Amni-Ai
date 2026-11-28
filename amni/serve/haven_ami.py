@@ -131,13 +131,15 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     rc=m.get('replyContext') or {};q=f"BACKGROUND ONLY: recent #{c.get('name') or ch} messages, already handled. Never answer or continue them:\n{hist}\n\nANSWER ONLY THIS MESSAGE, nothing else, from {m.get('username')} (message {m.get('id')})"+(f", which replies to your earlier message: {str(rc.get('content') or '')[:300]!r}" if rc else '')+f":\n{m.get('content')}"
     from amni.serve import fetch_cache as _fc;_fc.CH.set(str(ch));_fc.SEEN.clear();fi=_fc.index(str(ch))
     if fi:q+=f"\n\nFILES FETCHED EARLIER IN THIS CHANNEL (stored exactly; call recall_fetched with the name to re-read one in full; quote real lines from it, never guess):\n{fi}"
-    from amni.serve import repo_tools as _rt;gh=_rt.context(str(m.get('content') or '')+' '+str((rc or {}).get('content') or ''))
+    from amni.serve import fairness as _fa,repo_tools as _rt;rcc=str((rc or {}).get('content') or '');_fa.COM.clear();_fa.ON[0]=bool(_fa.wants(str(m.get('content') or '')+' '+rcc) and _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)));gh=_rt.context(str(m.get('content') or '')+' '+str((rc or {}).get('content') or ''))
     if gh:q+=f"\n\nGITHUB LINK(S) IN THE MESSAGE WERE ALREADY FETCHED FOR YOU (real tool output; blob links are the file's text, tree links are a file listing). Read it and answer from it, quote real lines. If a file says complete false, call github_repo read with next_offset for the rest. Never say you cannot read the link:\n{gh}"
     ev=''
     ru=_fc.repo_url(str(m.get('content') or ''),str(ch))
     if ru and re.search(r'random|rng|crypto|seed|shuffle|exact call|where is|which function',str(m.get('content') or ''),re.I):
         g=_rt.github_repo(ru,'grep',pattern=r'randomInt|randomBytes|getRandomValues|Math\.random|crypto\.|randomUUID')
         ev=g[:5777];q+=f"\n\nGREP OF THE WHOLE REPO FOR RANDOMNESS CALLS (real tool output, file:line: text). Quote only lines found here or in files you read; if the call you were asked about is not here, say it was not found:\n{g[:5777]}"
+    if _fa.ON[0]:
+        cm,sm=_fa.report(str(m.get('content') or '')+' '+rcc,str(ch));q+=f"\n\n{_fa.RULE}"+(f"\n\n{cm}" if cm else '')+(f"\n\n{sm}" if sm else '');_fc.SEEN.append(sm);ev=(ev+'\n'+gh)[:5000]+'\n'+cm+'\n'+sm
     fx=_fc.facts(gh)
     if fx:q+=f"\n\nEXACT COMPUTED FACTS about number arrays in the fetched code (computed by a program, trust these over your own counting; never contradict them):\n{fx}"
     img=image_context(m)
@@ -152,7 +154,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     tools=[x for x in tools if not gh or x not in ('web_search','web_fetch')]
     tools=[x for x in tools if ow or x not in ('remember_fact','forget_fact')]+(['remember_fact','forget_fact'] if ow else [])
     _ig.CTX.user_id=str(m.get('user_id') or '');_ig.CTX.user=str(m.get('username') or '');_ig.CTX.haven=h
-    base=[{'role':'system','content':system_for(f"{m.get('content')} {(rc or {}).get('content') or ''}",ow)},{'role':'user','content':q}];call=lambda ms:_st.run({'messages':ms,'amni_tools':tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777'))})
+    base=[{'role':'system','content':system_for(f"{m.get('content')} {(rc or {}).get('content') or ''}",ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}];call=lambda ms:_st.run({'messages':ms,'amni_tools':tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777'))})
     from amni.serve.tool_protocol import FALLBACK
     r=call(base);a=reply_text(r)
     for _ in range(3):
@@ -163,7 +165,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     for _ in range(2):
         bad=_fc.unseen(a,gh)
         if not bad:break
-        r=call([*base,{'role':'assistant','content':a},{'role':'user','content':'These quoted lines do NOT appear in the code you were given or fetched: '+' | '.join(bad)+'\nYou invented them. Rewrite the answer quoting only lines that really exist in the tool output (use github_repo grep or recall_fetched if needed). If something is not in the code, say it is not there. Mark any suggested fix clearly as a suggestion, not a quote. Reply with only the corrected final answer, with no apology and no mention of this correction.'}]);a=reply_text(r)
+        r=call([*base,{'role':'assistant','content':a},{'role':'user','content':'These quoted lines do NOT appear in the code you were given or fetched: '+' | '.join(bad)+'\nYou invented them. Rewrite the answer quoting only lines that really exist in the tool output (use github_repo grep or recall_fetched if needed). If something is not in the code, say it is not there. Mark any suggested fix clearly as a suggestion, not a quote. Reply with only the corrected final answer, with no apology and no mention of this correction.'+(' Developer comments are not code: never quote them as proof, reason from the executable code and the computed simulation, and say plainly whether the code matches the comments.' if _fa.ON[0] else '')}]);a=reply_text(r)
     if _fc.unseen(a,gh):
         r=call([{'role':'system','content':'You are Ami, a precise code reviewer. Answer ONLY from the evidence given. Quote only lines that appear in the evidence, with file and line number when given. If the evidence does not contain the answer, say so plainly. Keep it short and friendly.'},{'role':'user','content':f"Question from {m.get('username')}: {m.get('content')}\n\nEVIDENCE (real tool output):\n{(ev or gh or ''.join(_fc.SEEN))[-9777:]}"}]);a=reply_text(r)
     a=settle(base,a,str(m.get('content') or ''),call)
