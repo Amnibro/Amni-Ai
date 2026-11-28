@@ -76,11 +76,37 @@ def scrub(text:str,blocked:set,policy=None,all_urls:bool=False,keep_hosts=None)-
     t=_BARE_LINK.sub(bare,t)
     for i,s in enumerate(held):t=t.replace('\x00%d\x00'%i,s)
     return re.sub(r'[ \t]{2,}',' ',t).strip()
+LIVE=77
+DOWN=67
 class Haven:
     def __init__(s,c:Dict[str,str]):
-        s.c=c;s.url=(c.get('AMI_HAVEN_URL') or 'http://127.0.0.1:3000').rstrip('/');s.me={};s.chans=[];s.box={};s.cv=threading.Condition();s.mine=set();s.on_message=None;s.sio=None;s.policy=None;s._blocked={}
+        s.c=c;s.url=(c.get('AMI_HAVEN_URL') or 'http://127.0.0.1:3000').rstrip('/');s.me={};s.chans=[];s.box={};s.cv=threading.Condition();s.mine=set();s.on_message=None;s.sio=None;s.policy=None;s._blocked={};s.alive=time.monotonic();s.down=None
+    def _beat(s,*_a,**_k):
+        s.alive=time.monotonic()
     def _put(s,k,v):
+        s._beat()
         with s.cv:s.box[k]=v;s.cv.notify_all()
+    def _on_disconnect(s,*a):
+        s.down=s.down or time.monotonic()
+        print(f"{name()} haven disconnected: {a[0] if a else 'unknown'}",flush=True)
+    def _on_connect(s,*_a):
+        again=s.down is not None or bool(s.chans)
+        s.down=None;s._beat()
+        if again:threading.Thread(target=s._rejoin,name='haven-rejoin',daemon=True).start()
+    def _rejoin(s)->None:
+        s.policy=None
+        with s.cv:s.box.pop('chans',None);s.box.pop('me',None);s.box.pop('policy',None)
+        try:
+            s.sio.emit('get-channels');s._take('chans',17)
+        except Exception as e:print(f"{name()} rejoin failed: {type(e).__name__}: {str(e)[:200]}",flush=True)
+        s._load_policy()
+        print(f"{name()} angel listening as {s.me.get('username')} on {s.url} in {len(s.chans)} channels",flush=True)
+    def check(s,now:Optional[float]=None)->None:
+        now=time.monotonic() if now is None else now
+        if s.down is not None and now-s.down>=DOWN:
+            print(f"{name()} haven stayed down for {DOWN}s, exiting",flush=True);sys.exit(1)
+        if now-s.alive>=LIVE:
+            print(f"{name()} haven silent for {LIVE}s, exiting",flush=True);sys.exit(1)
     def _take(s,k,t=17):
         with s.cv:
             s.cv.wait_for(lambda:k in s.box or (str(k).startswith('sent:') and 'err' in s.box),timeout=t)
@@ -93,17 +119,34 @@ class Haven:
         r=requests.post(s.url+'/api/auth/login',json={'username':s.c['AMI_HAVEN_USER'],'password':s.c['AMI_HAVEN_PASSWORD'],'eulaVersion':'2.0','ageVerified':True},timeout=27);d=r.json() if r.headers.get('content-type','').startswith('application/json') else {}
         if not d.get('token'):raise RuntimeError(f"Haven sign-in failed ({r.status_code}): {d.get('error') or 'no token'}")
         return d['token']
-    def connect(s)->'Haven':
-        if s.sio is not None and s.sio.connected:return s
+    def _auth(s):
+        return {'token':s.token()}
+    def _open(s)->None:
         import socketio
-        s.sio=socketio.Client(reconnection=True,reconnection_delay=7);o=s.sio.on
+        s.sio=socketio.Client(reconnection=True,reconnection_attempts=0,reconnection_delay=7,reconnection_delay_max=77);o=s.sio.on
+        o('connect',s._on_connect)
+        o('disconnect',s._on_disconnect)
         o('session-info',lambda d:(s.me.update(d or {}),s._put('me',d)))
         o('channels-list',lambda d:(setattr(s,'chans',d or []),s._put('chans',d)))
         o('message-history',lambda d:s._put('hist:'+str((d or {}).get('channelCode')),d))
         o('error-msg',lambda d:s._put('err',d))
         o('link-policy',lambda d:(setattr(s,'policy',d or {}),s._put('policy',d)))
         o('new-message',s._new)
-        s.sio.connect(s.url,auth={'token':s.token()},transports=os.environ.get('AMI_TRANSPORTS','polling,websocket').split(','),headers={'Origin':s.url},wait_timeout=27);s._take('me');s.sio.emit('get-channels');s._take('chans');s._load_policy()
+        recv=s.sio.eio._receive_packet
+        def _rp(pkt):
+            s._beat();return recv(pkt)
+        s.sio.eio._receive_packet=_rp
+    def _handshake(s)->None:
+        s._take('me');s.sio.emit('get-channels');s._take('chans');s._load_policy()
+    def connect(s)->'Haven':
+        if s.sio is None:s._open()
+        if s.sio.connected:return s
+        t=getattr(s.sio,'_reconnect_task',None)
+        if t is not None:
+            until=time.time()+27
+            while not s.sio.connected and time.time()<until:time.sleep(0.07)
+            if s.sio.connected:return s
+        s.sio.connect(s.url,auth=s._auth,transports=os.environ.get('AMI_TRANSPORTS','polling,websocket').split(','),headers={'Origin':s.url},wait_timeout=27);s._handshake()
         return s
     def _load_policy(s)->None:
         if s.sio is None or s.policy is not None:return
@@ -466,11 +509,13 @@ def angel(h:Optional[Haven]=None,once:bool=False)->None:
         u=m.get('user_id');t=time.time()
         if (not _ig.should_reply(str(u or ''))) or (not addressed(h,m)) or t-last.get(u,0)<float(os.environ.get('AMI_COOLDOWN_S','7')):return
         last[u]=t;q.put((ch,m))
-    h.on_message=on;print(f"{name()} angel listening as {h.me.get('username')} on {h.url} in {len(h.chans)} channels",flush=True)
+    h.on_message=on;h._beat();print(f"{name()} angel listening as {h.me.get('username')} on {h.url} in {len(h.chans)} channels",flush=True)
     from amni.serve import agent_timers as _tm,havoc_agent as _hx
     _tm.ticker(lambda r:q.put((r.get('channel'),{'_timer':r})));_tm.add(_hx.VALIDATE_S,'validate learned Havoc facts',kind='validate')
     while True:
-        ch,m=q.get()
+        try:ch,m=q.get(timeout=7)
+        except queue.Empty:
+            h.check();continue
         if '_timer' in m:
             try:a,r,t=_hx.fire(h,m['_timer']);print(json.dumps({'timer':m['_timer'].get('id'),'kind':m['_timer'].get('kind'),'text':str(a)[:200]},ensure_ascii=False,default=str),flush=True)
             except Exception as e:print(f'{name()} timer failed: {type(e).__name__}: {str(e)[:200]}',flush=True)
