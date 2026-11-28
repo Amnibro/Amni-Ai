@@ -3,7 +3,7 @@ from pathlib import Path
 _WANT=re.compile(r'\bhelium\b|\bgoose\b|\.amni\b|\bgold (?:ui|build|file|pack|code|program)|helium-graphics|\bhc (?:check|build|file)',re.I)
 _BLOCK=re.compile(r'```([\w+#.-]*)[ \t]*\n(.*?)```',re.S)
 _EXT={'helium':'.amni','amni':'.amni','he':'.he','goose':'.goose','python':'.py','py':'.py','javascript':'.js','js':'.js','c':'.c','cpp':'.cpp','c++':'.cpp'}
-_BADCLI=re.compile(r'\bhc run\b|\bhc\s+\S+\.he\b|(?<!\w)-D\w+=|println!|\blet mut\b|std::io')
+_BADCLI=re.compile(r'println!|\blet mut\b|std::io|\bhc chat\b')
 _LANG={'helium':(r'\bhelium\b',('helium','amni','he')),'goose':(r'\bgoose\b',('goose',)),'python':(r'\bpython\b',('python','py')),'javascript':(r'\bjavascript\b|\bnode\.?js\b',('javascript','js')),'c':(r'(?<![\w+])C(?![\w+#])',('c',)),'c++':(r'\bC\+\+|\bcpp\b',('cpp','c++'))}
 _CODE=re.compile(r'\b(?:write|script|code|program|implement|snippet|example)',re.I)
 _GFX=re.compile(r'\bimport\s+(?:gfx|ui|webgl)\b|\b(?:gfx|ui)::')
@@ -70,7 +70,7 @@ def blocks(text:str,default:str='')->list:
 def verify(text:str,question:str='')->str:
     named=[n for n,(r,al) in _LANG.items() if re.search(r,question or '')]
     if not wants(question) and not (_CODE.search(question or '') and named):return ''
-    if _BADCLI.search(text or '') and wants(question+text):return 'It uses commands or syntax that do not exist in Helium. The real commands are `hc file.amni`, `hc check file.amni` and `hc build file.amni -o out`, program arguments go after `--` and are read with args(); output is print(a, b); there is no hc run, no -D flags, no println!, no let mut, no std::io.'
+    if _BADCLI.search(text or '') and wants(question+text):return 'It uses commands or syntax that do not exist in Helium. The real commands are `hc file.amni`, `hc check file.amni` and `hc build file.amni -o out`, program arguments go after `--` and are read with args(); output is print(a, b); there is no println!, no let mut, no std::io.'
     have={l for l,_ in blocks(text,'helium' if wants(question) else '')}
     if _CODE.search(question or ''):
         miss=[n for n,(r,al) in _LANG.items() if re.search(r,question) and not have&set(al)]
