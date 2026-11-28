@@ -30,14 +30,15 @@ def compact(msgs:list,limit:int,keep:int=4)->tuple:
     return [msgs[0],msgs[1],{'role':'user','content':s},*msgs[-keep:]],s
 def llama(url:str=''):
     u=(url or os.environ.get('AMNI_GGUF_URL') or 'http://127.0.0.1:8807').rstrip('/')
-    def chat(msgs,sch,mx=277):
-        r=requests.post(u+'/v1/chat/completions',json={'messages':msgs,'max_tokens':mx,'temperature':0.2,'chat_template_kwargs':{'enable_thinking':False},'response_format':{'type':'json_schema','json_schema':{'schema':sch}}},timeout=177);r.raise_for_status()
-        return ((r.json().get('choices') or [{}])[0].get('message') or {}).get('content') or ''
+    def chat(msgs,sch=None,mx=277,think=False,temp=0.2,top_p=0.8):
+        r=requests.post(u+'/v1/chat/completions',json={'messages':msgs,'max_tokens':mx,'temperature':temp,'top_p':top_p,'chat_template_kwargs':{'enable_thinking':think},**({'response_format':{'type':'json_schema','json_schema':{'schema':sch}}} if sch else {})},timeout=277);r.raise_for_status()
+        m=(r.json().get('choices') or [{}])[0].get('message') or {}
+        return ((m.get('reasoning_content') or '')+'\n'+(m.get('content') or '')).strip() if think else m.get('content') or ''
     return chat
 def n_ctx(url:str='',d:int=7168)->int:
     try:return int(requests.get((url or os.environ.get('AMNI_GGUF_URL') or 'http://127.0.0.1:8807').rstrip('/')+'/props',timeout=3).json()['default_generation_settings']['n_ctx'])
     except Exception:return d
-def run(goal:str,tools:list,chat=None,system:str='',pinned=lambda:'',verify=lambda t,obs:'',steps:int=STEPS,ctx:int=7168,need_tool:bool=True,summary:str='')->dict:
+def run(goal:str,tools:list,chat=None,system:str='',pinned=lambda:'',verify=lambda t,obs:'',steps:int=STEPS,ctx:int=7168,need_tool:bool=True,summary:str='',max_calls:int=0)->dict:
     chat=chat or llama();sch=schema(tools);t0=time.time()
     lines='\n'.join(f"- {t['name']}({', '.join(k+('*' if k in t['req'] else '') for k in t['props'])}): {t['desc']}" for t in tools)
     sysm=lambda:{'role':'system','content':(system+'\n\n' if system else '')+'You act step by step with real tools. Each step is ONE JSON object: check (did the last observation meet the goal, and what it means), plan (the next move and why), tool, args. Use only the tools listed. Never invent tools, commands or results. Give final only after a real observation answers the goal, and say it in your own words.\nTools:\n'+lines+'\n- final(text*): your reply to the user.'+(f'\n\nPINNED STATE (always true, keep it):\n{pinned()}' if pinned() else '')}
@@ -53,6 +54,7 @@ def run(goal:str,tools:list,chat=None,system:str='',pinned=lambda:'',verify=lamb
             err=bad;rej+=1
         sig=(n,json.dumps(a,sort_keys=True))
         if not err and sig==last and n!='final':err=f'You just ran {n} with the same args. Use that result or do something different.'
+        if not err and max_calls and n!='final' and len([o for o in obs if not str(o['tool']).endswith('help')])>=max_calls:err=f'You already used your {max_calls} tool call. Check the result answers the request, then give final.'
         out=err or ''
         if not err:
             try:out=str(next(x for x in tools if x['name']==n)['fn'](**a))

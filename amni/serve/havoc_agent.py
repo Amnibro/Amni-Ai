@@ -69,12 +69,17 @@ def verify(text:str,obs:list)->str:
     nums=[n for n in re.findall(r'\d[\d,]{1,}',text or '') if n.replace(',','') not in seen.replace(',','')]
     return f"These numbers are not in any tool output: {', '.join(nums[:7])}. Only state numbers you observed." if nums else ''
 def run(h,ch:str,msg:dict,owner:bool=False,system:str='',chat=None,ctx:int=0)->tuple:
-    goal=f"{(msg or {}).get('username') or 'Someone'} says: {(msg or {}).get('content') or ''}\nPlay Havoc for real with your own account and answer them."
+    goal=f"{(msg or {}).get('username') or 'Someone'} says: {(msg or {}).get('content') or ''}\nPlay Havoc for real with your own account and answer them. Use at most one command. Your plan must be one line saying how that command answers their request; if no command serves it, give final with a plain text reply instead."
     fx=_al.lines(str((msg or {}).get('content') or '')+' havoc command',bot())
-    r=_lp.run(goal+(f'\n\nLEARNED FACTS:\n{fx}' if fx else ''),tools(h,ch,msg,owner),chat,system,lambda:pinned(ch),verify,ctx=ctx or _lp.n_ctx(),summary=(state().get(str(ch)) or {}).get('summary',''))
+    from amni.serve import intent as _in
+    sch=_in.stage('schema');txt=str((msg or {}).get('content') or '');sel=[t for t in tools(h,ch,msg,owner) if not sch or t['name'] in ('play_havoc','havoc_help')+(('set_timer',) if re.search(r'(?i)\b(?:later|remind|timer|cooldown|after|in \d+\s*(?:s|m|h))',txt) else ())]
+    chat=_in.thinking(chat or _lp.llama()) if _in.stage('think') else chat
+    r=_lp.run(goal+(f'\n\nLEARNED FACTS:\n{fx}' if fx else ''),sel,chat,system,lambda:pinned(ch),verify,ctx=ctx or _lp.n_ctx(),summary=(state().get(str(ch)) or {}).get('summary',''),need_tool=not sch,max_calls=1 if sch else 0)
     outs=getattr(_hp.CTX,'outs',None) or []
     if r['memory']:d=state();d.setdefault(str(ch),{'cooldowns':{},'last':[]})['summary']=r['memory'][-777:];_put(d)
+    _hp.CTX.abstained=sch and not outs and not r['obs']
     a=r['answer'] or _hp.summary(outs) or next((o['out'] for o in reversed(r['obs'])),'') or 'I could not finish that Havoc move.'
+    a=_in.check(a,txt,bot().title()) if _in.stage('check') and os.environ.get('AMNI_GGUF_URL') and (outs or r['obs']) else a
     return a,[{'tool':x['tool'],'args':x['args'],'ms':x.get('ms'),'rejected':x.get('rejected',False)} for x in r['trace']],r
 def fire(h,t:dict,chat=None)->tuple:
     if t.get('kind')=='validate':return validate(h),[],{}
