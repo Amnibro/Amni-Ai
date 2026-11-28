@@ -29,4 +29,8 @@ class T(unittest.TestCase):
         fa.SUM[0]='cash-only EV $928.57 per spin, price $5,000'
         out=fa.finish('ok')
         self.assertIn('\\$928.57',out);self.assertNotRegex(out,r'(?<!\\)\$')
+    def test_wants_ignores_quoted_and_reply_chain(self):
+        q='> Is it unbalanced? Run a monte carlo simulation and determine the best path to victory\n\nHow do I interact with the Havoc bot'
+        self.assertFalse(fa.wants(q));self.assertFalse(fa.wants('Can you please interact with the Havoc bot'))
+        self.assertTrue(fa.wants('Is it unbalanced? Run a monte carlo simulation and determine the best path to victory'))
 if __name__=='__main__':unittest.main()
