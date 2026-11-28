@@ -115,7 +115,8 @@ def sanitize_out(text:str)->str:
     t=re.sub(r'[ \t]+\n','\n',t);t=re.sub(r'\n{3,}','\n\n',t);t=re.sub(r'[ \t]{2,}',' ',t)
     return t.strip(' \t\n:-')
 def caption(text:str,has_image:bool=False)->str:
-    raw=str(text or '');t=sanitize_out(raw);t=cap_fix(t,has_image)
+    from amni.serve.reason_loop import private
+    raw=str(text or '');t=sanitize_out(private(raw));t=cap_fix(t,has_image)
     if not has_image:return t
     if not t or ((_LEAK.search(raw) or _LOCAL.search(raw)) and len(t)<7):return 'Here you go.'
     return t
