@@ -2,6 +2,7 @@ import json,os,re,subprocess
 from pathlib import Path
 ON=[False]
 COM=[]
+SUM=['']
 _HASH=frozenset('py sh bash rb yml yaml toml ini cfg pl r'.split())
 _JS=frozenset('js mjs cjs ts tsx jsx'.split())
 _SRC=re.compile(r'\.(js|mjs|cjs|ts|tsx|jsx)$',re.I)
@@ -57,21 +58,45 @@ def run(files:list,model:str,price:int,doubling:bool,spins:int=1000000)->list:
 def _fmt(w:dict)->str:
     f=w['freq'];lo=min(f,key=lambda z:z['pct']);hi=max(f,key=lambda z:z['pct'])
     s=[f"wheel {w['wheel']} in {w['file']}: {w['slices']} slices, expected {f[0]['exactPct']}% each ({'weighted' if w['weighted'] else 'all equal'}); {w['spins']:,} spins ({w['draws']:,} landings incl. spin-agains); per-slice landing % in order: "+', '.join(f"{z['i']+1}:{z['label']} {z['pct']}%" for z in f),f"  lowest {lo['pct']}% (slice {lo['i']+1}), highest {hi['pct']}% (slice {hi['i']+1}); chi-square {w['chi2']} vs critical {w['crit']} at p=0.001 (df {w['df']}): "+('consistent with the stated odds' if w['uniform'] else 'NOT consistent with equal odds')]
+    s.append('  exact slice counts by outcome (counted by a program, trust these): '+', '.join(f'{k} x{v}' for k,v in w['groups'].items()))
+    s.append('  this is a '+('betting wheel: the wager is multiplied by the slice value' if w['kind']=='multiplier' else 'prize wheel: cash, items, charms and penalties, no multipliers'))
+    if w['kind']=='multiplier':s.append(f"  multipliers sum to {w['sumTimes']} over {w['slices']} slices; slices that win (above 1x): {w['winSlices']}, tie (exactly 1x): {w['tieSlices']}, lose (below 1x, zeros included): {w['loseSlices']}, zero payout: {w['zeroSlices']}")
     if w['kind']=='multiplier':s.append(f"  EV per 1 wagered {w['ev']} (exact from the array {w['evExact']}); house edge {w['houseEdge']}% (exact {w['houseEdgeExact']}%); win {w['winPct']}%, tie {w['tiePct']}%, lose {w['lossPct']}%")
     else:
         s.append(f"  cash-only EV per spin {w['ev']:,} cents (exact {w['evExact']:,}); {w['unmonetized']}% of spins end on non-cash outcomes (items, charms, IRS, jail and so on) that are NOT valued here")
         w['prices'] and s.append('  paid-spin cash-only edge: '+'; '.join(f"spin {p['spin']} costs {p['price']:,} cents -> {p['edgePct']}%" for p in w['prices']))
     return '\n'.join(s)
+def checks(ws:list,text:str)->str:
+    T=re.sub(r'\s+',' ',re.sub(r'//|/\*|\*/','',text));out=[];ev=lambda ok,y,n:y if ok else n
+    for m in re.finditer(r'(\d+)\s+equal\s+slices',T):out.append(ev(all(w['slices']==int(m.group(1)) and not w['weighted'] for w in ws),f"MATCH: every wheel has exactly {m.group(1)} slices and no weights, so the slices are equal in the code",'MISMATCH: slice counts are '+', '.join(f"{w['wheel']} {w['slices']}" for w in ws)+' or weights exist')+' (claim: equal slices)')
+    for m in re.finditer(r'exactly\s+1\s+in\s+(\d+)',T):out.append(ev(all(abs(f['exactPct']-100/int(m.group(1)))<0.001 and w['uniform'] for w in ws for f in w['freq']),f"MATCH: every slice is exactly 1 in {m.group(1)} in the code and the simulation agrees (chi-square passes)",f"MISMATCH: slice chances are not all 1 in {m.group(1)} or the simulation disagrees")+' (claim: every slice 1 in N)')
+    for m in re.finditer(r'add(?:s)?\s+up\s+to\s+(\d+)',T):out.append(ev(all(w['sumTimes']==int(m.group(1)) for w in ws if w['sumTimes'] is not None),f"MATCH: the bet multipliers sum to {m.group(1)}, so the average payout is 1x and the house edge is 0%",'MISMATCH: multipliers sum to '+', '.join(str(w['sumTimes']) for w in ws if w['sumTimes'] is not None))+' (claim: multipliers add up to N)')
+    for m in re.finditer(r'(\d+)\s+slices\s+each,\s*(\d+)\s+ties',T):out.append(ev(all(w['winSlices']==int(m.group(1))==w['loseSlices'] and w['tieSlices']==int(m.group(2)) for w in ws if w['sumTimes'] is not None),f"MATCH: the bet wheel has {m.group(1)} winning, {m.group(1)} losing and {m.group(2)} tie slices",'MISMATCH: bet wheel has '+', '.join(f"{w['winSlices']} win, {w['loseSlices']} lose, {w['tieSlices']} tie" for w in ws if w['sumTimes'] is not None))+' (claim: wins as often as loses)')
+    for w in ws:
+        if w['kind']=='cash' and re.search(r'pays\s+a\s+little\s+on\s+average',T) and not w['prices']:out.append(ev(w['evExact']>0,f"MATCH: {w['wheel']} has a positive cash-only EV of {w['evExact']:,} cents per spin",f"MISMATCH: {w['wheel']} cash-only EV is {w['evExact']:,} cents per spin")+' (claim: pays a little on average)')
+        if w['prices'] and re.search(r'gives\s+back\s+about\s+what\s+it\s+costs',T):out.append(f"UNVERIFIED: {w['wheel']} cash-only return is {100*w['evExact']/w['prices'][0]['price']:.1f}% of the first spin price; {w['unmonetizedExact']}% of spins end on items, charms or penalties that were not valued, so the claim that the first spin returns about its cost cannot be confirmed from the code alone (claim: first paid spin gives back about its cost)")
+    return 'CLAIM CHECKS (computed by a program from the code and simulation; the numeric claims in the developer comments, checked one by one; trust these):\n'+('\n'.join('- '+x for x in out)+'\n'+ev(all(x.startswith(('MATCH','UNVERIFIED')) for x in out),'OVERALL: every claim that could be checked MATCHES the executable code'+(' (the UNVERIFIED ones could not be checked from code alone).' if any(x.startswith('UNVERIFIED') for x in out) else '.'),'OVERALL: at least one claim in the comments does NOT match the code; say which.') if out else '- no numeric claims in the comments could be checked automatically; say which parts you could not verify.')
+def summary(ws:list,idx:list,nm:set)->str:
+    def one(w):
+        f=w['freq'];lo=min(z['pct'] for z in f);hi=max(z['pct'] for z in f);t=f"{w['wheel']}: every slice lands {lo}% to {hi}% (expected {f[0]['exactPct']}%), chi-square {'passes' if w['uniform'] else 'FAILS'}"
+        if w['kind']=='multiplier':return t+f"; EV {w['ev']} per 1 wagered, house edge {w['houseEdge']}% (exact {w['houseEdgeExact']}%); win {w['winPct']}%, tie {w['tiePct']}%, lose {w['lossPct']}%"
+        t+=f"; cash-only EV ${w['evExact']/100:,.2f} per spin, items and charms not valued"
+        return t+('; cash-only edge per paid spin: '+', '.join(f"{p['edgePct']}% (spin {p['spin']}, price ${p['price']/100:,.0f})" for p in w['prices']) if w['prices'] else '')
+    sl=[l for l in idx if any(n in l for n in nm)][:4]
+    return f"Simulation ({ws[0]['spins']:,} spins per wheel, seed 7777, sandbox with no network):\n"+'\n'.join('- '+one(w) for w in ws)+('\nSelection code: '+'; '.join(l.split(': ',1)[0]+' '+l.split(': ',2)[-1] for l in sl) if sl else '')
 def report(text:str,ch:str='')->tuple:
+    SUM[0]=''
     from amni.serve import fetch_cache as fc,repo_tools as rt
     u=fc.repo_url(text,ch);p=rt.parse(u) if u else ()
-    if not p:return '',''
+    if not p:return '','',''
     d=rt.local(p[0],p[1],p[2])
-    if not d:return '','NO SIMULATION: the repository has no local clone, so nothing was simulated. Say so.'
-    tg=[p[3]] if p[4]=='blob' and p[3] else [f for f in _files(d,_NAMES)[:5]]
-    tg=[t for t in tg if rt._safe(d,t)]
-    if not tg:return '','NO SIMULATION: no wheel, slot or odds source file was found. Say so.'
-    raw={t:_read(d,t) for t in tg};COM.extend(c for t in tg for c in scan(raw[t],t)[1]);cl=[(t,c) for t in tg for c in claims(raw[t],t)][:14]
+    if not d:return '','NO SIMULATION: the repository has no local clone, so nothing was simulated. Say so.',''
+    pre=re.compile(r'wheel|slot|roulette|gacha|loot|odds|lotter|raffle|dice|spin',re.I)
+    ix=[rt.parse(v['url'])[3] for v in fc._idx().get(ch,{}).values() if rt.parse(v['url']) and rt.parse(v['url'])[:2]==p[:2]]
+    nf=_files(d,_NAMES);tg=list(dict.fromkeys(([p[3]] if p[4]=='blob' and p[3] else [])+ix+[f for f in nf if pre.search(f)]+nf))
+    tg=[t for t in tg if t and rt._safe(d,t) and _SRC.search(t)][:12]
+    if not tg:return '','NO SIMULATION: no wheel, slot or odds source file was found. Say so.',''
+    raw={t:_read(d,t) for t in tg};COM.extend(c for t in tg for c in scan(raw[t],t)[1])
     idx=[];allc={}
     for f in _files(d):
         c=strip(_read(d,f),f);allc[f]=c
@@ -80,10 +105,18 @@ def report(text:str,ch:str='')->tuple:
     dbl=any(re.search(r'\*\s*2\s*\*\*|2\s*\*\*',c) for c in allc.values() if re.search(r'PAID|PRICE|COST',c))
     mo=_model('\n'.join(ln.split(': ',2)[-1] for ln in idx))
     try:ws=run([{'path':t,'code':strip(raw[t],t)} for t in tg],mo,price,dbl)
-    except Exception as e:return '',f'NO SIMULATION: it could not run in the sandbox ({type(e).__name__}: {str(e)[:160]}). Say so; do not guess numbers.'
-    nm={w['wheel'].split('.')[0] for w in ws};idx.sort(key=lambda l:not any(n in l for n in nm))
+    except Exception as e:return '',f'NO SIMULATION: it could not run in the sandbox ({type(e).__name__}: {str(e)[:160]}). Say so; do not guess numbers.',''
+    nm={w['wheel'].split('.')[0] for w in ws};idx.sort(key=lambda l:not any(n in l for n in nm));idx=[l for l in idx if any(n in l for n in nm)] or idx
     sel='SELECTION CODE (comments stripped, file:line: text, found by a program over the whole repo):\n'+'\n'.join(idx[:14])+f"\nIndex model used in the simulation: {mo} ({'uniform floor of random times length, as randomInt(length) does' if mo=='uniform' else 'non-uniform index math found, simulated as is'})."
     sim=f"SIMULATION (computed by a program in a no-network sandbox, seed 7777, deterministic; the numbers are exact facts, quote them and never contradict them):\n"+'\n'.join(_fmt(w) for w in ws) if ws else 'NO SIMULATION: no wheel arrays were found in the executable code. Say so.'
-    cm='DEVELOPER COMMENTS (CLAIMS ONLY, NOT EVIDENCE: never quote them as proof; compare each against the code and the simulation, and say plainly whether the code matches them):\n'+'\n'.join(f'- {t}: {c}' for t,c in cl) if cl else ''
-    return cm,sel+'\n\n'+sim
-RULE="FAIRNESS REVIEW MODE: the code you were given has all comments removed on purpose. Developer comments are claims, never evidence, so never quote or cite a comment as proof. Reason only from executable code: the slice arrays, weights, the random call and index math (modulo bias, off-by-one, floor of Math.random times length, rerolls or filters, paid versus free paths). Use the computed SIMULATION numbers for per-slice frequencies, EV and house edge. Your verdict must state plainly whether the code matches the developer's comments, list any real bugs with file and line, and separate chance equality from payout break-even."
+    cl=[(t,c) for t in dict.fromkeys(w['file'] for w in ws) for c in claims(raw[t],t)][:14]
+    ck=checks(ws,' '.join(c for t in dict.fromkeys(w['file'] for w in ws) for c in scan(raw[t],t)[1])) if ws else ''
+    cm='DEVELOPER COMMENTS (CLAIMS ONLY, NOT EVIDENCE: never quote them as proof; compare each against the code and the simulation, and say plainly whether the code matches them):\n'+'\n'.join(f'- {t}: {c}' for t,c in cl)+'\n\n'+ck if cl else ck
+    cd='\n\n'.join(f"EXECUTABLE CODE of {t} (comments removed, line numbers preserved):\n{strip(raw[t],t).strip()[:6000]}" for t in dict.fromkeys(w['file'] for w in ws))[:12000]
+    SUM[0]=summary(ws,idx,nm)
+    return cm,sel+'\n\n'+sim,cd
+def finish(a:str)->str:return a.rstrip()+'\n\n'+SUM[0] if a and SUM[0] else a
+def unquote(a:str,bad:list)->str:
+    for q in bad:a=a.replace(f'"{q}"',q).replace(f'`{q}`',q).replace(f'“{q}”',q)
+    return a
+RULE="FAIRNESS REVIEW MODE (answer in 3 to 5 friendly full sentences, no tables, no lists, no headings; open with a VERDICT line that says plainly whether the code matches the developer's comments, taken from the CLAIM CHECKS, then name any real bug you can point to in the executable code with file and line, or say you found none; a program appends the simulation numbers after your reply, so do not repeat them; never put quote marks around comment text, restate claims in your own words; the free and paid wheels are prize wheels with no multipliers, multipliers exist only on the bet wheel): the code you were given has all comments removed on purpose. Developer comments are claims, never evidence, so never quote or cite a comment as proof. Reason only from executable code: the slice arrays, weights, the random call and index math (modulo bias, off-by-one, floor of Math.random times length, rerolls or filters, paid versus free paths). Use the computed SIMULATION numbers for per-slice frequencies, EV and house edge. Your verdict must state plainly whether the code matches the developer's comments, list any real bugs with file and line, and separate chance equality from payout break-even."
