@@ -4,6 +4,7 @@ _WANT=re.compile(r'\bhelium\b|\bgoose\b|\.amni\b|\bgold (?:ui|build|file|pack|co
 _BLOCK=re.compile(r'```([\w+#.-]*)[ \t]*\n(.*?)```',re.S)
 _EXT={'helium':'.amni','amni':'.amni','he':'.he','goose':'.goose','python':'.py','py':'.py','javascript':'.js','js':'.js','c':'.c','cpp':'.cpp','c++':'.cpp'}
 _BADCLI=re.compile(r'println!|\blet mut\b|std::io|\bhc chat\b')
+_BADCLAIM=re.compile(r'gold\s+build\b[^.\n]*\b(?:-o\s+\S*\.wasm|\S*\.wasm)\b|(?:amni-gen)[^\n.]{0,100}(?:wasm|webassembly)|(?:wasm|webassembly)[^\n.]{0,100}amni-gen',re.I)
 _LANG={'helium':(r'\bhelium\b',('helium','amni','he')),'goose':(r'\bgoose\b',('goose',)),'python':(r'\bpython\b',('python','py')),'javascript':(r'\bjavascript\b|\bnode\.?js\b',('javascript','js')),'c':(r'(?<![\w+])C(?![\w+#])',('c',)),'c++':(r'\bC\+\+|\bcpp\b',('cpp','c++'))}
 _CODE=re.compile(r'\b(?:write|script|code|program|implement|snippet|example)',re.I)
 _GFX=re.compile(r'\bimport\s+(?:gfx|ui|webgl)\b|\b(?:gfx|ui)::')
@@ -70,6 +71,7 @@ def blocks(text:str,default:str='')->list:
 def verify(text:str,question:str='')->str:
     named=[n for n,(r,al) in _LANG.items() if re.search(r,question or '')]
     if not wants(question) and not (_CODE.search(question or '') and named):return ''
+    if _BADCLAIM.search(text or '') and wants(question or text):return 'It invents a Helium or Gold command or toolchain. WebAssembly is `hc build --web file.amni -o out.wasm`. Gold is `gold build f.gold` and writes Helium, not wasm. Amni-Gen generates images and does not build WebAssembly.'
     if _BADCLI.search(text or '') and wants(question+text):return 'It uses commands or syntax that do not exist in Helium. The real commands are `hc file.amni`, `hc check file.amni` and `hc build file.amni -o out`, program arguments go after `--` and are read with args(); output is print(a, b); there is no println!, no let mut, no std::io.'
     have={l for l,_ in blocks(text,'helium' if wants(question) else '')}
     if _CODE.search(question or ''):

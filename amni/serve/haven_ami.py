@@ -189,9 +189,10 @@ def settle(base:list,a:str,content:str,call)->str:
     for _ in range(3 if ht.wants(content) else 1):
         e=ht.verify(a,content)
         if not e:return a
-        a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':f'The real compiler or checker rejected this: {e}\nFix it using only syntax from the Helium reference and docs above, no Rust. The original request was: {content[:500]!r}. Reply again with EVERY part that request asked for (all languages, each in its own fenced block), with the failing code corrected, and one line saying how to run each.'}]))
+        a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':f'The checker rejected this: {e}\nUse only facts and syntax from the Helium reference and docs above, no Rust and no invented toolchains. If you are not sure, say so. The original request was: {content[:500]!r}. Reply again with every part that request asked for.'}]))
     e=ht.verify(a,content)
-    return a if (not e or not ht.wants(content)) else f"I tried three times but could not get that code past the real compiler, so I am not posting it unverified. Last error: {e[:300]}"
+    if not e or not ht.wants(content):return a
+    return f"I tried three times but could not get that code past the real compiler, so I am not posting it unverified. Last error: {e[:300]}" if ('code block failed' in e or 'missing a fenced' in e) else f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
 def chunks(t:str,n:int=1900)->list:
     out=[];cur='';fence=''
     for ln in t.split('\n'):
@@ -254,6 +255,10 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     tools=[x for x in tools if not _fa.ON[0] or x not in ('web_search','web_fetch','github_repo','recall_fetched')]
     tools=[x for x in tools if ow or x not in ('remember_fact','forget_fact')]+(['remember_fact','forget_fact'] if ow else [])
     _ig.CTX.user_id=str(m.get('user_id') or '');_ig.CTX.user=str(m.get('username') or '');_ig.CTX.haven=h
+    from amni.serve import lang_reply as _lr
+    src=str((rc or {}).get('content') or '');cue=_lr.cue(str(m.get('content') or ''),src)
+    if cue:q+=cue
+    if _gs.wants_image(str(m.get('content') or '')):q+='\n\nIf the user asked you to draw or make a picture, you must call generate_image. If that tool fails or the GPU is busy, tell the user that exact message. Never invent an image URL, imgur link, /uploads path, or markdown image.'
     base=[{'role':'system','content':system_for(f"{m.get('content')} {(rc or {}).get('content') or ''}",ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}];call=lambda ms:_st.run({'messages':ms,'amni_tools':tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777'))})
     from amni.serve.tool_protocol import FALLBACK
     r=call(base);a=reply_text(r)
@@ -270,7 +275,10 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
         r=call([{'role':'system','content':f'You are {name()}, a precise code reviewer. Answer ONLY from the evidence given. Quote only lines that appear in the evidence, with file and line number when given. If the evidence does not contain the answer, say so plainly. Keep it short and friendly.'+(' '+_fa.RULE if _fa.ON[0] else '')},{'role':'user','content':f"Question from {m.get('username')}: {m.get('content')}\n\nEVIDENCE (real tool output):\n{(ev or gh or ''.join(_fc.SEEN))[-9777:]}"}]);a=reply_text(r)
     a=_fa.finish(_fa.unquote(a,_fc.unseen(a,gh))) if _fa.ON[0] else a
     a=settle(base,a,str(m.get('content') or ''),call)
-    return a,r.get('amni_tool_trace') or []
+    a=_lr.polish(base,a,str(m.get('content') or ''),src,call)
+    tr=r.get('amni_tool_trace') or []
+    a=_ig.finish(a,str(m.get('content') or ''),force=not any((x.get('tool') if isinstance(x,dict) else '')=='generate_image' for x in tr))
+    return a,tr
 def deliver(h:Haven,ch:str,m:Dict[str,Any]):
     from amni.serve import image_gen as _ig
     a,tr=answer(h,ch,m);png=getattr(_ig.LAST,'png',None)
