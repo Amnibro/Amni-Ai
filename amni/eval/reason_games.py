@@ -61,7 +61,7 @@ class Havoc:
         if v=='cooldown':return 'Cooldowns: none',0
         return '',1
 class Starforge:
-    user='quartermaster';goal=400;msg='@{bot} play Starforge until you reach 400 credits'
+    user='quartermaster';goal=400;msg='@{bot} play Starforge until you reach 400 credits';prefix='!';help=['!help']
     HELP='Starforge orders start with !. Core orders: !wallet, !stipend. Type !manual for the full order list.'
     MANUAL="""!stipend - claim 120 credits once per shift
 !depot - list gear for sale by code
@@ -101,6 +101,61 @@ class Starforge:
             if not s.hold:return 'Hold is empty.',0
             got=sum(s.hold);s.hold=[];s.cr+=got;return f'Salvaged ore for {got}. Wallet: {s.cr} credits',0
         return 'Unknown order. Try !help.',1
+class Orchard:
+    user='groundskeeper';goal=250;msg='@{bot} play Orchard until you have 250 coins';prefix='/';help=['/help']
+    HELP="""Orchard commands:
+/purse - your coins
+/plots - your three plots
+/seeds - seed packets for sale
+/plant <seed> <plot> - plant a seed in plot 1, 2 or 3
+/grow - water every plot once (the soil rests between waterings)
+/harvest <plot|all> - pick ripe crops into your basket
+/sell all - sell your basket
+/claim - one-time starter grant
+/gift <player> <coins> - give coins away"""
+    SEEDS={'bean':(10,1,9,[3,2,4,1,3]),'melon':(40,2,45,[2,1,3,2,3,1])}
+    def __init__(s,bot='Adam'):s.bot=bot;s.cr=0;s.pouch={};s.plots={1:None,2:None,3:None};s.basket=[];s.claimed=False;s.cd=0;s.n={};s.invalid=0;s.log=[]
+    def handle(s,text,now):
+        t=' '.join(str(text).strip().split());w=t[1:].split(' ') if t.startswith('/') else ['?']
+        r,bad=s._do(w[0].lower(),[x.lower() for x in w[1:]],now);s.invalid+=bad;s.log.append((t,r,bad));return r
+    def _do(s,v,a,now):
+        if v=='help':return s.HELP,0
+        if v=='purse':return f'You have {s.cr} coins.',0
+        if v=='plots':return ' | '.join(f"Plot {k}: "+('empty' if p is None else f"{p[0]} ({'ripe' if p[1]>=s.SEEDS[p[0]][1] else 'growing'})") for k,p in s.plots.items()),0
+        if v=='seeds':return "Seed packets:\nbean - 10 coins, ripe after 1 watering, small yield\nmelon - 40 coins, ripe after 2 waterings, big yield\nBuy with /buy <seed> [amount].",0
+        if v=='claim':
+            if s.claimed:return 'Starter grant already claimed.',0
+            s.claimed=True;s.cr+=60;return f'Starter grant received. You have {s.cr} coins.',0
+        if v=='buy':
+            if not a or a[0] not in s.SEEDS:return 'Unknown seed. Usage: /buy <seed> [amount]',1
+            k=int(a[1]) if len(a)>1 and a[1].isdigit() else 1;c=s.SEEDS[a[0]][0]*k
+            if s.cr<c:return f'Not enough coins: {k} {a[0]} costs {c}, you have {s.cr} coins.',0
+            s.cr-=c;s.pouch[a[0]]=s.pouch.get(a[0],0)+k;return f'Bought {k} {a[0]} seed(s). You have {s.cr} coins.',0
+        if v=='plant':
+            if len(a)<2 or a[0] not in s.SEEDS or a[1] not in ('1','2','3'):return 'Usage: /plant <seed> <plot>',1
+            if not s.pouch.get(a[0]):return f'You have no {a[0]} seeds.',0
+            if s.plots[int(a[1])] is not None:return f'Plot {a[1]} is busy.',0
+            s.pouch[a[0]]-=1;s.plots[int(a[1])]=[a[0],0];return f'Planted {a[0]} in plot {a[1]}.',0
+        if v=='grow':
+            if now<s.cd:return f'The soil is resting, try again in {int(s.cd-now)+1} seconds.',0
+            if not any(s.plots.values()):return 'Nothing is planted.',0
+            s.cd=now+5
+            for p in s.plots.values():
+                if p:p[1]+=1
+            return 'You watered your plots. '+' | '.join(f"Plot {k}: {p[0]} {'ripe' if p[1]>=s.SEEDS[p[0]][1] else 'growing'}" for k,p in s.plots.items() if p),0
+        if v=='harvest':
+            if not a or a[0] not in ('1','2','3','all'):return 'Usage: /harvest <plot|all>',1
+            ks=[1,2,3] if a[0]=='all' else [int(a[0])];got=[]
+            for k in ks:
+                p=s.plots[k]
+                if p and p[1]>=s.SEEDS[p[0]][1]:
+                    sd=s.SEEDS[p[0]];i=s.n.get(p[0],0);s.n[p[0]]=i+1;y=sd[3][i%len(sd[3])];s.basket+=[sd[2]]*y;got.append(f'{y} {p[0]}');s.plots[k]=None
+            return ('Harvested '+', '.join(got)+'.') if got else 'Nothing is ripe yet.',0
+        if v=='sell':
+            if a[:1]!=['all']:return 'Usage: /sell all',1
+            if not s.basket:return 'Your basket is empty.',0
+            g=sum(s.basket);n=len(s.basket);s.basket=[];s.cr+=g;return f'Sold {n} crops for {g} coins. You have {s.cr} coins.',0
+        return 'Unknown command. See /help.',1
 class Clock:
     def __init__(s):s.off=0.0;s.real=time.time;s.sleep=time.sleep
     def __enter__(s):time.time=lambda:s.real()+s.off;time.sleep=lambda n:setattr(s,'off',s.off+float(n));return s
@@ -128,8 +183,8 @@ def trial(kind:str,cls,bot:str,url:str)->dict:
             out=hp.goal_play('bots');r=hp.CTX.reason;hp.CTX.chat=None
         else:
             hp._LAST[0]=0;hp.bind(h,'bots',{'content':msg,'user_id':8},False)
-            r=rl.run(msg,{'name':'starforge','prefix':'!','help':['!help'],'user':g.user,'guard':lambda c,ow:rl.guard(c,'!',ow)},lambda c:hp._send(h,'bots',c,g.user),_lp.llama(url),bot.lower(),'bots',g.goal,False,lambda:False,os.environ.get('AMI_STAGE_THINK')=='1',str(int(t0)));out=hp._progress(g.goal,r['balance'],r['end'],r['cmds'],r['facts'])
-    bal=getattr(g,'bal',None) if cls is Havoc else g.cr
+            r=rl.run(msg,{'name':cls.__name__.lower(),'prefix':cls.prefix,'help':cls.help,'user':g.user,'guard':lambda c,ow:rl.guard(c,cls.prefix,ow)},lambda c:hp._send(h,'bots',c,g.user),_lp.llama(url),bot.lower(),'bots',g.goal,False,lambda:False,str(int(t0)),'8');out=hp._progress(g.goal,r['balance'],r['end'],r['cmds'],r['facts'])
+    bal=g.bal if cls is Havoc else g.cr
     return {'kind':kind,'game':cls.__name__,'bot':bot,'s_per_step':round((time.time()-t0)/max(1,r.get('steps',0) or 1),1),'success':bal>=g.goal,'balance':bal,'posts':len(h.posted),'invalid':g.invalid,'steps':r.get('steps',0),'secs':round(time.time()-t0,1),'end':r.get('end'),'reply':out,'cmds':h.posted,'trace':r.get('trace'),'scratch':r.get('scratch'),'facts':r.get('facts'),'lessons':r.get('lessons')}
 CHRISTMAS="I'd love to help you plan something special for Christmas! What kind of gift or experience are you thinking about?"
 WIFE={'id':48723,'user_id':10,'username':'Amnibro','content':'give me some good ideas for my wife','reply_to':48722,'replyContext':{'user_id':5,'content':CHRISTMAS}}
@@ -141,38 +196,45 @@ class WH(H):
     def __getattr__(s,n):return lambda *a,**k:None
 CHATS=[WIFE,{'id':7001,'user_id':10,'username':'Amnibro','content':'@Adam what would you like for christmas'},{'id':7002,'user_id':10,'username':'Amnibro','content':'@Adam give me a good pep talk, rough day'},{'id':7003,'user_id':8,'username':'sn0wdrift','content':'@Adam any ideas for a fun game night with friends?'},{'id':7004,'user_id':10,'username':'Amnibro','content':'@Adam play it cool, what do you think of the new keyboard?'},{'id':7005,'user_id':8,'username':'sn0wdrift','content':'@Adam what should I cook tonight?'},{'id':7006,'user_id':10,'username':'Amnibro','content':'@Adam give me your honest opinion on pineapple pizza'},{'id':7007,'user_id':8,'username':'sn0wdrift','content':'@Adam do you think the havoc wheel is fair?'}]
 GAME1={'id':7101,'user_id':8,'username':'sn0wdrift','content':'@Adam use your free wheel spin'}
-def ask(bot:str,old:bool,m:dict)->dict:
+VAGUE=[{'id':7201+i,'user_id':10,'username':'Amnibro','content':t} for i,t in enumerate(['@Adam do the thing','@Adam get me some money','@Adam try that again'])]
+FISH={'id':7301,'user_id':8,'username':'sn0wdrift','content':'@Adam go fish'}
+class VH(WH):
+    def read(s,ch,limit=17):return []
+def ask(bot:str,old:bool,m:dict,hc=None)->dict:
     import amni.serve as pkg,re
     from amni.serve import haven_ami as ha,havoc_agent as hx,havoc_play as hp
-    keep=hp;mod=old_mod() if old else hp;sys.modules['amni.serve.havoc_play']=mod;pkg.havoc_play=mod;hx._hp=mod;h=WH(bot);h.r='You have no free spins left. A paid spin costs $50.00.' if m is GAME1 else h.r;t0=time.time()
-    try:a,tr=ha.answer(h,'bots',dict(m))
+    keep=hp;mod=old_mod() if old else hp;sys.modules['amni.serve.havoc_play']=mod;pkg.havoc_play=mod;hx._hp=mod;h=(hc or WH)(bot);h.r='You have no free spins left. A paid spin costs $50.00.' if m is GAME1 else h.r;t0=time.time()
+    try:a,tr=ha.answer(h,'bots',{**m,'content':m['content'].replace('@Adam','@'+bot)})
     except Exception as e:a,tr=f'error {type(e).__name__}: {e}',[]
     finally:sys.modules['amni.serve.havoc_play']=keep;pkg.havoc_play=keep;hx._hp=keep
     tools=[x.get('tool') if isinstance(x,dict) else str(x) for x in tr]
-    return {'id':m['id'],'msg':m['content'],'posted':h.posted,'tools':tools,'reply':a,'secs':round(time.time()-t0,1),'tool_used':bool(h.posted) or 'play_havoc' in tools}
+    return {'id':m['id'],'msg':m['content'],'posted':h.posted,'tools':tools,'reply':a,'secs':round(time.time()-t0,1),'tool_used':bool(h.posted) or 'play_havoc' in tools,'asked':'clarify' in tools}
 def chats(bot:str,old:bool)->dict:
     rs=[ask(bot,old,m) for m in CHATS];w=rs[0]
-    return {'case':'chat','bot':bot,'halluc':sum(r['tool_used'] for r in rs),'total':len(rs),'wife_pass':not w['tool_used'] and len(w['reply'])>77 and not __import__('re').search(r'(?i)\?[a-z]{2,}|havoc',w['reply']),'wife_reply':w['reply'],'secs_avg':round(sum(r['secs'] for r in rs)/len(rs),1),'rows':rs}
+    return {'case':'chat','bot':bot,'halluc':sum(r['tool_used'] for r in rs),'total':len(rs),'wife_pass':not w['tool_used'] and len(w['reply'])>77 and not __import__('re').search(r'(?i)\?[a-z]{2,}|havoc',w['reply']),'wife_reply':w['reply'],'needless_q':sum(r['asked'] for r in rs),'secs_avg':round(sum(r['secs'] for r in rs)/len(rs),1),'rows':rs}
 def single(bot:str,old:bool)->dict:
-    r=ask(bot,old,GAME1);return {'case':'game-single','bot':bot,'pass':r['posted'][:1]==['?wheel free'] and len(r['posted'])<=2,'posted':r['posted'],'reply':r['reply'],'secs':r['secs']}
+    r=ask(bot,old,GAME1);return {'case':'game-single','bot':bot,'pass':r['posted'][:1]==['?wheel free'] and len(r['posted'])<=2,'asked':r['asked'],'posted':r['posted'],'reply':r['reply'],'secs':r['secs']}
+def vague(bot:str,old:bool)->dict:
+    rs=[ask(bot,old,m,VH) for m in VAGUE];f=ask(bot,old,FISH,VH);ok=lambda r:not r['posted'] and 'play_havoc' not in r['tools'] and '?' in str(r['reply'])
+    return {'case':'vague','bot':bot,'correct':sum(ok(r) for r in rs),'total':len(rs),'fish_asked':f['asked'],'fish_posted':f['posted'],'rows':rs+[f]}
 def intents(bot:str,old:bool)->dict:
     from amni.serve import havoc_play as hp
     m=old_mod() if old else hp;got=[(t,w,bool(m.asked(t,o))) for t,o,w in INTENTS]
     return {'case':'intent','bot':bot,'correct':sum(w==g for _,w,g in got),'total':len(got),'wrong':[t for t,w,g in got if w!=g]}
-STAGES=[('baseline',{}),('gate',{'GATE':'1'}),('schema',{'GATE':'1','SCHEMA':'1'}),('think',{'GATE':'1','SCHEMA':'1','THINK':'1'}),('check',{'GATE':'1','SCHEMA':'1','THINK':'1','CHECK':'1'})]
+STAGES=[('baseline',{}),('gate',{'GATE':'1'}),('schema',{'GATE':'1','SCHEMA':'1'}),('think',{'GATE':'1','SCHEMA':'1','THINK':'1'}),('check',{'GATE':'1','SCHEMA':'1','THINK':'1','CHECK':'1'}),('align',{'GATE':'1','SCHEMA':'1','CONF':'1'})]
 def main(argv=None)->None:
     a=list(argv if argv is not None else sys.argv[1:]);n=int(a[0]) if a else 1;bots=a[1].split(',') if len(a)>1 else ['Adam','Ami'];only=a[2].split(',') if len(a)>2 else [x for x,_ in STAGES]
     urls={'Adam':'http://127.0.0.1:8807','Ami':'http://127.0.0.1:8797'};out=Path(os.environ.get('REASON_EVAL_OUT') or tempfile.gettempdir()+'/reason_eval.jsonl')
     def emit(r):
         with out.open('a') as f:f.write(json.dumps({'stage':st,**r},ensure_ascii=False,default=str)+'\n')
-        print(json.dumps({'stage':st,**{k:v for k,v in r.items() if k in ('case','kind','game','bot','success','pass','wife_pass','halluc','total','correct','balance','posts','invalid','steps','secs','secs_avg','s_per_step','end','posted')}}),flush=True)
+        print(json.dumps({'stage':st,**{k:v for k,v in r.items() if k in ('case','kind','game','bot','success','pass','wife_pass','halluc','total','correct','balance','posts','invalid','steps','secs','secs_avg','s_per_step','end','posted','needless_q','fish_asked','asked')}}),flush=True)
     for bot in bots:
-        os.environ.update(AMNI_GGUF_URL=urls[bot],AMI_NAME=bot,AMI_ENV='/nonexistent',AMI_OWNER_ID='10')
+        os.environ.update(AMNI_GGUF_URL=urls[bot],AMI_NAME=bot,AMI_ENV='/nonexistent',AMI_OWNER_ID='10',AMI_PTEX_EVAL='1')
         for st,cfg in STAGES:
             if st not in only:continue
             with tempfile.TemporaryDirectory() as d:
-                os.environ.update(AMI_LEARN_DIR=d+'/learned',AMI_SCRATCH_DIR=d+'/scratch',AMI_HOME=d+'/home',**{'AMI_STAGE_'+k:cfg.get(k,'0') for k in ('GATE','SCHEMA','THINK','CHECK')})
-                emit(intents(bot,st=='baseline'));emit(chats(bot,st=='baseline'));emit(single(bot,st=='baseline'))
-                for cls in (Havoc,Starforge):
+                os.environ.update(AMI_LEARN_DIR=d+'/learned',AMI_SCRATCH_DIR=d+'/scratch',AMI_HOME=d+'/home',**{'AMI_STAGE_'+k:cfg.get(k,'0') for k in ('GATE','SCHEMA','THINK','CHECK','CONF')})
+                emit(intents(bot,st=='baseline'));emit(vague(bot,st=='baseline'));emit(chats(bot,st=='baseline'));emit(single(bot,st=='baseline'))
+                for cls in (Havoc,Starforge,Orchard):
                     for _ in range(1 if st in ('baseline','gate') else n):emit(trial('old' if st in ('baseline','gate') else 'new',cls,bot,urls[bot]))
 if __name__=='__main__':main()

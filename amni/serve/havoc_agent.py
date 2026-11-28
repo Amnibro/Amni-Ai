@@ -73,13 +73,11 @@ def run(h,ch:str,msg:dict,owner:bool=False,system:str='',chat=None,ctx:int=0)->t
     fx=_al.lines(str((msg or {}).get('content') or '')+' havoc command',bot())
     from amni.serve import intent as _in
     sch=_in.stage('schema');txt=str((msg or {}).get('content') or '');sel=[t for t in tools(h,ch,msg,owner) if not sch or t['name'] in ('play_havoc','havoc_help')+(('set_timer',) if re.search(r'(?i)\b(?:later|remind|timer|cooldown|after|in \d+\s*(?:s|m|h))',txt) else ())]
-    chat=_in.thinking(chat or _lp.llama()) if _in.stage('think') else chat
     r=_lp.run(goal+(f'\n\nLEARNED FACTS:\n{fx}' if fx else ''),sel,chat,system,lambda:pinned(ch),verify,ctx=ctx or _lp.n_ctx(),summary=(state().get(str(ch)) or {}).get('summary',''),need_tool=not sch,max_calls=1 if sch else 0)
     outs=getattr(_hp.CTX,'outs',None) or []
     if r['memory']:d=state();d.setdefault(str(ch),{'cooldowns':{},'last':[]})['summary']=r['memory'][-777:];_put(d)
     _hp.CTX.abstained=sch and not outs and not r['obs']
     a=r['answer'] or _hp.summary(outs) or next((o['out'] for o in reversed(r['obs'])),'') or 'I could not finish that Havoc move.'
-    a=_in.check(a,txt,bot().title()) if _in.stage('check') and os.environ.get('AMNI_GGUF_URL') and (outs or r['obs']) else a
     return a,[{'tool':x['tool'],'args':x['args'],'ms':x.get('ms'),'rejected':x.get('rejected',False)} for x in r['trace']],r
 def fire(h,t:dict,chat=None)->tuple:
     if t.get('kind')=='validate':return validate(h),[],{}
