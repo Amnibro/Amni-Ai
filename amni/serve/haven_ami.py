@@ -178,7 +178,9 @@ def from_peer(m:Dict[str,Any])->bool:u=str(m.get('username') or '').strip().lowe
 def addressed(h:Haven,m:Dict[str,Any])->bool:
     if from_peer(m) or str(m.get('username') or '').strip().lower()=='havoc':return False
     n=re.escape(h.me.get('username') or name());rc=m.get('replyContext') or {}
-    return rc.get('user_id')==h.me.get('id') or m.get('reply_to') in h.mine or bool(re.search(rf'@{n}\b|^\s*{n}\b[,:!?]',str(m.get('content') or ''),re.I))
+    c=str(m.get('content') or '');o=peers()
+    if o and re.search(r'@(?:'+'|'.join(map(re.escape,o))+r')\b',c,re.I) and not re.search(rf'@{n}\b',c,re.I):return False
+    return rc.get('user_id')==h.me.get('id') or m.get('reply_to') in h.mine or bool(re.search(rf'@{n}\b|^\s*{n}\b[,:!?]',c,re.I))
 def model_line()->str:
     if cfg().get('AMI_MODEL_LINE'):return cfg()['AMI_MODEL_LINE']
     return "You run on IBM Granite 4.2 3B (Amni-AI Q8_0) locally on Amni-AI, on Anthony's own hardware; when asked what model you are, say exactly that." if name().lower()=='adam' else "You run on Bonsai 27B (a 1-bit model by PrismML) locally on Amni-AI, on Anthony's own GPU; when asked what model you are, say exactly that."
@@ -228,6 +230,10 @@ def settle(base:list,a:str,content:str,call)->str:
     if not e:return a
     if not ht.wants(content):return f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
     return f"I tried three times but could not get that code past the real compiler, so I am not posting it unverified. Last error: {e[:300]}" if ('code block failed' in e or 'missing a fenced' in e) else f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
+def plain_ts(t:str)->str:
+    from amni.serve.server_tools import _TZ
+    from datetime import datetime
+    return re.sub(r'<t:(\d{9,11})(?::[tTdDfFR])?>',lambda x:datetime.fromtimestamp(int(x.group(1)),_TZ).strftime('%b %-d, %-I:%M %p ET'),str(t or ''))
 def chunks(t:str,n:int=1900)->list:
     out=[];cur='';fence=''
     for ln in t.split('\n'):
@@ -323,7 +329,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     _hp.bind(h,ch,m,ow)
     if _hp.asked(str(m.get('content') or '')):
         tools=tools+['play_havoc'] if 'play_havoc' not in tools else tools
-        q+="\n\nThe user asked you to play Havoc in this message. Call play_havoc with a command such as fish, mine, daily, wheel, wheel free, wheel paid, or bet. It posts that command as your own plain message and returns Havoc's reply. Summarize the tool result in one line. Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
+        q+="\n\nThe user asked you to play Havoc in this message. Call play_havoc with a command such as fish, mine, daily, wheel, wheel free, wheel paid, or bet. It posts that command as your own plain message and returns Havoc's reply. If Havoc's reply suggests a command, the tool already ran it for you. Summarize the outcome in your own words in one line; never paste Havoc's text or a [id] Name: line, and never say you lack a Havoc account (you have one and you just played). Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
     base=[{'role':'system','content':system_for(str(m.get('content') or ''),ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}];call=lambda ms:_st.run({'messages':ms,'amni_tools':tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777'))})
     from amni.serve.tool_protocol import FALLBACK
     r=call(base);a=reply_text(r)
@@ -350,6 +356,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     a=settle(base,a,str(m.get('content') or ''),call)
     a=_lr.polish(base,a,str(m.get('content') or ''),src,call)
     tr=r.get('amni_tool_trace') or []
+    a,tr=_hp.ensure(a,tr,str(m.get('content') or ''),ch);a=plain_ts(a)
     a=_ig.finish(a,str(m.get('content') or ''),force=not any((x.get('tool') if isinstance(x,dict) else '')=='generate_image' for x in tr))
     return a,tr
 def deliver(h:Haven,ch:str,m:Dict[str,Any]):

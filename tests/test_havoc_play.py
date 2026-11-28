@@ -10,6 +10,10 @@ class FakeH:
         if s.delay:time.sleep(s.delay)
         return s.reply
     def read(s,ch,limit=17):return []
+class SeqH(FakeH):
+    def __init__(s,replies):super().__init__(None);s.replies=replies
+    def wait_from(s,ch,user,reply_to=None,t=10):return {'username':'havoc','content':s.replies.get(s.posted[-1]['text'],'')}
+WHEEL={'?wheel paid':'You still have 2 free spins: use ?wheel free.','?wheel free':'Adam spun the wheel and won 250 coins!'}
 class T(unittest.TestCase):
     def setUp(s):
         hp.reset();hp.bind(None,'bots',{'content':'@Adam can u play this havoc game','user_id':3},False)
@@ -33,15 +37,6 @@ class T(unittest.TestCase):
             got,err=hp.resolve(c,True);s.assertTrue(got.startswith('?'));s.assertFalse(err)
         for c in ('?shop 1','?sell pyrite','?give','?crew hire fish','?hunt small','?wheel odds','hc wheel.js'):
             got,err=hp.resolve(c,False);s.assertFalse(got,msg=c)
-    def test_rate_limits(s):
-        s.assertFalse(hp.rate('adam','bots',1000))
-        hp.stamp('adam','bots',1000)
-        s.assertIn('wait',hp.rate('adam','bots',1020))
-        s.assertFalse(hp.rate('adam','bots',1030))
-        s.assertFalse(hp.rate('adam','other',1031))
-        for i in range(7):hp.stamp('adam','c'+str(i),2000+i*40)
-        s.assertIn('per hour',hp.rate('adam','z',2000+6*40))
-        s.assertFalse(hp.rate('ami','z',2000+6*40))
     def test_play_posts_and_summarizes(s):
         h=FakeH({'username':'havoc','content':"Amnibro mined Pyrite (Fool's Gold) (common)!",'reply_to':7})
         hp.bind(h,'bots',{'content':'@Adam can u play this havoc game','user_id':3},False)
@@ -102,4 +97,36 @@ class T(unittest.TestCase):
         s.assertFalse(hp.resolve('wheel odds',False)[0])
         out=ha.settle([{'role':'system','content':'x'}],'Try `?wheel help` and `?wheel odds`.','@Ami please interact with it',lambda ms:{'choices':[{'message':{'content':'Try `?wheel help` and `?wheel odds`.'}}]})
         s.assertNotEqual(out,'Try `?wheel help` and `?wheel odds`.');s.assertIn('do not exist',out.lower())
+    def test_transcript_play_with_havoc_no_parrot(s):
+        h=SeqH(WHEEL);hp.bind(h,'bots',{'content':'@Adam can you play with havoc','user_id':3},False)
+        out=hp.play('wheel paid','bots')
+        s.assertEqual([p['text'] for p in h.posted],['?wheel free'])
+        a,tr=hp.ensure('You still have 2 free spins: use ?wheel free.',[{'tool':'play_havoc'}],'@Adam can you play with havoc','bots')
+        s.assertNotIn('use ?wheel free',a);s.assertIn('won 250 coins',a);s.assertEqual(len(h.posted),1)
+    def test_paid_hint_runs_free_next(s):
+        h=SeqH(WHEEL);hp.bind(h,'bots',{'content':'@Adam spin the paid wheel','user_id':3},False)
+        out=hp.play('wheel paid','bots')
+        s.assertEqual([p['text'] for p in h.posted],['?wheel paid','?wheel free']);s.assertIn('won 250 coins',out)
+        s.assertIn('already ran',hp.play('wheel paid','bots'));s.assertEqual(len(h.posted),2)
+    def test_use_free_wheel_spin_forces_tool(s):
+        h=SeqH(WHEEL);msg='@Adam use the free wheel spin';hp.bind(h,'bots',{'content':msg,'user_id':3},False)
+        s.assertEqual(hp.pick(msg),'?wheel free')
+        a,tr=hp.ensure('You still have 2 free spins: use ?wheel free.',[],msg,'bots')
+        s.assertEqual([p['text'] for p in h.posted],['?wheel free']);s.assertNotIn('use ?wheel free',a);s.assertEqual(tr[-1]['tool'],'play_havoc')
+    def test_self_formatted_command_runs_tool(s):
+        h=SeqH(WHEEL);msg='@Adam spin the wheel';hp.bind(h,'bots',{'content':msg,'user_id':3},False)
+        a,tr=hp.ensure('[47798] Adam: ?wheel free',[],msg,'bots')
+        s.assertEqual([p['text'] for p in h.posted],['?wheel free']);s.assertNotIn('[47798]',a)
+    def test_never_deny_account(s):
+        h=SeqH({'?money':'Adam has 1200 coins.'});msg='@Adam check your balance';hp.bind(h,'bots',{'content':msg,'user_id':3},False)
+        s.assertTrue(hp.asked(msg))
+        a,tr=hp.ensure("I don't have a user account on Havoc.",[],msg,'bots')
+        s.assertEqual([p['text'] for p in h.posted],['?money']);s.assertNotIn('account',a);s.assertIn('1200',a)
+    def test_how_much_you_have(s):s.assertTrue(hp.asked('@Ami how much do you have'));s.assertEqual(hp.pick('how much do you have'),'?money')
+    def test_plain_ts(s):s.assertEqual(ha.plain_ts('ready <t:1795839697:R>'),'ready '+__import__('datetime').datetime.fromtimestamp(1795839697,__import__('zoneinfo').ZoneInfo('America/New_York')).strftime('%b %-d, %-I:%M %p ET'))
+    def test_mention_routing(s):
+        h=FakeH(None);h.mine=set();h.me={'id':1,'username':'Adam'};__import__('os').environ['AMI_PEERS']='Ami,Adam';__import__('os').environ['AMI_NAME']='Adam'
+        s.assertFalse(ha.addressed(h,{'username':'amnibro','content':'@ami what do you think','reply_to':None}))
+        s.assertTrue(ha.addressed(h,{'username':'amnibro','content':'@Adam and @ami spin','reply_to':None}))
+        s.assertFalse(ha.addressed(h,{'username':'havoc','content':'@Adam you won'}))
 if __name__=='__main__':unittest.main()

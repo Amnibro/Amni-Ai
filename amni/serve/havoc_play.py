@@ -2,11 +2,7 @@ import re,threading,time
 CTX=threading.local()
 OWNER_ID=10
 WAIT_S=10
-CHAN_S=30
-HOUR_N=7
-HOUR_S=3600
-_CH={};_HR={}
-_ASK=re.compile(r'(?i)(?:\byou try\b|\btry (?:it|that|one|again)\b|\byour turn\b|\bhave a go\b|\bgo ahead\b|\bnow you\b|\bplay\b|\bgo (?:fish|mine|hunt)\b|\bspin\b(?:\s+the\s+wheel)?|\b(?:free|paid)\s+wheel\b|\bbet\b|\binteract with (?:it|them|him|her|havoc|(?:the\s+)?(?:bot|game|wheel))\b|\bdo (?:it|them) yourself\b|\bdo it\b|\brun (?:the |those |these )?(?:commands?|it|them)\b|\byou (?:do|run|play) (?:it|them|yourself)\b|\basking you to (?:do|run|play|interact)\b|^\s*\?(?:fish|mine|daily|wheel|spin|bet|money|balance)\b)')
+_ASK=re.compile(r'(?i)(?:\byou try\b|\btry (?:it|that|one|again)\b|\byour turn\b|\bhave a go\b|\bgo ahead\b|\bnow you\b|\bplay\b|\bgo (?:fish|mine|hunt)\b|\bspin\b(?:\s+the\s+wheel)?|\b(?:free|paid)\s+wheel\b|\bbet\b|\binteract with (?:it|them|him|her|havoc|(?:the\s+)?(?:bot|game|wheel))\b|\bdo (?:it|them) yourself\b|\bdo it\b|\brun (?:the |those |these )?(?:commands?|it|them)\b|\byou (?:do|run|play) (?:it|them|yourself)\b|\basking you to (?:do|run|play|interact)\b|\bcheck (?:your|ur|the) (?:balance|money|stats|wallet)\b|\bhow much (?:money |cash |coins? )?(?:do )?(?:you|u) (?:have|got)\b|\buse (?:the |a |your )?(?:free|paid) (?:wheel|spin)|^\s*\?(?:fish|mine|daily|wheel|spin|bet|money|balance|stats)\b)')
 _GIFT={'give','zelle','gift'}
 _ALIAS={'spin':'wheel','bank':'money','balance':'money','stats':'money','zelle':'give','gift':'give','leaderboard':'top','charms':'charm'}
 _FREE={'help':r'$','cat':r'$','dog':r'$','fox':r'$','duck':r'$','funfact':r'$','dadjoke':r'$','advice':r'$','pokemon':r'(?:\s+\S+)?$','fish':r'$','mine':r'$','daily':r'$','charm':r'(?:\s+(?:list|\S+))?$','value':r'\s+\S+$','top':r'$','gdp':r'$','money':r'(?:\s+extra)?(?:\s+@?\S+)?$','wheel':r'(?:\s+(?:free|paid|buy))?$','bet':r'(?:\s+record(?:\s+@?\S+)?)?$|(?:\s+(?:coin|rps|dice|wheel)\s+(?:all|\d+))$'}
@@ -24,7 +20,7 @@ def asked(text:str,owner=None)->bool:
     t=str(text or '').strip()
     return bool(_ASK.search(t) or ((owner if owner is not None else is_owner()) and re.search(r'(?i)\b(?:give|zelle|gift)\b',t)))
 def bind(h,ch,m,owner=False)->None:
-    CTX.haven=h;CTX.channel=str(ch or '');CTX.msg=str((m or {}).get('content') or '');CTX.user_id=(m or {}).get('user_id');CTX.owner=bool(owner)
+    CTX.haven=h;CTX.channel=str(ch or '');CTX.msg=str((m or {}).get('content') or '');CTX.user_id=(m or {}).get('user_id');CTX.owner=bool(owner);CTX.outs=[];CTX.failed={}
 def priors(ctx,m,rcc='')->list:
     mid=(m or {}).get('id')
     return [x.get('text') or '' for x in (ctx or []) if x.get('id')!=mid]+([rcc] if rcc else [])
@@ -41,10 +37,10 @@ def pick(text:str)->str:
     t=str(text or '').lower()
     if re.search(r'\bbet\b',t):return '?bet'
     if re.search(r'\b(?:paid\s+wheel|wheel\s+paid|\bbuy\b)',t):return '?wheel paid'
-    if re.search(r'\b(?:free\s+wheel|wheel\s+free|\bspin\b)',t):return '?wheel free'
+    if re.search(r'\b(?:free\s+(?:wheel|spin)|wheel\s+free|\bspin\b|\bwheel\b)',t):return '?wheel free'
     if re.search(r'\b(?:mine|mining|pyrite|pickaxe)\b',t):return '?mine'
     if re.search(r'\bdaily\b',t):return '?daily'
-    if re.search(r'\b(?:balance|money|stats)\b',t):return '?money'
+    if re.search(r'\b(?:balance|money|stats|wallet|how much)\b',t):return '?money'
     return '?fish'
 def _norm(cmd:str)->str:
     t=re.sub(r'\s+',' ',str(cmd or '').strip().strip('`'))
@@ -61,40 +57,65 @@ def resolve(cmd:str,owner:bool=False):
     if pat is None:return '', f'`?{word}` is not an allowed Havoc command. Allowed: fish, mine, daily, wheel (free or paid), bet, money/balance/stats, help, charm, value, top, gdp, and the free fun commands (cat, dog, fox, duck, funfact, dadjoke, advice, pokemon). Transfers need the owner.'
     if not re.fullmatch(pat,(' '+args if args else '')):return '', f'`{t}` is not allowed. For ?{name}, use a free or self-play form (for example ?wheel, ?wheel free, ?wheel paid, ?bet coin 100). Transfers of items or cash to other users are blocked.'
     return '?'+name+(' '+args if args else ''), ''
-def reset()->None:_CH.clear();_HR.clear()
+def reset()->None:CTX.outs=[];CTX.failed={}
 def _bot()->str:
     try:
         from amni.serve import haven_ami as ha;return (ha.name() or 'ami').lower()
     except Exception:return 'ami'
-def rate(bot:str,ch:str,now:float=0.0)->str:
-    now=now or time.time();key=(bot,str(ch));last=_CH.get(key,0)
-    if now-last<CHAN_S:return f'Rate limit: wait {int(CHAN_S-(now-last))+1}s before another Havoc command in this channel.'
-    hits=[t for t in _HR.get(bot,[]) if now-t<HOUR_S]
-    if len(hits)>=HOUR_N:return f'Rate limit: {HOUR_N} Havoc commands per hour for this bot.'
-    return ''
-def stamp(bot:str,ch:str,now:float=0.0)->None:
-    now=now or time.time();_CH[(bot,str(ch))]=now;_HR[bot]=[t for t in _HR.get(bot,[]) if now-t<HOUR_S]+[now]
 def _txt(m)->str:return re.sub(r'\s+',' ',str((m or {}).get('content') or (m or {}).get('text') or '')).strip()
-def _one(cmd:str,m)->str:
-    t=_txt(m)
-    return f'Posted `{cmd}`, but Havoc did not reply within {WAIT_S}s.' if not t else f'Havoc: {t[:277]}'
+_HINT=re.compile(r'(?i)\buse\s+`?(\?[a-z]+(?:\s+(?:free|paid|buy|record))?)`?')
+_BAD=re.compile(r'(?i)\b(?:still have|use \?|cooldown|wait|try again|can(?:no|\')t|not enough|already|you need|invalid|unknown command)')
+_GIST=re.compile(r'(?i)\b(won|got|caught|mined|landed on|earned|lost|received|found|have|has)\b\s*([^.!\n]{1,97})')
+_SELF=re.compile(r'(?im)^\s*(?:\[\d+\]\s*)?(?:[\w.-]+:\s*)?`?(\?[a-z]+(?:\s+[a-z0-9@]+){0,2})`?\s*$')
+_DENY=re.compile(r"(?i)\b(?:i )?(?:do not|don't|dont) have (?:a |an |my own )?(?:user )?account\b|\bi can(?:no|')t (?:play|run|use) (?:havoc|it|that|commands)")
+def _send(h,ch,cmd)->str:
+    try:
+        code=str((h.channel(ch) or {}).get('code') or ch)
+        with h.cv:h.box.pop('from:'+code+':havoc',None)
+    except Exception:pass
+    r=h.post(ch,cmd);mid=(r or {}).get('message_id') if isinstance(r,dict) else None
+    wait=getattr(h,'wait_from',None)
+    t=_txt(wait(ch,'havoc',reply_to=mid,t=WAIT_S) if callable(wait) else None)
+    getattr(CTX,'outs',[]).append({'cmd':cmd,'text':t})
+    if not t or _BAD.search(t):CTX.failed=getattr(CTX,'failed',{});CTX.failed[cmd]=t or 'no reply'
+    return t
 def play(command:str='',channel:str='')->str:
     msg=str(getattr(CTX,'msg','') or '')
     if not asked(msg):return 'play_havoc only runs when the CURRENT message asks to play. Do not copy another bot or invent commands such as hc file.js. Tell the user to ask you to play.'
     ch=str(channel or getattr(CTX,'channel','') or '')
     if not ch:return 'play_havoc needs a channel.'
-    cmd,err=resolve(str(command or '').strip() or pick(msg),is_owner())
+    want=pick(msg) if re.search(r'(?i)\b(?:free|paid|buy|bet|mine|daily|balance|money|stats|how much|fish)\b',msg) else ''
+    cmd,err=resolve(want or str(command or '').strip() or pick(msg),is_owner())
     if err:return err
-    bot=_bot();lim=rate(bot,ch)
-    if lim:return lim
+    if cmd=='?wheel paid' and not re.search(r'(?i)\b(?:paid|buy)\b',msg):cmd='?wheel free'
+    bad=(getattr(CTX,'failed',None) or {}).get(cmd)
+    if bad:return f'You already ran `{cmd}` and it did not work (Havoc: {bad[:177]}). Do not repeat it; pick a different command or stop.'
     h=getattr(CTX,'haven',None)
     if h is None:
         from amni.serve import haven_ami as ha;h=ha.client()
-    try:
-        code=str((h.channel(ch) or {}).get('code') or ch)
-        with h.cv:h.box.pop('from:'+code+':havoc',None)
-    except Exception:code=ch
-    r=h.post(ch,cmd);mid=(r or {}).get('message_id') if isinstance(r,dict) else None;stamp(bot,ch)
-    wait=getattr(h,'wait_from',None)
-    m=wait(ch,'havoc',reply_to=mid,t=WAIT_S) if callable(wait) else None
-    return _one(cmd,m)
+    t=_send(h,ch,cmd);ran=[cmd]
+    for _ in range(2):
+        m=_HINT.search(t or '');nxt,e=resolve(m.group(1),is_owner()) if m else ('','x')
+        if e or nxt in ran or nxt in (getattr(CTX,'failed',None) or {}):break
+        t=_send(h,ch,nxt);ran.append(nxt)
+    if len(ran)==1:return f'Posted `{cmd}`, but Havoc did not reply within {WAIT_S}s.' if not t else f'Havoc: {t[:277]}'
+    return f"Ran `{ran[0]}`; Havoc pointed to `{ran[1]}`"+(f", then `{ran[2]}`" if len(ran)>2 else '')+f", so I ran it. Havoc: {(t or 'no reply')[:277]}"
+def _gist(t:str)->str:
+    m=_GIST.search(t or '')
+    return (m.group(1).lower()+' '+m.group(2).strip()) if m else ''
+def summary(outs:list)->str:
+    if not outs:return ''
+    cmds=' then '.join(f"`{o['cmd']}`" for o in outs);g=_gist(outs[-1].get('text') or '')
+    return f'I ran {cmds}.'+(f' Result: {g}.' if g else (' Havoc did not reply.' if not outs[-1].get('text') else " Havoc's reply is just above."))
+def _copies(a:str,outs:list)->bool:
+    w=lambda x:set(re.findall(r"[a-z0-9']+",str(x or '').lower()))
+    aw=w(a)
+    return any(o.get('text') and len(w(o['text']))>=3 and len(aw&w(o['text']))>=0.7*len(w(o['text'])) and len(aw-w(o['text']))<7 for o in outs) or bool(_HINT.search(a or '') and outs)
+def ensure(a:str,tr:list,content:str,channel:str='')->tuple:
+    outs=getattr(CTX,'outs',None)
+    if outs is None or not asked(content):return a,tr
+    m=_SELF.search(a or '')
+    if not outs:
+        o=play(m.group(1) if m else '',channel);tr=list(tr or [])+[{'tool':'play_havoc','args':{'command':m.group(1) if m else ''},'chars':len(o)}]
+        return (summary(outs) if outs else o),tr
+    return (summary(outs) if (_copies(a,outs) or _SELF.search(a or '') or _DENY.search(a or '')) else a),tr
