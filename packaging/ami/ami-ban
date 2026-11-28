@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec "${AMNI_AI_PYTHON:-${AMNI_AI_ROOT:-$HOME/ai/Amni-Ai-bonsai}/.venv-ami/bin/python}" -m amni.serve.ami_bans "$@"
