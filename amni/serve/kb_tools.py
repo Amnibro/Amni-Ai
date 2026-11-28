@@ -44,10 +44,34 @@ def seed(dest=None)->str:
     r=subprocess.run([ht._atex(),'init',str(s),'--atex-dir',str(dest)],capture_output=True,text=True,timeout=170)
     t=((r.stdout or '')+(r.stderr or '')).strip()
     if r.returncode:raise RuntimeError(t or f'atex init exited {r.returncode}')
+    drop_global(dest)
     return t
+def drop_global(dest)->None:
+    import json
+    d=Path(dest);idxp=d/'index.json'
+    if not idxp.is_file():return
+    try:idx=json.loads(idxp.read_text('utf-8'))
+    except Exception:return
+    ents=idx.get('entries') or {}
+    if not isinstance(ents,dict):return
+    drop=[(k,v) for k,v in list(ents.items()) if str(k).startswith('claude::')]
+    for k,v in drop:
+        try:
+            page=d/'pages'/('page_%06d.kb.page'%int((v or {}).get('page_idx') or 0))
+            if page.is_file():
+                b=bytearray(page.read_bytes());off=int((v or {}).get('offset') or 0);ln=int((v or {}).get('length') or 0)
+                if 0<=off and ln>0 and off+ln<=len(b):b[off:off+ln]=b' '*ln;page.write_bytes(bytes(b))
+        except Exception:pass
+        ents.pop(k,None)
+    idx['n_entries']=len(ents);idxp.write_text(json.dumps(idx),encoding='utf-8')
+    tex=d/'index.tex'
+    if tex.is_file():
+        t=tex.read_text('utf-8','ignore')
+        t=__import__('re').sub(r'(?is)claude::global.*?(?=\n(?:project::|claude::|\Z))','',t)
+        tex.write_text(t,encoding='utf-8')
 def ensure(dest=None)->str:
     d=Path(dest or kb_dir())
-    if (d/'index.json').is_file():return str(d)
+    if (d/'index.json').is_file():drop_global(d);return str(d)
     s=shipped()
     if (s/'index.json').is_file() and s.resolve()!=d.resolve():
         try:

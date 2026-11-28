@@ -7,13 +7,14 @@ from amni.serve import atex_tools as _ax,helium_tools as _ht,stock_tools as _sk,
 UA='Mozilla/5.0 (X11; Linux x86_64) AmniAI/1.0'
 _TZ=ZoneInfo('America/New_York')
 _OPS={ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul,ast.Div:operator.truediv,ast.FloorDiv:operator.floordiv,ast.Mod:operator.mod,ast.Pow:operator.pow,ast.USub:operator.neg,ast.UAdd:operator.pos}
-READ=['now','date_diff','calc','web_search','web_fetch','github_repo','recall_fetched','stock_quote','self_info','image_read','generate_image','helium_docs','helium_run','haven_list_channels','haven_read_messages']
+READ=['now','weather','date_diff','calc','web_search','web_fetch','github_repo','recall_fetched','stock_quote','self_info','image_read','generate_image','helium_docs','helium_run','haven_list_channels','haven_read_messages']
 ALL=READ+['remember_fact','forget_fact','haven_post_message','haven_reply','play_havoc']
 def _f(n:str,d:str,p:Dict[str,Any],req:List[str])->Dict:return {'type':'function','function':{'name':n,'description':d,'parameters':{'type':'object','properties':p,'required':req}}}
 _S={'type':'string'};_I={'type':'integer'}
 SPECS={
 'now':_f('now','Return the current date, time, and weekday in America/New_York.',{},[]),
 'date_diff':_f('date_diff','Count whole days from start (YYYY-MM-DD, default today in America/New_York) to end (YYYY-MM-DD). Use this for days until a holiday or between two dates instead of guessing.',{'start':_S,'end':_S},['end']),
+'weather':_f('weather','Look up current weather for a city or place via the Open-Meteo public API. Use this instead of weather.com. If the API cannot be reached, say you cannot reach weather.',{'place':_S},['place']),
 'calc':_f('calc','Evaluate a basic arithmetic expression (+ - * / // % ** and parentheses). Use this for numeric answers instead of guessing.',{'expression':_S},['expression']),
 'web_search':_f('web_search','Search the web. Returns titles, URLs and snippets.',{'query':_S,'limit':_I},['query']),
 'web_fetch':_f('web_fetch','Fetch a web page by URL and return its readable text. For image URLs, downloads raw image bytes and returns OCR text; never treats a downloaded image as a broken web page.',{'url':_S},['url']),
@@ -155,6 +156,21 @@ def web_search(query:str,limit:int=7)->str:
     from amni.serve.pii_egress import scrub
     q=scrub(query,source='tool') or query;k=max(1,min(int(limit or 7),17));rows=_ddgs(q,k) or _ddg_html(q,k)
     return json.dumps(rows,ensure_ascii=False) if rows else 'No results.'
+def weather(place:str='')->str:
+    from amni.serve.code_safety import safe_urlopen
+    q=urllib.parse.quote(str(place or '').strip() or 'New York')
+    try:raw,_=safe_urlopen('https://geocoding-api.open-meteo.com/v1/search?name='+q+'&count=1&language=en&format=json',timeout=7,headers={'User-Agent':UA,'Accept':'application/json'})
+    except Exception:return "I can't reach weather right now."
+    try:d=json.loads(raw.decode('utf-8','ignore'))
+    except Exception:return "I can't reach weather right now."
+    hits=d.get('results') or []
+    if not hits:return f'No weather place matched {place!r}.'
+    h=hits[0];lat,lon,name,cc=h.get('latitude'),h.get('longitude'),h.get('name') or place,h.get('country_code') or ''
+    try:raw,_=safe_urlopen(f'https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m&temperature_unit=fahrenheit&wind_speed_unit=mph',timeout=7,headers={'User-Agent':UA,'Accept':'application/json'})
+    except Exception:return "I can't reach weather right now."
+    try:w=(json.loads(raw.decode('utf-8','ignore')) or {}).get('current') or {}
+    except Exception:return "I can't reach weather right now."
+    return f"{name}{(' ('+cc+')') if cc else ''}: {w.get('temperature_2m')} F, wind {w.get('wind_speed_10m')} mph, humidity {w.get('relative_humidity_2m')}%, weather code {w.get('weather_code')} (Open-Meteo)."
 def web_fetch(url:str,query:str='')->str:
     if _looks_image_url(url):return image_read(url)
     if _rt.is_repo_url(url):return _rt.github_repo(url)
@@ -170,7 +186,7 @@ def execute(name:str,args:Dict[str,Any],allow:List[str],query:str='',call_id:str
     if name not in allow:return f'Tool {name} is not allowed for this request.'
     try:
         from amni.serve import haven_ami as _h
-        fn={'now':lambda a:now(),'date_diff':lambda a:date_diff(a.get('end',''),a.get('start') or ''),'calc':lambda a:calc(a.get('expression','')),'web_search':lambda a:web_search(a.get('query',''),a.get('limit') or 7),'web_fetch':lambda a:web_fetch(a.get('url',''),query),'self_info':lambda a:_as.info(),'recall_fetched':lambda a:_fc.recall(a.get('name',''),a.get('offset') or 0),'github_repo':lambda a:_rt.github_repo(a.get('url',''),a.get('action') or '',a.get('path') or '',a.get('pattern') or '',a.get('offset') or 0),'remember_fact':lambda a:_am.remember(a.get('text','')),'forget_fact':lambda a:_am.forget(a.get('query','')),'stock_quote':lambda a:_sk.quote(a.get('symbol','')),'image_read':lambda a:image_read(a.get('url',''),a.get('question') or ''),'generate_image':lambda a:__import__('amni.serve.image_gen',fromlist=['run']).run(a.get('prompt','')),'helium_docs':lambda a:_ht.docs(a.get('query','')),'helium_run':lambda a:_ht.run(a.get('code',''),a.get('lang') or 'helium',a.get('args') or ''),'haven_list_channels':lambda a:_h.client().list_channels(),'haven_read_messages':lambda a:_h.client().read(a.get('channel',''),a.get('limit') or 17),'haven_post_message':lambda a:_h.client().post(a.get('channel',''),a.get('text','')),'haven_reply':lambda a:_h.client().post(a.get('channel',''),a.get('text',''),int(a.get('message_id') or 0) or None),'play_havoc':lambda a:__import__('amni.serve.havoc_play',fromlist=['play']).play(a.get('command') or '',a.get('channel') or '')}[name]
+        fn={'now':lambda a:now(),'date_diff':lambda a:date_diff(a.get('end',''),a.get('start') or ''),'weather':lambda a:weather(a.get('place') or a.get('query') or a.get('location') or ''),'calc':lambda a:calc(a.get('expression','')),'web_search':lambda a:web_search(a.get('query',''),a.get('limit') or 7),'web_fetch':lambda a:web_fetch(a.get('url',''),query),'self_info':lambda a:_as.info(),'recall_fetched':lambda a:_fc.recall(a.get('name',''),a.get('offset') or 0),'github_repo':lambda a:_rt.github_repo(a.get('url',''),a.get('action') or '',a.get('path') or '',a.get('pattern') or '',a.get('offset') or 0),'remember_fact':lambda a:_am.remember(a.get('text','')),'forget_fact':lambda a:_am.forget(a.get('query','')),'stock_quote':lambda a:_sk.quote(a.get('symbol','')),'image_read':lambda a:image_read(a.get('url',''),a.get('question') or ''),'generate_image':lambda a:__import__('amni.serve.image_gen',fromlist=['run']).run(a.get('prompt','')),'helium_docs':lambda a:_ht.docs(a.get('query','')),'helium_run':lambda a:_ht.run(a.get('code',''),a.get('lang') or 'helium',a.get('args') or ''),'haven_list_channels':lambda a:_h.client().list_channels(),'haven_read_messages':lambda a:_h.client().read(a.get('channel',''),a.get('limit') or 17),'haven_post_message':lambda a:_h.client().post(a.get('channel',''),a.get('text','')),'haven_reply':lambda a:_h.client().post(a.get('channel',''),a.get('text',''),int(a.get('message_id') or 0) or None),'play_havoc':lambda a:__import__('amni.serve.havoc_play',fromlist=['play']).play(a.get('command') or '',a.get('channel') or '')}[name]
         out=fn(args or {});out=out if isinstance(out,str) else json.dumps(out,ensure_ascii=False)
     except Exception as e:out=f'Tool {name} failed: {type(e).__name__}: {str(e)[:300]}'
     return out[:24777] if name in ('github_repo','helium_run','recall_fetched') else (_ax.shrink(name,out,call_id,query) if _ax.on() else out[:int(os.environ.get('AMNI_TOOL_MAX_CHARS','17000'))])

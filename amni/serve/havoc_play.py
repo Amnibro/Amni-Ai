@@ -51,7 +51,7 @@ def resolve(cmd:str,owner:bool=False):
     if t=='?':return '', 'Name a Havoc command such as ?fish, ?mine, ?daily, ?wheel, ?wheel paid or ?bet.'
     word,*rest=t[1:].split(' ');name=_ALIAS.get(word,word);args=' '.join(rest);pat=_FREE.get(name)
     if name in _GIFT or word in _GIFT:
-        if not owner:return '', 'Transfers and gifts (?give, ?zelle, ?gift) are blocked unless Anthony asks in this message.'
+        if not owner:return '', 'Transfers and gifts (?give, ?zelle, ?gift) are blocked unless the owner asks in this message.'
         if not args:return '', 'Usage: ?give <user> <amount|item>.'
         return '?'+word+(' '+args if args else ''), ''
     if pat is None and name in _learned():pat=r'$'
@@ -89,9 +89,9 @@ def play(command:str='',channel:str='')->str:
     if not asked(msg):return 'play_havoc only runs when the CURRENT message asks to play. Do not copy another bot or invent commands such as hc file.js. Tell the user to ask you to play.'
     ch=str(channel or getattr(CTX,'channel','') or '')
     if not ch:return 'play_havoc needs a channel.'
-    nm=_norm(command)[1:].split(' ')[0]
-    want=pick(msg) if not getattr(CTX,'outs',None) and not (nm and re.search(r'\b'+re.escape(nm),msg,re.I)) and re.search(r'(?i)\b(?:free|paid|buy|bet|mine|daily|balance|money|stats|how much|fish)\b',msg) else ''
-    cmd,err=resolve(want or str(command or '').strip() or pick(msg),is_owner())
+    given=str(command or '').strip()
+    want=pick(msg) if (not given) and not getattr(CTX,'outs',None) and re.search(r'(?i)\b(?:free|paid|buy|bet|mine|daily|balance|money|stats|how much|fish)\b',msg) else ''
+    cmd,err=resolve(given or want or pick(msg),is_owner())
     if err:return err
     if cmd=='?wheel paid' and not re.search(r'(?i)\b(?:paid|buy)\b',msg):cmd='?wheel free'
     bad=(getattr(CTX,'failed',None) or {}).get(cmd)

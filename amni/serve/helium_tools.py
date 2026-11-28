@@ -94,7 +94,7 @@ def verify(text:str,question:str='')->str:
     have={l for l,_ in blocks(text,'helium' if wants(question) else '')}
     if _CODE.search(question or ''):
         miss=[n for n,(r,al) in _LANG.items() if re.search(r,question) and not have&set(al)]
-        if miss:return f"It is missing a fenced code block for: {', '.join(miss)}. Label each block with its own language (```goose, ```python, ```c, ```cpp, ```helium); Goose is Anthony's Goose language, not Go."
+        if miss:return f"It is missing a fenced code block for: {', '.join(miss)}. Label each block with its own language (```goose, ```python, ```c, ```cpp, ```helium); Goose is the oose language, not Go."
     for l,c in blocks(text,'helium' if wants(question) else ''):
         r=json.loads(run(c,l))
         if not r['ok']:return f"The {l} code block failed: {r['output']}"
