@@ -1,0 +1,156 @@
+import base64,fcntl,json,os,re,signal,subprocess,threading,time,urllib.error,urllib.request
+from pathlib import Path
+ROOT=Path(os.environ.get('AMNI_GEN_ROOT',os.path.expanduser('~/ai/Creative/Amni-Gen')))
+LOCK=Path(os.environ.get('AMNI_GEN_LOCK',os.path.expanduser('~/.cache/amni-art/gpu.lock')))
+UID=os.environ.get('AMNI_GEN_GPU_UID','20944b0c2d0d53ff')
+NEED=float(os.environ.get('AMNI_GEN_NEED_GIB','7'))
+PORT=int(os.environ.get('AMNI_GEN_SD_PORT','8777'))
+IDLE=float(os.environ.get('AMNI_GEN_IDLE_S','77'))
+VK=os.environ.get('AMNI_GEN_VK_DEVICE','1')
+_BLOCK_RE=re.compile(r'(pussy|nsfw|xxx|porn|adult|explicit)',re.I)
+_ST={'proc':None,'lock':None,'last':0.0,'timer':None,'mu':threading.RLock()}
+def vram(uid:str=UID)->tuple:
+    for p in Path('/sys/class/drm').glob('card*/device'):
+        u=p/'unique_id'
+        if u.is_file() and u.read_text().strip()==uid:
+            tot=int((p/'mem_info_vram_total').read_text());used=int((p/'mem_info_vram_used').read_text());return tot/1024**3,used/1024**3,(tot-used)/1024**3
+    return 0.0,0.0,0.0
+def busy(uid:str=UID)->bool:return vram(uid)[2]<NEED
+def _data()->Path:
+    p=Path(os.environ.get('AMI_DATA',os.path.expanduser('~/.local/share/ami')));p.mkdir(parents=True,exist_ok=True);return p
+def _safe_lora_dir()->Path:
+    safe=_data()/'loras-safe';safe.mkdir(parents=True,exist_ok=True)
+    try:os.chmod(safe,0o700)
+    except OSError:pass
+    src=ROOT/'models'/'moss'/'loras'/'moss_image_sft_4step_v2.0.safetensors'
+    if src.is_file() and not _BLOCK_RE.search(src.name):
+        dst=safe/src.name
+        if not dst.exists():
+            try:os.symlink(src,dst)
+            except FileExistsError:pass
+    return safe
+def _assets():
+    moss=ROOT/'models'/'moss'
+    files={'--diffusion-model':moss/'MOSS-Image-SFT-Q8_0.gguf','--vae':moss/'vae'/'flux2-vae.safetensors','--llm':moss/'Qwen3.5-9B-Q4_K_M.gguf','--tokenizer':moss/'tokenizer'/'tokenizer.json'}
+    miss=[k for k,f in files.items() if not f.is_file()]
+    if miss:raise FileNotFoundError('Amni-Gen MOSS assets missing: '+', '.join(miss))
+    files['--lora-model-dir']=_safe_lora_dir()
+    srv=ROOT/'bin'/'sdcpp-next'/'sd-server'
+    if not srv.is_file():raise FileNotFoundError('sd-server missing: '+str(srv))
+    return srv,files
+def _unlock():
+    f=_ST['lock']
+    if f:
+        try:fcntl.flock(f,fcntl.LOCK_UN);f.close()
+        except Exception:pass
+    _ST['lock']=None
+def unload()->None:
+    with _ST['mu']:
+        p=_ST['proc']
+        if p and p.poll() is None:
+            try:p.send_signal(signal.SIGTERM);p.wait(timeout=10)
+            except Exception:
+                try:p.kill();p.wait(timeout=10)
+                except Exception:pass
+        _ST['proc']=None;_unlock()
+def _kick_idle():
+    _ST['last']=time.time()
+    t=_ST['timer']
+    if t:t.cancel()
+    n=threading.Timer(IDLE,lambda: (time.time()-_ST['last']>=IDLE-0.1) and unload());n.daemon=True;n.start();_ST['timer']=n
+def _gpu_lock(timeout:float=77):
+    LOCK.parent.mkdir(parents=True,exist_ok=True);f=open(LOCK,'a');t0=time.time()
+    while True:
+        try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);_ST['lock']=f;return
+        except BlockingIOError:
+            if time.time()-t0>=timeout:
+                f.close();raise TimeoutError('the image GPU is busy; try again later')
+            time.sleep(1)
+def _alive()->bool:
+    for path in (f'/sdapi/v1/sd-models',f'/sdcpp/v1/capabilities'):
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{PORT}'+path,timeout=2) as r:
+                if r.status==200:return True
+        except Exception:pass
+    return False
+def _log():
+    p=_data()/'sd-server.log' if os.environ.get('AMNI_GEN_DEBUG')=='1' else None
+    return open(p,'ab',buffering=0) if p else subprocess.DEVNULL
+def _ensure():
+    with _ST['mu']:
+        p=_ST['proc']
+        if p and p.poll() is None and _alive():_kick_idle();return
+        if p:unload()
+        if busy():raise TimeoutError('the image GPU is busy; try again later')
+        srv,files=_assets();_gpu_lock()
+        env={**os.environ,'GGML_VK_VISIBLE_DEVICES':VK}
+        cmd=[str(srv),'--listen-ip','127.0.0.1','--listen-port',str(PORT)]+[x for k,f in files.items() for x in (k,str(f))]+['--backend','vulkan0','--flash-attn','off,diffusion=on','--eager-load','--sampling-method','euler','--rng','cpu','--cfg-scale','1','--steps','4','-W','1024','-H','1024','--params-backend','te=cpu']
+        out=_log();_ST['proc']=subprocess.Popen(cmd,cwd=str(srv.parent),env=env,stdout=out,stderr=subprocess.STDOUT if out is not subprocess.DEVNULL else subprocess.DEVNULL)
+        t0=time.time()
+        while time.time()-t0<420:
+            if _ST['proc'].poll() is not None:
+                rc=_ST['proc'].returncode;unload();raise RuntimeError(f'sd-server exited {rc}')
+            if _alive():_kick_idle();return
+            time.sleep(0.4)
+        unload();raise RuntimeError('sd-server did not become ready')
+def _get(url:str,timeout:int=30)->dict:
+    with urllib.request.urlopen(url,timeout=timeout) as r:return json.loads(r.read().decode())
+def _post(url:str,body:dict,timeout:int=60)->dict:
+    req=urllib.request.Request(url,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=timeout) as r:return json.loads(r.read() or b'null')
+def _via_http(url:str,prompt:str,negative:str,width:int,height:int,steps:int)->bytes:
+    body={'prompt':prompt,'negative':negative or 'blurry, low quality, bad anatomy, deformed','width':width,'height':height,'steps':steps,'guidance':1,'backend':'moss','seed':-1,'save_images':False,'wire_format':'png','loras':[]}
+    req=urllib.request.Request(url+'/generate',data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=1800) as r:
+        buf=b''
+        while True:
+            chunk=r.read(256)
+            if not chunk:break
+            buf+=chunk
+            while b'\n\n' in buf:
+                ev,buf=buf.split(b'\n\n',1);line=ev.decode('utf-8','replace').strip()
+                if not line.startswith('data:'):continue
+                msg=json.loads(line[5:].strip())
+                if msg.get('type')=='done':
+                    b64=msg.get('image') or (msg.get('images') or [None])[0]
+                    if not b64:raise RuntimeError('Amni-Gen returned no image')
+                    return base64.b64decode(b64)
+                if msg.get('type') in ('error','cancelled'):raise RuntimeError(msg.get('message') or msg['type'])
+    raise RuntimeError('Amni-Gen stream ended without an image')
+def _loras()->list:
+    out=[]
+    for f in _safe_lora_dir().glob('*.safetensors'):
+        if _BLOCK_RE.search(f.name):continue
+        if '4step' in f.name or '4_step' in f.name:out.append({'path':f.name,'multiplier':1})
+    return out
+def _via_sd(prompt:str,negative:str,width:int,height:int,steps:int)->bytes:
+    W,H=max(64,int(width)//16*16),max(64,int(height)//16*16)
+    body={'prompt':prompt,'negative_prompt':negative or '','width':W,'height':H,'seed':-1,'batch_count':1,'sample_params':{'sample_method':'euler','sample_steps':int(steps),'guidance':{'txt_cfg':1},'scheduler':'simple'},'lora':_loras(),'preview':'none','output_format':'png'}
+    try:
+        jid=_post(f'http://127.0.0.1:{PORT}/sdcpp/v1/img_gen',body)['id'];t0=time.time()
+        while time.time()-t0<1800:
+            j=_get(f'http://127.0.0.1:{PORT}/sdcpp/v1/jobs/{jid}')
+            st=j.get('status')
+            if st=='completed':
+                imgs=(j.get('result') or {}).get('images') or []
+                if not imgs:raise RuntimeError('sd-server returned no image')
+                return base64.b64decode(imgs[0]['b64_json'])
+            if st=='failed':raise RuntimeError(str((j.get('error') or {}).get('message') or 'generation failed'))
+            if st=='cancelled':raise RuntimeError('cancelled')
+            time.sleep(0.4)
+        raise RuntimeError('generation timed out')
+    except urllib.error.HTTPError:
+        req=urllib.request.Request(f'http://127.0.0.1:{PORT}/sdapi/v1/txt2img',data=json.dumps({'prompt':prompt,'negative_prompt':negative or '','steps':int(steps),'cfg_scale':1,'width':W,'height':H,'seed':-1,'sampler_name':'euler','batch_size':1,'n_iter':1,'lora':_loras()}).encode(),headers={'Content-Type':'application/json'})
+        with urllib.request.urlopen(req,timeout=1800) as r:data=json.loads(r.read().decode())
+        imgs=data.get('images') or []
+        if not imgs:raise RuntimeError('sd-server returned no image')
+        return base64.b64decode(imgs[0])
+    finally:_kick_idle()
+def generate(prompt:str,negative:str='',width:int=1024,height:int=1024,steps:int=4,wait:float=77)->bytes:
+    url=(os.environ.get('AMNI_GEN_URL') or '').rstrip('/')
+    if url:return _via_http(url,prompt,negative,width,height,steps)
+    t0=time.time()
+    while busy():
+        if time.time()-t0>=wait:raise TimeoutError('the image GPU is busy; try again later')
+        time.sleep(7)
+    _ensure();return _via_sd(prompt,negative,width,height,steps)

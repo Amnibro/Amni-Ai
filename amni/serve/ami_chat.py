@@ -4,7 +4,7 @@ from fastapi import FastAPI,HTTPException,Request
 from fastapi.responses import FileResponse,HTMLResponse,StreamingResponse
 from amni.serve import ami_memory as am,haven_ami as ha,server_tools as st
 PORT=int(os.environ.get('AMI_CHAT_PORT','7877'))
-DESK=['now','date_diff','calc','web_search','web_fetch','github_repo','recall_fetched','stock_quote','self_info','image_read','helium_docs','helium_run','remember_fact','forget_fact','haven_list_channels','haven_read_messages']
+DESK=['now','date_diff','calc','web_search','web_fetch','github_repo','recall_fetched','stock_quote','self_info','image_read','generate_image','helium_docs','helium_run','remember_fact','forget_fact','haven_list_channels','haven_read_messages']
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 def sse(d:dict)->str:return 'data: '+json.dumps(d,ensure_ascii=False)+'\n\n'
 def local(r:Request)->None:
