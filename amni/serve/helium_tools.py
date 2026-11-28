@@ -68,8 +68,22 @@ def run(code:str,lang:str='helium',args:str='')->str:
     finally:shutil.rmtree(d,ignore_errors=True)
 def blocks(text:str,default:str='')->list:
     return [((l or default).lower(),c) for l,c in _BLOCK.findall(text or '') if (l or default).lower() in _EXT]
+def _hc_files(text:str)->list:
+    bad=[]
+    for m in re.finditer(r'(?i)`?hc\b([^`\n]{0,120})',text or ''):
+        skip=False
+        for a in m.group(1).split():
+            a=a.strip('.,;:()"\'')
+            if skip:skip=False;continue
+            if a in ('-o','--output'):skip=True;continue
+            if not a or a.startswith('-'):continue
+            if '.' in a and a.rsplit('.',1)[-1].lower() not in ('amni','he'):bad.append(a)
+    return bad
 def verify(text:str,question:str='')->str:
+    bad=_hc_files(text)
+    if bad:return 'It invents a Helium command: `hc` only builds and runs Helium source (`.amni` or `.he` files), for example `hc file.amni` or `hc build --web file.amni -o out.wasm`. It cannot run '+', '.join(bad)+'.'
     named=[n for n,(r,al) in _LANG.items() if re.search(r,question or '')]
+
     if not wants(question) and not (_CODE.search(question or '') and named):return ''
     if _BADCLAIM.search(text or '') and wants(question or text):return 'It invents a Helium or Gold command or toolchain. WebAssembly is `hc build --web file.amni -o out.wasm`. Gold is `gold build f.gold` and writes Helium, not wasm. Amni-Gen generates images and does not build WebAssembly.'
     if _BADCLI.search(text or '') and wants(question+text):return 'It uses commands or syntax that do not exist in Helium. The real commands are `hc file.amni`, `hc check file.amni` and `hc build file.amni -o out`, program arguments go after `--` and are read with args(); output is print(a, b); there is no println!, no let mut, no std::io.'

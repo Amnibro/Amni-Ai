@@ -113,7 +113,23 @@ class Haven:
     def _new(s,d):
         m=(d or {}).get('message') or {};ch=(d or {}).get('channelCode')
         if m.get('user_id')==s.me.get('id'):s.mine.add(m.get('id'));s._put('sent:'+str(ch),m);return
+        s._put('from:'+str(ch)+':'+str(m.get('username') or '').lower(),m)
         s.on_message and s.on_message(ch,m)
+    def wait_from(s,ch,user,reply_to=None,t=10):
+        try:code=str((s.channel(ch) or {}).get('code') or ch)
+        except Exception:code=str(ch)
+        key='from:'+code+':'+str(user or '').lower();deadline=time.time()+float(t or 0)
+        while True:
+            left=deadline-time.time()
+            if left<=0:break
+            try:m=s._take(key,left)
+            except TimeoutError:break
+            if reply_to is None or m.get('reply_to')==reply_to:return m
+        try:
+            for x in reversed(s.read(ch,17) or []):
+                if str(x.get('user') or x.get('username') or '').lower()==str(user or '').lower() and (reply_to is None or x.get('reply_to')==reply_to):return x
+        except Exception:pass
+        return None
     def channel(s,name:str)->Dict[str,Any]:
         n=str(name or '').strip().lstrip('#').lower();c=next((c for c in s.connect().chans if str(c.get('code','')).lower()==n or str(c.get('name','')).lower()==n),None)
         if c is None:raise LookupError(f'No Haven channel {name!r}. Known: '+', '.join(str(c.get('name')) for c in s.chans[:27]))
@@ -158,7 +174,7 @@ def client()->Haven:
 def name()->str:return cfg().get('AMI_NAME') or 'Ami'
 def peers()->set:
     me=(name() or '').lower();return {x.strip().lower() for x in (cfg().get('AMI_PEERS') or 'Ami,Adam').split(',') if x.strip() and x.strip().lower()!=me}
-def from_peer(m:Dict[str,Any])->bool:return str(m.get('username') or '').strip().lower() in peers()
+def from_peer(m:Dict[str,Any])->bool:u=str(m.get('username') or '').strip().lower();return u!='havoc' and u in peers()
 def addressed(h:Haven,m:Dict[str,Any])->bool:
     if from_peer(m):return False
     n=re.escape(h.me.get('username') or name());rc=m.get('replyContext') or {}
@@ -184,6 +200,25 @@ def reply_text(r:Dict[str,Any])->str:
     from amni.serve.tool_protocol import FALLBACK,leaks_tool_markup,strip_tool_calls
     a=strip_tool_calls(str(((r.get('choices') or [{}])[0].get('message') or {}).get('content') or '')).strip()
     return FALLBACK if (not a) or leaks_tool_markup(a) or '<tool_call>' in a or '<function=' in a else a
+_FENCE=re.compile(r'```.*?```',re.S)
+def _words(t:str)->list:return re.findall(r"[a-z0-9']+",str(t or '').lower())
+def _shingles(w:list,n:int)->set:return set(zip(*[w[i:] for i in range(n)])) if len(w)>=n else set()
+def copied(a:str,prior:list,thresh:float=0.37)->str:
+    wa=_words(a);ga=_shingles(wa,3);ha=_shingles(wa,7)
+    if len(wa)<12:return ''
+    best,hit='',0.0
+    for raw in prior:
+        wt=_words(raw);gt=_shingles(wt,3)
+        if not gt:continue
+        j=len(ga&gt)/len(ga|gt) if ga else 0.0
+        if ha&_shingles(wt,7):j=max(j,0.7)
+        if j>hit:hit,best=j,str(raw or '')
+    return best if hit>=thresh else ''
+def fresh(base:list,a:str,prior:list,call,content:str)->str:
+    for _ in range(2):
+        if not copied(a,prior):return a
+        a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':"Your reply copies a recent message too closely, including another bot's wording. Write a new answer from the code you read. Improvements must be your own, taken from that code, and must not reuse another person's phrases. The original request was: "+repr(content[:500])+". Reply again with every part that request asked for."}]))
+    return a
 def settle(base:list,a:str,content:str,call)->str:
     from amni.serve import helium_tools as ht
     for _ in range(3 if ht.wants(content) else 1):
@@ -191,7 +226,8 @@ def settle(base:list,a:str,content:str,call)->str:
         if not e:return a
         a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':f'The checker rejected this: {e}\nUse only facts and syntax from the Helium reference and docs above, no Rust and no invented toolchains. If you are not sure, say so. The original request was: {content[:500]!r}. Reply again with every part that request asked for.'}]))
     e=ht.verify(a,content)
-    if not e or not ht.wants(content):return a
+    if not e:return a
+    if not ht.wants(content):return f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
     return f"I tried three times but could not get that code past the real compiler, so I am not posting it unverified. Last error: {e[:300]}" if ('code block failed' in e or 'missing a fenced' in e) else f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
 def chunks(t:str,n:int=1900)->list:
     out=[];cur='';fence=''
@@ -259,6 +295,11 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     src=str((rc or {}).get('content') or '');cue=_lr.cue(str(m.get('content') or ''),src)
     if cue:q+=cue
     if _gs.wants_image(str(m.get('content') or '')):q+='\n\nIf the user asked you to draw or make a picture, you must call generate_image. If that tool fails or the GPU is busy, tell the user that exact message. Never invent an image URL, imgur link, /uploads path, or markdown image.'
+    from amni.serve import havoc_play as _hp
+    _hp.bind(h,ch,m,ow)
+    if _hp.asked(str(m.get('content') or '')):
+        tools=tools+['play_havoc'] if 'play_havoc' not in tools else tools
+        q+="\n\nThe user asked you to play Havoc in this message. Call play_havoc with a command such as fish, mine, daily, wheel, wheel free, wheel paid, or bet. It posts that command as your own plain message and returns Havoc's reply. Summarize the tool result in one line. Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
     base=[{'role':'system','content':system_for(f"{m.get('content')} {(rc or {}).get('content') or ''}",ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}];call=lambda ms:_st.run({'messages':ms,'amni_tools':tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777'))})
     from amni.serve.tool_protocol import FALLBACK
     r=call(base);a=reply_text(r)
@@ -274,6 +315,9 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if _fc.unseen(a,gh):
         r=call([{'role':'system','content':f'You are {name()}, a precise code reviewer. Answer ONLY from the evidence given. Quote only lines that appear in the evidence, with file and line number when given. If the evidence does not contain the answer, say so plainly. Keep it short and friendly.'+(' '+_fa.RULE if _fa.ON[0] else '')},{'role':'user','content':f"Question from {m.get('username')}: {m.get('content')}\n\nEVIDENCE (real tool output):\n{(ev or gh or ''.join(_fc.SEEN))[-9777:]}"}]);a=reply_text(r)
     a=_fa.finish(_fa.unquote(a,_fc.unseen(a,gh))) if _fa.ON[0] else a
+    from amni.serve import havoc_play as _hp
+    prior=_hp.priors(ctx,m,str((rc or {}).get('content') or ''))
+    a=fresh(base,a,prior,call,str(m.get('content') or ''))
     a=settle(base,a,str(m.get('content') or ''),call)
     a=_lr.polish(base,a,str(m.get('content') or ''),src,call)
     tr=r.get('amni_tool_trace') or []
