@@ -17,6 +17,9 @@ class T(unittest.TestCase):
         s.assertTrue(hp.asked('@Adam can u play this havoc game'))
         s.assertTrue(hp.asked('You try'))
         s.assertTrue(hp.asked('try it'))
+        s.assertTrue(hp.asked('@Ami Havoc bot is in this current Haven channel. Can you please interact with it'))
+        s.assertTrue(hp.asked("Yes but im asking YOU to do it. Run the commands and do it yourself. On the current account you're on"))
+        s.assertTrue(hp.asked('interact with it'))
         s.assertFalse(hp.asked('How do I self-host Haven?'))
         s.assertFalse(hp.asked('Now chinese'))
         s.assertFalse(hp.asked('Can you rewrite it in helium and propose 3 improvements'))
@@ -77,6 +80,10 @@ class T(unittest.TestCase):
         s.assertFalse(ht.verify('Posted ?mine and Havoc answered with pyrite.',q))
         s.assertFalse(ht.verify('WebAssembly is `hc build --web file.amni -o out.wasm`.','how do I make helium wasm'))
         s.assertTrue(ht.verify('Run it with `hc run wheel.js`.','play the havoc wheel'))
+    def test_does_not_reply_to_havoc(s):
+        h=type('H',(),{})();h.me={'id':1101,'username':'Adam'};h.mine={77}
+        s.assertFalse(ha.addressed(h,{'user_id':9,'username':'havoc','content':'You still have 2 free spins: use `?wheel free`.','reply_to':77,'replyContext':{'user_id':1101}}))
+        s.assertTrue(ha.addressed(h,{'user_id':3,'username':'Amnibro','content':'@Adam interact with it','replyContext':{}}))
     def test_from_peer_skips_adam_not_havoc(s):
         peer='Adam' if (ha.name() or '').lower()=='ami' else 'Ami'
         s.assertTrue(ha.from_peer({'username':peer}))
@@ -87,4 +94,12 @@ class T(unittest.TestCase):
         bad='You can run the wheel.js command directly with hc wheel.js'
         out=ha.settle([{'role':'system','content':'x'}],bad,'@Adam can u play this havoc game',lambda ms: {'choices':[{'message':{'content':bad}}]})
         s.assertNotIn('hc wheel.js',out);s.assertIn('invent',out.lower())
+    def test_invented_wheel_subs(s):
+        s.assertTrue(hp.invented('Type `?wheel odds` or `?wheel help` to see the table.'))
+        s.assertIn('?wheel help',hp.invented('Type `?wheel help`'))
+        s.assertFalse(hp.invented('I posted `?wheel paid` and then `?fish`.'))
+        s.assertFalse(hp.resolve('wheel help',False)[0])
+        s.assertFalse(hp.resolve('wheel odds',False)[0])
+        out=ha.settle([{'role':'system','content':'x'}],'Try `?wheel help` and `?wheel odds`.','@Ami please interact with it',lambda ms:{'choices':[{'message':{'content':'Try `?wheel help` and `?wheel odds`.'}}]})
+        s.assertNotEqual(out,'Try `?wheel help` and `?wheel odds`.');s.assertIn('do not exist',out.lower())
 if __name__=='__main__':unittest.main()
