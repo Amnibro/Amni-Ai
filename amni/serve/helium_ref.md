@@ -1,5 +1,5 @@
 HELIUM REFERENCE (real compiler hc 0.7; source files end in .amni; it is NOT Rust)
-- Run: `hc file.amni` (compiles and runs). Check only: `hc check file.amni`. Executable: `hc build file.amni -o out`. Program arguments go after `--`: `hc file.amni -- 10`. There is no `hc run`, no `.he` run flag and no `-Dn=10`.
+- Run: `hc file.amni` (compiles and runs). Check only: `hc check file.amni`. Executable: `hc build file.amni -o out`. Program arguments go after `--`: `hc file.amni -- 10`. `hc run file.amni` is the same as `hc file.amni`. `-DNAME=V` is a real runtime-define option, but pass inputs as program arguments after `--` and read them with args().
 - Statements end in `;`, blocks use braces, `//` comments. `import std;` is implicit; add `import os;` (args() arg_count() read_file) or `import math;` (sqrt sin cos pow floor PI).
 - Types are written WITHOUT a colon and results WITHOUT an arrow: `fn f(a int, b real) int`, `struct P { x real, y real }`, `var n int = 0;`. Types: int=i64 uint=u64 byte=u8 real=f64 bool i32 u32 f32.
 - `let x = 1;` is immutable, `var x = 1;` is mutable. The last expression of a block is its value, so `fn sq(x int) int { x * x }` needs no return. `return v;` also works.

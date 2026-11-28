@@ -31,8 +31,12 @@ def recall(name:str,offset:int=0,ch:str='')->str:
     if not hit:return 'recall_fetched: nothing by that name was fetched in this channel. Recently fetched: '+(index(ch) or 'nothing')+'. Fetch it with github_repo or web_fetch.'
     k,v=hit[-1];t=''
     try:
-        t=_atex('atex_recall',{'key':'manual::'+k,'max_chars':400000})
-        if len(t)<v['chars']*0.9:t=''
+        from amni.serve import repo_tools as rt;pr=rt.parse(v['url']);d=rt.local(pr[0],pr[1]) if pr and v['path'] else None;f=rt._safe(d,v['path']) if d else None;t=f.read_text(encoding='utf-8',errors='ignore') if f else ''
+    except Exception:t=''
+    try:
+        if not t:
+            t=_atex('atex_recall',{'key':'manual::'+k,'max_chars':400000})
+            t='' if len(t)<v['chars']*0.9 else t
     except Exception:t=''
     if not t:
         try:t=(_home()/v['file']).read_text(encoding='utf-8')
