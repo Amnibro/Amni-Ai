@@ -252,3 +252,6 @@ crates/amni_ai_core/target/
 !crates/*/tests/
 !crates/*/examples/
 /adam_gf17*.so
+
+amni/serve/kb/src/
+amni/serve/kb/atex/update/
