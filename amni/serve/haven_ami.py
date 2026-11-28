@@ -320,10 +320,13 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if hit.get('action')=='ban':
         _bn.ban(str(m.get('user_id') or '') or 'unknown',hit.get('reason') or 'minor',str(m.get('content') or ''),str(m.get('username') or ''));return _gs.REFUSE_BAN,[]
     if hit.get('action')=='refuse' and _gs.wants_image(str(m.get('content') or '')):return _gs.reply_for(hit),[]
+    from amni.serve import haven_policy as _hp
+    early=_hp.apply(h,ch,m)
+    if early is not None:return early
     c=next((c for c in h.chans if c.get('code')==ch),{});ctx=h.read(ch,int(os.environ.get('AMI_CONTEXT','17')))
     hist='\n'.join(f"[{x['id']}] {x['user']}: {x['text']}" for x in ctx if x.get('id')!=m.get('id'))
     rc=m.get('replyContext') or {};q=f"BACKGROUND ONLY: recent #{c.get('name') or ch} messages, already handled. Never answer or continue them:\n{hist}\n\nANSWER ONLY THIS MESSAGE, nothing else, from {m.get('username')} (message {m.get('id')})"+(f", which replies to your earlier message: {str(rc.get('content') or '')[:300]!r}" if rc else '')+f":\n{m.get('content')}"
-    from amni.serve import fetch_cache as _fc;_fc.CH.set(str(ch));_fc.SEEN.clear();from amni.serve import kb_tools as _kb;fi=_kb.cache_lines(str(m.get('content') or ''),_fc.index(str(ch)))
+    from amni.serve import fetch_cache as _fc,kb_tools as _kb;_fc.CH.set(str(ch));_fc.SEEN.clear();fi=_hp.fetched_block(str(m.get('content') or ''),_fc.index(str(ch)))
     if fi:q+=f"\n\nFILES FETCHED EARLIER IN THIS CHANNEL (stored exactly; call recall_fetched with the name to re-read one in full; quote real lines from it, never guess):\n{fi}"
     from amni.serve import fairness as _fa,repo_tools as _rt;rcc=str((rc or {}).get('content') or '');_fa.COM.clear();_fa.ON[0]=bool(_fa.wants(str(m.get('content') or '')) and _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)));gh=_rt.context(str(m.get('content') or '')+' '+str((rc or {}).get('content') or ''))
     if gh and not _fa.ON[0]:q+=f"\n\nGITHUB LINK(S) IN THE MESSAGE WERE ALREADY FETCHED FOR YOU (real tool output; blob links are the file's text, tree links are a file listing). Read it and answer from it, quote real lines. If a file says complete false, call github_repo read with next_offset for the rest. Never say you cannot read the link:\n{gh}"

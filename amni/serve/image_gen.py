@@ -1,6 +1,6 @@
 import os,re,threading,time
 from pathlib import Path
-from amni.serve import ami_bans,amni_gen_client,gen_safety,output_scan
+from amni.serve import ami_bans,amni_gen_client,gen_safety,haven_policy,output_scan
 CTX=threading.local();LAST=threading.local()
 _FAKE=re.compile(r'!\[[^\]]*\]\([^)]*\)|<(?:img|image)\b[^>]*>|https?://(?:i\.)?imgur\.com/\S+|https?://[^\s<>)\]]+\.(?:png|jpe?g|gif|webp)(?:\?[^\s<>)\]]*)?|/(?:uploads/)(?:[\w-]+/)?[\w.-]+\.(?:png|jpe?g|gif|webp)',re.I)
 def _uid(user_id:str='')->str:return str(user_id or getattr(CTX,'user_id','') or '')
@@ -18,9 +18,10 @@ def run(prompt:str,user_id:str='',user:str='',haven=None,as_image:bool=True,gene
         if uid:ami_bans.ban(uid,d.get('reason') or 'minor',prompt,who)
         return done(gen_safety.reply_for(d))
     if d.get('action')=='refuse':return done(gen_safety.reply_for(d))
+    if haven_policy.face_request(prompt):return done(haven_policy.REFUSE_FACE)
     try:png=(generate or amni_gen_client.generate)(prompt)
-    except TimeoutError as e:return done(str(e))
-    except Exception as e:return done(f'Image generation failed: {type(e).__name__}: {str(e)[:200]}')
+    except TimeoutError as e:return done(haven_policy.offline_msg(e))
+    except Exception as e:return done(haven_policy.offline_msg(e))
     sc=(scan or output_scan.scan)(png)
     if sc.get('action')=='ban':
         if uid:ami_bans.ban(uid,sc.get('reason') or 'minor',prompt,who)
@@ -37,7 +38,8 @@ def finish(text:str,question:str,force:bool=False)->str:
     if force and not msg:
         msg=run(question);a=clean(a)
         if getattr(LAST,'png',None):return a or 'Here you go.'
-    return (msg or a or 'the image GPU is busy; try again later').strip()
+    out=(msg or a or 'the image GPU is busy; try again later').strip()
+    return haven_policy.offline_msg(out) if re.search(r'(?i)Image generation failed:|HTTPError|HTTP Error \d+',out) else out
 def should_reply(user_id:str)->bool:return not ami_bans.blocked(str(user_id or ''))
 def attach_post(h,ch:str,text:str,reply_to=None,png=None):
     t=(text or '').strip() or ('Here you go.' if png else '')
