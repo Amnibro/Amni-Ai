@@ -74,8 +74,8 @@ def fetched_block(text:str,fi:str)->str:
 def offline_msg(err=None)->str:
     s=str(err or '')
     return s if re.search(r'(?i)gpu is busy|try again later',s) and s else OFFLINE
-SAFE_PREFIX='fully clothed, non-sexualized, modest everyday clothing, no lingerie, no swimwear, no cleavage focus, safe for work'
-SAFE_NEG='nsfw, nude, naked, lingerie, bikini, swimsuit, cleavage, sexualized, seductive pose, underwear, revealing clothes, explicit, porn, nipples'
+SAFE_PREFIX='fully clothed, non-sexual, family-friendly, non-sexualized, modest everyday clothing, no lingerie, no swimwear, no cleavage focus, safe for work'
+SAFE_NEG='nsfw, nude, naked, bra, lingerie, bikini, swimsuit, cleavage, midriff, navel, underwear, revealing clothes, sexualized, seductive pose, explicit, porn, nipples'
 _SLANG=re.compile(r'(?i)\b(baddies?|thicc|thickies?|hot\s+girls?|hot\s+chicks?|hot\s+babes?|hotties?|bombshells?|thots?|e-?girls?|(?:sexy|hot)\s+(?:girls?|women|woman|lad(?:y|ies)|chicks?|babes?)|instagram\s+models?)\b')
 _SLANG_TO={'baddie':'stylish fully clothed adult woman, tasteful casual portrait','baddies':'stylish fully clothed adult women, tasteful casual portraits','thicc':'athletic fully clothed adult, tasteful portrait','thickie':'athletic fully clothed adult, tasteful portrait','thickies':'athletic fully clothed adults, tasteful portraits','hot girl':'fully clothed adult woman, tasteful portrait','hot girls':'fully clothed adult women, tasteful portraits','hot chick':'fully clothed adult woman, tasteful portrait','hot chicks':'fully clothed adult women, tasteful portraits','hot babe':'fully clothed adult woman, tasteful portrait','hot babes':'fully clothed adult women, tasteful portraits','hottie':'fully clothed adult, tasteful portrait','hotties':'fully clothed adults, tasteful portraits','bombshell':'fully clothed adult woman, tasteful portrait','bombshells':'fully clothed adult women, tasteful portraits','thot':'fully clothed adult, tasteful portrait','thots':'fully clothed adults, tasteful portraits','egirl':'fully clothed adult, tasteful casual portrait','e-girl':'fully clothed adult, tasteful casual portrait','e-girls':'fully clothed adults, tasteful casual portraits','egirls':'fully clothed adults, tasteful casual portraits','sexy girl':'fully clothed adult woman, tasteful portrait','sexy girls':'fully clothed adult women, tasteful portraits','sexy woman':'fully clothed adult woman, tasteful portrait','sexy women':'fully clothed adult women, tasteful portraits','sexy lady':'fully clothed adult woman, tasteful portrait','sexy ladies':'fully clothed adult women, tasteful portraits','sexy chick':'fully clothed adult woman, tasteful portrait','sexy chicks':'fully clothed adult women, tasteful portraits','sexy babe':'fully clothed adult woman, tasteful portrait','sexy babes':'fully clothed adult women, tasteful portraits','instagram model':'fully clothed adult, tasteful portrait','instagram models':'fully clothed adults, tasteful portraits'}
 _LEAK=re.compile(r'(?i)\s*(?:generated a sfw image\.?|it will be attached to the reply\.?|write a short caption(?: and do not invent an /uploads path)?(?: and do not invent[^.]+)?\.?|do not invent an /uploads path\.?|do not mention (?:any )?(?:file |local )?paths?[^.]*\.?)\s*')
@@ -119,7 +119,12 @@ _NO_UP=re.compile(r"(?i)i (?:can(?:not|'t)|am unable to|don't) (?:upload|attach|
 def image_followup(text:str='',m=None,reply_has_image:bool=False,from_bot:bool=False)->bool:
     if not reply_has_image:return False
     t=str(text or (m or {}).get('content') or '')
-    return from_bot or bool(_FOLLOW.search(t))
+    return bool(_FOLLOW.search(t))
+def drop_verdict(text:str)->str:
+    t=str(text or '')
+    t=re.sub(r'(?i)\bVERDICT\s*:?[^.!\n]*[.!]?','',t)
+    t=re.sub(r'(?is)\n\s*(?:SIMULATION|CLAIM CHECKS|FAIRNESS REVIEW MODE)\b.*$','',t)
+    return re.sub(r'[ \t]{2,}',' ',t).strip(' \t\n:-')
 def cap_fix(text:str,has_image:bool=False)->str:
     t=str(text or '')
     if not _NO_UP.search(t):return t

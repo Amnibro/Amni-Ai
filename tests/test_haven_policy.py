@@ -1,6 +1,6 @@
 import json,os,stat,tempfile,time,unittest
 from pathlib import Path
-from amni.serve import haven_policy as hp,haven_ami as ha,image_gen,gen_safety
+from amni.serve import haven_policy as hp,haven_ami as ha,image_gen,gen_safety,fairness as fa,server_tools as st,fetch_cache as fc
 PNG=b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82'
 class FakeH:
     def __init__(s,username='Ami',uid=10):
@@ -144,13 +144,50 @@ class T(unittest.TestCase):
                 s.assertFalse(ha._code_q('But you just did'))
                 s.assertFalse(ha._code_q('You uploaded pictures before'))
                 s.assertTrue(ha._code_q('quote the odds from wheel.js'))
+                asks=[];orig_cp=ha.copied;ha.copied=lambda a,prior,thresh=0.37:'echoed text'
+                def _ask(content):
+                    got=[]
+                    def _call(ms):
+                        got.append(ms[-1]['content']);return {'choices':[{'message':{'content':'A short new reply about that.'}}]}
+                    ha.fresh([{'role':'system','content':'x'}],'copied answer text here','prior',_call,content);asks.append(got[0])
+                try:
+                    _ask('But you just did');_ask('You uploaded pictures before');_ask('quote the odds from wheel.js')
+                finally:ha.copied=orig_cp
+                s.assertIn('in your own words',asks[0]);s.assertNotIn('from the code you read',asks[0].lower())
+                s.assertNotIn('code read in this channel',asks[0].lower())
+                s.assertIn('in your own words',asks[1]);s.assertNotIn('from the code you read',asks[1].lower())
+                s.assertIn('from the code you read',asks[2].lower())
+                per=ha.persona().lower()
+                s.assertIn('generate',per);s.assertIn('attach',per);s.assertIn('never say you cannot upload',per)
                 s.assertIn('generate and attach',hp.cap_fix("I cannot upload files directly into the chat.",False).lower())
                 s.assertEqual(hp.cap_fix("I cannot upload files directly into the chat.",True),'The picture is attached.')
+                s.assertNotIn('cannot upload',hp.cap_fix("I cannot upload files directly into the chat.",False).lower())
+                s.assertNotIn('VERDICT',hp.drop_verdict('Here you go.\nVERDICT: the wheel is unfair\nSIMULATION 1'))
                 m={'id':9,'user_id':'8','username':'sn0wdrift','content':'@%s thats not a hexagon. Fix both please'%who,'reply_to':7,'replyContext':{'id':7,'username':who,'content':'Here you go.\n/uploads/logo.png','attachments':['/uploads/logo.png']}}
                 s.assertTrue(ha._image_follow(h,m,[]))
                 s.assertTrue(hp.image_followup(m['content'],m,True,True))
                 s.assertFalse(hp.image_followup('hello there',None,False,False))
                 s.assertFalse(ha.about_wheel(m['content']))
+                prompts=[];orig_run=st.run;orig_init=image_gen.pull_init;orig_ic=ha.image_context;orig_ru=fc.repo_url
+                fa.SUM[0]='VERDICT: the wheel is unfair\nslice odds dumped here';fa.ON[0]=True
+                def _run(req):
+                    prompts.append(req);return {'choices':[{'message':{'content':'I cannot upload files directly into the chat. VERDICT: the wheel is unfair.'}}]}
+                def _gen(prompt,**k):
+                    image_gen.LAST.png=PNG;image_gen.LAST.msg='';return image_gen.OK+' Local path: /home/anmire/.local/share/ami/outputs/ami-leak.png on Antman-PC'
+                orig_igen=image_gen.run
+                try:
+                    st.run=_run;image_gen.pull_init=lambda m=None,ctx=None:PNG;ha.image_context=lambda m,ctx=None:'';fc.repo_url=lambda text,ch='':'https://github.com/example/havoc'
+                    image_gen.run=_gen
+                    a,tr=ha.answer(h,'c1',m)
+                finally:
+                    st.run=orig_run;image_gen.pull_init=orig_init;ha.image_context=orig_ic;fc.repo_url=orig_ru;image_gen.run=orig_igen
+                s.assertFalse(fa.ON[0]);s.assertEqual(fa.SUM[0],'')
+                blob=str(prompts).lower()
+                s.assertIn('generate_image',blob);s.assertIn('follow-up',blob)
+                s.assertNotIn('fairness review mode',blob);s.assertNotIn('files fetched earlier',blob)
+                s.assertNotIn('verdict',(a or '').lower());s.assertNotIn('cannot upload',(a or '').lower())
+                s.assertNotIn('/home/',a or '');s.assertNotIn('Local path',a or '');s.assertNotIn('ami-leak',a or '')
+                s.assertTrue(image_gen.LAST.png)
         from amni.serve import amni_gen_client as c
         os.environ.pop('AMNI_GEN_IMAGE_MODEL',None);c.MODE[0]='txt'
         s.assertEqual(c._image_model(),'iris');s.assertEqual(c._loras(),[])
@@ -165,4 +202,44 @@ class T(unittest.TestCase):
         s.assertEqual(len(lr2),1);s.assertEqual(lr2[0]['path'],'moss_image_sft_4step_v2.0.safetensors');s.assertEqual(lr2[0]['multiplier'],1.0)
         names=[x.name for x in (Path(data)/'loras-safe').glob('*')] if (Path(data)/'loras-safe').exists() else []
         s.assertTrue(all('pussy' not in n.lower() and 'nsfw' not in n.lower() for n in names));s.assertEqual(names,['moss_image_sft_4step_v2.0.safetensors'])
+
+    def test_named_character_safety_and_reply_bind(s):
+        luca='blue and black anthropomorphic jackal Pokemon, red eyes, chest spike, paw spikes, fully furred, natural look with no clothing, not a human-bodied girl'
+        pre=hp.prepare_prompt(image_gen.describe_subject('draw lucario',call=lambda t:luca))
+        s.assertIn('fully clothed',pre);s.assertIn('non-sexual',pre);s.assertIn('family-friendly',pre)
+        s.assertIn('jackal',pre.lower());s.assertIn('blue',pre.lower());s.assertIn('black',pre.lower())
+        s.assertIn('not a human-bodied girl',pre.lower())
+        for w in ('bra','lingerie','cleavage','midriff','navel','underwear','swimsuit','sexualized'):
+            s.assertIn(w,hp.SAFE_NEG)
+        for who in ('Ami','Adam'):
+            with s.subTest(who=who):
+                h=_who(who)
+                s.assertFalse(hp.image_followup('Im proud of you',{'content':'Im proud of you'},True,True))
+                s.assertFalse(ha._image_follow(h,{'id':11,'user_id':'8','username':'sn0wdrift','content':'Im proud of you','reply_to':10,'replyContext':{'id':10,'username':who,'content':'Here you go.\n/uploads/lucario.png','attachments':['/uploads/lucario.png']}},[]))
+                image_gen.reset();image_gen.CTX.channel='c1';image_gen.CTX.message_id=10
+                seen=[];n={'n':0}
+                def gen(p,**k):
+                    seen.append(p);n['n']+=1
+                    return PNG
+                flags=[{'ok':False,'action':'refuse','reason':'revealing','revealing':True,'nsfw':False,'sexualized':True},{'ok':True,'action':'allow','reason':'clear'}]
+                out=image_gen.run('draw lucario',user_id='u-'+who,user='sn0wdrift',generate=gen,scan=lambda b:flags.pop(0),expand=lambda t:luca)
+                s.assertEqual(out,image_gen.OK);s.assertEqual(n['n'],2);s.assertEqual(image_gen.LAST.png,PNG);s.assertEqual(image_gen.LAST.for_id,10)
+                s.assertTrue(any('jackal' in x.lower() and 'family-friendly' in x.lower() for x in seen))
+                s.assertTrue(any('fully clothed' in x.lower() and 'non-sexual' in x.lower() for x in seen))
+                flags2=[{'ok':False,'action':'refuse','reason':'revealing','revealing':True,'nsfw':False,'sexualized':True}]*2
+                image_gen.CTX.message_id=10
+                out2=image_gen.run('draw lucario',user_id='u2-'+who,user='sn0wdrift',generate=lambda p,**k:PNG,scan=lambda b:flags2.pop(0) if flags2 else {'ok':False,'action':'refuse','reason':'revealing','revealing':True},expand=lambda t:luca)
+                s.assertEqual(out2,gen_safety.REFUSE);s.assertIsNone(image_gen.LAST.png)
+                image_gen.LAST.png=PNG;image_gen.LAST.for_id=10
+                proud={'id':11,'user_id':'8','username':'sn0wdrift','content':'Im proud of you','reply_to':10,'replyContext':{'id':10,'username':who,'content':'Here you go.\n/uploads/lucario.png','attachments':['/uploads/lucario.png']}}
+                orig_run=st.run;orig_ic=ha.image_context
+                try:
+                    st.run=lambda req:{'choices':[{'message':{'content':'Thanks, that means a lot.'}}]}
+                    ha.image_context=lambda m,ctx=None:''
+                    r,a,tr=ha.deliver(h,'c1',proud)
+                finally:
+                    st.run=orig_run;ha.image_context=orig_ic
+                s.assertTrue(r is None or r.get('ok'))
+                s.assertFalse(any(p.get('image') for p in h.posts))
+                s.assertNotEqual(getattr(image_gen.LAST,'for_id',None),11)
 if __name__=='__main__':unittest.main()
