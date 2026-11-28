@@ -1,19 +1,51 @@
-import html,json,os,re,urllib.parse
+import ast,html,json,operator,os,re,urllib.parse
+from datetime import date,datetime
 from html.parser import HTMLParser
 from typing import Any,Dict,List
+from zoneinfo import ZoneInfo
 from amni.serve import atex_tools as _ax
 UA='Mozilla/5.0 (X11; Linux x86_64) AmniAI/1.0'
-READ=['web_search','web_fetch','haven_list_channels','haven_read_messages']
+_TZ=ZoneInfo('America/New_York')
+_OPS={ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul,ast.Div:operator.truediv,ast.FloorDiv:operator.floordiv,ast.Mod:operator.mod,ast.Pow:operator.pow,ast.USub:operator.neg,ast.UAdd:operator.pos}
+READ=['now','date_diff','calc','web_search','web_fetch','haven_list_channels','haven_read_messages']
 ALL=READ+['haven_post_message','haven_reply']
 def _f(n:str,d:str,p:Dict[str,Any],req:List[str])->Dict:return {'type':'function','function':{'name':n,'description':d,'parameters':{'type':'object','properties':p,'required':req}}}
 _S={'type':'string'};_I={'type':'integer'}
 SPECS={
+'now':_f('now','Return the current date, time, and weekday in America/New_York.',{},[]),
+'date_diff':_f('date_diff','Count whole days from start (YYYY-MM-DD, default today in America/New_York) to end (YYYY-MM-DD). Use this for days until a holiday or between two dates instead of guessing.',{'start':_S,'end':_S},['end']),
+'calc':_f('calc','Evaluate a basic arithmetic expression (+ - * / // % ** and parentheses). Use this for numeric answers instead of guessing.',{'expression':_S},['expression']),
 'web_search':_f('web_search','Search the web. Returns titles, URLs and snippets.',{'query':_S,'limit':_I},['query']),
 'web_fetch':_f('web_fetch','Fetch a web page by URL and return its readable text.',{'url':_S},['url']),
 'haven_list_channels':_f('haven_list_channels','List the Haven channels you can read and post in.',{},[]),
 'haven_read_messages':_f('haven_read_messages','Read recent messages in a Haven channel (name or code).',{'channel':_S,'limit':_I},['channel']),
 'haven_post_message':_f('haven_post_message','Post a new message in a Haven channel (name or code).',{'channel':_S,'text':_S},['channel','text']),
 'haven_reply':_f('haven_reply','Reply to a Haven message by its id in a channel (name or code).',{'channel':_S,'message_id':_I,'text':_S},['channel','message_id','text'])}
+def now_et()->datetime:return datetime.now(_TZ)
+def clock_stamp()->str:
+    d=now_et();ap=d.strftime('%I:%M %p').lstrip('0')
+    return f"{d.strftime('%A')}, {d.strftime('%B')} {d.day}, {d.year}, {ap} {d.tzname()} (America/New_York)"
+def now()->str:
+    d=now_et()
+    return json.dumps({'iso':d.isoformat(timespec='seconds'),'date':d.date().isoformat(),'weekday':d.strftime('%A'),'time':d.strftime('%H:%M'),'tz':'America/New_York','display':clock_stamp()},ensure_ascii=False)
+def _parse_date(s:str)->date:
+    t=(s or '').strip()
+    if not t or t.lower() in ('now','today'):return now_et().date()
+    for fmt in ('%Y-%m-%d','%Y/%m/%d','%B %d, %Y','%b %d, %Y','%B %d %Y','%m/%d/%Y'):
+        try:return datetime.strptime(t,fmt).date()
+        except ValueError:pass
+    raise ValueError(f"unrecognized date {t!r}; use YYYY-MM-DD")
+def date_diff(end:str,start:str='')->str:
+    a=_parse_date(start);b=_parse_date(end);n=(b-a).days
+    return json.dumps({'start':a.isoformat(),'end':b.isoformat(),'days':n},ensure_ascii=False)
+def _eval(n):
+    if isinstance(n,ast.Constant) and isinstance(n.value,(int,float)):return n.value
+    if isinstance(n,ast.UnaryOp) and type(n.op) in _OPS:return _OPS[type(n.op)](_eval(n.operand))
+    if isinstance(n,ast.BinOp) and type(n.op) in _OPS:return _OPS[type(n.op)](_eval(n.left),_eval(n.right))
+    raise ValueError('unsupported expression')
+def calc(expression:str)->str:
+    try:v=_eval(ast.parse((expression or '').strip(),mode='eval').body);return json.dumps({'expression':(expression or '').strip(),'result':v},ensure_ascii=False)
+    except Exception as e:return f"calc failed: {type(e).__name__}: {str(e)[:200]}"
 def on()->bool:return os.environ.get('AMNI_TOOLS','1')=='1'
 def _env(k:str,d:List[str])->List[str]:return [x.strip() for x in os.environ.get(k,','.join(d)).split(',') if x.strip()]
 def allowed(req=None)->List[str]:
@@ -54,17 +86,17 @@ def execute(name:str,args:Dict[str,Any],allow:List[str],query:str='',call_id:str
     if name not in allow:return f'Tool {name} is not allowed for this request.'
     try:
         from amni.serve import haven_ami as _h
-        fn={'web_search':lambda a:web_search(a.get('query',''),a.get('limit') or 7),'web_fetch':lambda a:web_fetch(a.get('url',''),query),'haven_list_channels':lambda a:_h.client().list_channels(),'haven_read_messages':lambda a:_h.client().read(a.get('channel',''),a.get('limit') or 17),'haven_post_message':lambda a:_h.client().post(a.get('channel',''),a.get('text','')),'haven_reply':lambda a:_h.client().post(a.get('channel',''),a.get('text',''),int(a.get('message_id') or 0) or None)}[name]
+        fn={'now':lambda a:now(),'date_diff':lambda a:date_diff(a.get('end',''),a.get('start') or ''),'calc':lambda a:calc(a.get('expression','')),'web_search':lambda a:web_search(a.get('query',''),a.get('limit') or 7),'web_fetch':lambda a:web_fetch(a.get('url',''),query),'haven_list_channels':lambda a:_h.client().list_channels(),'haven_read_messages':lambda a:_h.client().read(a.get('channel',''),a.get('limit') or 17),'haven_post_message':lambda a:_h.client().post(a.get('channel',''),a.get('text','')),'haven_reply':lambda a:_h.client().post(a.get('channel',''),a.get('text',''),int(a.get('message_id') or 0) or None)}[name]
         out=fn(args or {});out=out if isinstance(out,str) else json.dumps(out,ensure_ascii=False)
     except Exception as e:out=f'Tool {name} failed: {type(e).__name__}: {str(e)[:300]}'
     return _ax.shrink(name,out,call_id,query) if _ax.on() else out[:int(os.environ.get('AMNI_TOOL_MAX_CHARS','17000'))]
 def run(body:Dict[str,Any])->Dict[str,Any]:
     from amni.serve import gguf_runtime as _gr
-    allow=allowed(body.get('amni_tools'));specs=[SPECS[n] for n in allow];msgs=list(body.get('messages') or []);trace=[]
+    allow=allowed(body.get('amni_tools'));specs=[SPECS[n] for n in allow];msgs=list(body.get('messages') or []);trace=[];rounds=int(os.environ.get('AMNI_TOOL_ROUNDS','7'));t_dec=float(os.environ.get('AMNI_TOOL_TEMP','0.17'))
     q=next((str(m.get('content') or '') for m in reversed(msgs) if isinstance(m,dict) and m.get('role')=='user'),'')
-    for i in range(int(os.environ.get('AMNI_TOOL_ROUNDS','7'))+1):
-        last=i==int(os.environ.get('AMNI_TOOL_ROUNDS','7'))
-        r=_gr.chat_tools({**body,'messages':msgs,**({'tools':specs} if specs and not last else {}),'amni_atex':False});m=(r.get('choices') or [{}])[0].get('message') or {};tcs=m.get('tool_calls') or []
+    for i in range(rounds+1):
+        last=i==rounds
+        r=_gr.chat_tools({**body,'messages':msgs,'temperature':(body.get('temperature') if last or not specs else t_dec),**({'tools':specs} if specs and not last else {}),'amni_atex':False});m=(r.get('choices') or [{}])[0].get('message') or {};tcs=m.get('tool_calls') or []
         if not tcs or last:r['amni_tool_trace']=trace;r['amni_tools']=allow;return r
         msgs.append({'role':'assistant','content':m.get('content') or '','tool_calls':tcs})
         for tc in tcs:
