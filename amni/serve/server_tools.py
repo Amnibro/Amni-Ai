@@ -1,4 +1,4 @@
-import ast,html,json,operator,os,re,urllib.parse
+import ast,html,json,operator,os,re,subprocess,tempfile,urllib.parse
 from datetime import date,datetime
 from html.parser import HTMLParser
 from typing import Any,Dict,List
@@ -7,7 +7,7 @@ from amni.serve import atex_tools as _ax
 UA='Mozilla/5.0 (X11; Linux x86_64) AmniAI/1.0'
 _TZ=ZoneInfo('America/New_York')
 _OPS={ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul,ast.Div:operator.truediv,ast.FloorDiv:operator.floordiv,ast.Mod:operator.mod,ast.Pow:operator.pow,ast.USub:operator.neg,ast.UAdd:operator.pos}
-READ=['now','date_diff','calc','web_search','web_fetch','haven_list_channels','haven_read_messages']
+READ=['now','date_diff','calc','web_search','web_fetch','image_read','haven_list_channels','haven_read_messages']
 ALL=READ+['haven_post_message','haven_reply']
 def _f(n:str,d:str,p:Dict[str,Any],req:List[str])->Dict:return {'type':'function','function':{'name':n,'description':d,'parameters':{'type':'object','properties':p,'required':req}}}
 _S={'type':'string'};_I={'type':'integer'}
@@ -16,7 +16,8 @@ SPECS={
 'date_diff':_f('date_diff','Count whole days from start (YYYY-MM-DD, default today in America/New_York) to end (YYYY-MM-DD). Use this for days until a holiday or between two dates instead of guessing.',{'start':_S,'end':_S},['end']),
 'calc':_f('calc','Evaluate a basic arithmetic expression (+ - * / // % ** and parentheses). Use this for numeric answers instead of guessing.',{'expression':_S},['expression']),
 'web_search':_f('web_search','Search the web. Returns titles, URLs and snippets.',{'query':_S,'limit':_I},['query']),
-'web_fetch':_f('web_fetch','Fetch a web page by URL and return its readable text.',{'url':_S},['url']),
+'web_fetch':_f('web_fetch','Fetch a web page by URL and return its readable text. For image URLs, downloads raw image bytes and returns OCR text; never treats a downloaded image as a broken web page.',{'url':_S},['url']),
+'image_read':_f('image_read','Download an image by URL (Imgur direct i.imgur.com links, Haven /uploads with session) and return text found by OCR. Use this instead of web_fetch for pictures.',{'url':_S},['url']),
 'haven_list_channels':_f('haven_list_channels','List the Haven channels you can read and post in.',{},[]),
 'haven_read_messages':_f('haven_read_messages','Read recent messages in a Haven channel (name or code).',{'channel':_S,'limit':_I},['channel']),
 'haven_post_message':_f('haven_post_message','Post a new message in a Haven channel (name or code).',{'channel':_S,'text':_S},['channel','text']),
@@ -59,6 +60,60 @@ class _Text(HTMLParser):
 def _get(url:str)->tuple:
     from amni.serve.code_safety import safe_urlopen
     return safe_urlopen(url,timeout=27,headers={'User-Agent':UA,'Accept-Language':'en-US,en;q=0.7'})
+def _img_kind(raw:bytes,ct:str='')->str:
+    if not raw:return ''
+    if raw.startswith(b'\x89PNG\r\n\x1a\n'):return 'image/png'
+    if raw.startswith(b'\xff\xd8\xff'):return 'image/jpeg'
+    if raw.startswith((b'GIF87a',b'GIF89a')):return 'image/gif'
+    if raw.startswith(b'RIFF') and b'WEBP' in raw[:16]:return 'image/webp'
+    c=(ct or '').split(';')[0].strip().lower()
+    return c if c.startswith('image/') and 'svg' not in c and 'html' not in c else ''
+def _looks_image_url(url:str)->bool:
+    u=(url or '').lower()
+    return bool(re.search(r'\.(png|jpe?g|gif|webp)(\?|$)',u) or 'imgur.com' in u or '/uploads/' in u)
+def _image_candidates(url:str)->list:
+    u=(url or '').strip();out=[]
+    if not u:return out
+    p=urllib.parse.urlparse(u);host=(p.hostname or '').lower();path=p.path or ''
+    if host.endswith('imgur.com') and not host.startswith('i.'):
+        ident=path.strip('/').split('/')[-1];ident=re.sub(r'\.(jpg|jpeg|png|gif|webp)$','',ident,flags=re.I)
+        if ident and ident.lower() not in ('a','gallery','user','t'):
+            out.extend(f'https://i.imgur.com/{ident}{ext}' for ext in ('.png','.jpg','.jpeg','.webp','.gif'))
+    if u not in out:out.insert(0,u)
+    return out
+def _get_image(url:str)->tuple:
+    from amni.serve.code_safety import safe_urlopen
+    from amni.serve import haven_ami as _h
+    headers={'User-Agent':'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36','Accept':'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'}
+    raw_url=url
+    try:
+        base=(_h.cfg().get('AMI_HAVEN_URL') or '').rstrip('/')
+        if raw_url.startswith('/uploads/') and base:raw_url=base+raw_url
+        if base and raw_url.startswith(base+'/'):
+            tok=_h.client().token()
+            if tok:headers['Authorization']='Bearer '+tok
+    except Exception:pass
+    return safe_urlopen(raw_url,timeout=27,max_bytes=7_000_000,headers=headers,max_redirects=7)
+def ocr_bytes(raw:bytes)->str:
+    kind=_img_kind(raw) or 'image/png';ext={'image/jpeg':'.jpg','image/png':'.png','image/gif':'.gif','image/webp':'.webp'}.get(kind,'.png')
+    fd,path=tempfile.mkstemp(suffix=ext);os.close(fd)
+    try:
+        open(path,'wb').write(raw)
+        r=subprocess.run(['/usr/bin/tesseract',path,'stdout','-l','eng','--psm','6'],capture_output=True,timeout=27)
+        return (r.stdout or b'').decode('utf-8','ignore').strip()
+    finally:
+        try:os.remove(path)
+        except OSError:pass
+def image_read(url:str)->str:
+    err=''
+    for u in _image_candidates(url):
+        try:raw,ct=_get_image(u)
+        except Exception as e:err=f'{type(e).__name__}: {str(e)[:200]}';continue
+        kind=_img_kind(raw,ct)
+        if not kind:continue
+        txt=ocr_bytes(raw)
+        return json.dumps({'url':u,'type':kind,'bytes':len(raw),'text':txt or '(no text found in image)'},ensure_ascii=False)
+    return f'image_read failed: could not download image bytes from {url}'+(f' ({err})' if err else '')
 def _ddgs(query:str,k:int)->List[Dict[str,str]]:
     try:
         from ddgs import DDGS
@@ -75,7 +130,11 @@ def web_search(query:str,limit:int=7)->str:
     q=scrub(query,source='tool') or query;k=max(1,min(int(limit or 7),17));rows=_ddgs(q,k) or _ddg_html(q,k)
     return json.dumps(rows,ensure_ascii=False) if rows else 'No results.'
 def web_fetch(url:str,query:str='')->str:
+    if _looks_image_url(url):return image_read(url)
     raw,ct=_get(url)
+    if _img_kind(raw,ct):
+        txt=ocr_bytes(raw)
+        return json.dumps({'url':url,'type':_img_kind(raw,ct),'bytes':len(raw),'text':txt or '(no text found in image)'},ensure_ascii=False)
     if 'html' not in (ct or '') and 'xml' not in (ct or ''):return (raw.decode('utf-8','ignore') if (ct or '').startswith('text') or 'json' in (ct or '') else f'Non-text content ({ct}).')[:17000]
     h=raw.decode('utf-8','ignore');p=_Text();p.feed(h)
     try:import trafilatura;txt=trafilatura.extract(h,include_tables=True,include_comments=False) or ''
@@ -86,7 +145,7 @@ def execute(name:str,args:Dict[str,Any],allow:List[str],query:str='',call_id:str
     if name not in allow:return f'Tool {name} is not allowed for this request.'
     try:
         from amni.serve import haven_ami as _h
-        fn={'now':lambda a:now(),'date_diff':lambda a:date_diff(a.get('end',''),a.get('start') or ''),'calc':lambda a:calc(a.get('expression','')),'web_search':lambda a:web_search(a.get('query',''),a.get('limit') or 7),'web_fetch':lambda a:web_fetch(a.get('url',''),query),'haven_list_channels':lambda a:_h.client().list_channels(),'haven_read_messages':lambda a:_h.client().read(a.get('channel',''),a.get('limit') or 17),'haven_post_message':lambda a:_h.client().post(a.get('channel',''),a.get('text','')),'haven_reply':lambda a:_h.client().post(a.get('channel',''),a.get('text',''),int(a.get('message_id') or 0) or None)}[name]
+        fn={'now':lambda a:now(),'date_diff':lambda a:date_diff(a.get('end',''),a.get('start') or ''),'calc':lambda a:calc(a.get('expression','')),'web_search':lambda a:web_search(a.get('query',''),a.get('limit') or 7),'web_fetch':lambda a:web_fetch(a.get('url',''),query),'image_read':lambda a:image_read(a.get('url','')),'haven_list_channels':lambda a:_h.client().list_channels(),'haven_read_messages':lambda a:_h.client().read(a.get('channel',''),a.get('limit') or 17),'haven_post_message':lambda a:_h.client().post(a.get('channel',''),a.get('text','')),'haven_reply':lambda a:_h.client().post(a.get('channel',''),a.get('text',''),int(a.get('message_id') or 0) or None)}[name]
         out=fn(args or {});out=out if isinstance(out,str) else json.dumps(out,ensure_ascii=False)
     except Exception as e:out=f'Tool {name} failed: {type(e).__name__}: {str(e)[:300]}'
     return _ax.shrink(name,out,call_id,query) if _ax.on() else out[:int(os.environ.get('AMNI_TOOL_MAX_CHARS','17000'))]
