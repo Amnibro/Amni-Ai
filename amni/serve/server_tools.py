@@ -90,16 +90,28 @@ def execute(name:str,args:Dict[str,Any],allow:List[str],query:str='',call_id:str
         out=fn(args or {});out=out if isinstance(out,str) else json.dumps(out,ensure_ascii=False)
     except Exception as e:out=f'Tool {name} failed: {type(e).__name__}: {str(e)[:300]}'
     return _ax.shrink(name,out,call_id,query) if _ax.on() else out[:int(os.environ.get('AMNI_TOOL_MAX_CHARS','17000'))]
-def run(body:Dict[str,Any])->Dict[str,Any]:
+def _sse_round(b:Dict[str,Any]):
+    from amni.serve import gguf_runtime as _gr
+    txt='';calls={}
+    for ln in _gr.chat_tools_stream(b):
+        s=ln.decode('utf-8','ignore').strip()
+        if not s.startswith('data:') or s.endswith('[DONE]'):continue
+        dl=((json.loads(s[5:]).get('choices') or [{}])[0].get('delta')) or {}
+        if dl.get('content'):txt+=dl['content'];yield ('delta',dl['content'])
+        for t in dl.get('tool_calls') or []:
+            c=calls.setdefault(t.get('index',0),{'id':'','type':'function','function':{'name':'','arguments':''}});f=t.get('function') or {};c['id']=t.get('id') or c['id'];c['function']['name']=f.get('name') or c['function']['name'];c['function']['arguments']+=f.get('arguments') or ''
+    return {'choices':[{'message':{'role':'assistant','content':txt,'tool_calls':[calls[k] for k in sorted(calls)]}}]}
+def events(body:Dict[str,Any],stream:bool=False):
     from amni.serve import gguf_runtime as _gr
     allow=allowed(body.get('amni_tools'));specs=[SPECS[n] for n in allow];msgs=list(body.get('messages') or []);trace=[];rounds=int(os.environ.get('AMNI_TOOL_ROUNDS','7'));t_dec=float(os.environ.get('AMNI_TOOL_TEMP','0.17'))
     q=next((str(m.get('content') or '') for m in reversed(msgs) if isinstance(m,dict) and m.get('role')=='user'),'')
     for i in range(rounds+1):
         last=i==rounds
-        r=_gr.chat_tools({**body,'messages':msgs,'temperature':(body.get('temperature') if last or not specs else t_dec),**({'tools':specs} if specs and not last else {}),'amni_atex':False});m=(r.get('choices') or [{}])[0].get('message') or {};tcs=m.get('tool_calls') or []
-        if not tcs or last:r['amni_tool_trace']=trace;r['amni_tools']=allow;return r
+        b={**body,'messages':msgs,'temperature':(body.get('temperature') if last or not specs else t_dec),**({'tools':specs} if specs and not last else {}),'amni_atex':False}
+        r=(yield from _sse_round(b)) if stream else _gr.chat_tools(b);m=(r.get('choices') or [{}])[0].get('message') or {};tcs=m.get('tool_calls') or []
+        if not tcs or last:r['amni_tool_trace']=trace;r['amni_tools']=allow;yield ('done',r);return
         msgs.append({'role':'assistant','content':m.get('content') or '','tool_calls':tcs})
         for tc in tcs:
-            fn=tc.get('function') or {};a=(lambda s:json.loads(s) if isinstance(s,str) and s.strip() else (s or {}))(fn.get('arguments'));out=execute(fn.get('name',''),a,allow,q,tc.get('id') or '')
-            trace.append({'tool':fn.get('name'),'args':a,'chars':len(out)});msgs.append({'role':'tool','tool_call_id':tc.get('id'),'content':out})
-    return r
+            fn=tc.get('function') or {};a=(lambda s:json.loads(s) if isinstance(s,str) and s.strip() else (s or {}))(fn.get('arguments'));yield ('tool',{'tool':fn.get('name'),'args':a});out=execute(fn.get('name',''),a,allow,q,tc.get('id') or '')
+            trace.append({'tool':fn.get('name'),'args':a,'chars':len(out)});msgs.append({'role':'tool','tool_call_id':tc.get('id'),'content':out});yield ('tool_done',trace[-1])
+def run(body:Dict[str,Any])->Dict[str,Any]:return next(v for k,v in events(body) if k=='done')

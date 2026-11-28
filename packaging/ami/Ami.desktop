@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ami
+GenericName=Chat with Ami
+Comment=Talk to Ami, the local Amni-AI assistant with web search and date tools
+Exec=@HOME@/.local/bin/ami-desktop
+Icon=@HOME@/.local/share/icons/hicolor/512x512/apps/ami.png
+Terminal=false
+Categories=Network;Chat;Utility;
+StartupWMClass=Ami
+Keywords=Ami;Amni;AI;Chat;Assistant;
