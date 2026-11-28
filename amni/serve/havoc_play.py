@@ -5,7 +5,7 @@ WAIT_S=10
 _ASK=re.compile(r'(?i)(?:\byou try\b|\btry (?:it|that|one|again)\b|\byour turn\b|\bhave a go\b|\bgo ahead\b|\bnow you\b|\bplay\b|\bgo (?:fish|mine|hunt)\b|\bspin\b(?:\s+the\s+wheel)?|\b(?:free|paid)\s+wheel\b|\bbet\b|\binteract with (?:it|them|him|her|havoc|(?:the\s+)?(?:bot|game|wheel))\b|\bdo (?:it|them) yourself\b|\bdo it\b|\brun (?:the |those |these )?(?:commands?|it|them)\b|\byou (?:do|run|play) (?:it|them|yourself)\b|\basking you to (?:do|run|play|interact)\b|\bcheck (?:your|ur|the) (?:balance|money|stats|wallet)\b|\bhow much (?:money |cash |coins? )?(?:do )?(?:you|u) (?:have|got)\b|\buse (?:the |a |your )?(?:free|paid) (?:wheel|spin)|^\s*\?(?:fish|mine|daily|wheel|spin|bet|money|balance|stats)\b)')
 _GIFT={'give','zelle','gift'}
 _ALIAS={'spin':'wheel','bank':'money','balance':'money','stats':'money','zelle':'give','gift':'give','leaderboard':'top','charms':'charm'}
-_FREE={'help':r'$','cat':r'$','dog':r'$','fox':r'$','duck':r'$','funfact':r'$','dadjoke':r'$','advice':r'$','pokemon':r'(?:\s+\S+)?$','fish':r'$','mine':r'$','daily':r'$','charm':r'(?:\s+(?:list|\S+))?$','value':r'\s+\S+$','top':r'$','gdp':r'$','money':r'(?:\s+extra)?(?:\s+@?\S+)?$','wheel':r'(?:\s+(?:free|paid|buy))?$','bet':r'(?:\s+record(?:\s+@?\S+)?)?$|(?:\s+(?:coin|rps|dice|wheel)\s+(?:all|\d+))$'}
+_FREE={'help':r'(?:\s+\??[a-z]{2,17})?$','cat':r'$','dog':r'$','fox':r'$','duck':r'$','funfact':r'$','dadjoke':r'$','advice':r'$','pokemon':r'(?:\s+\S+)?$','fish':r'$','mine':r'$','daily':r'$','charm':r'(?:\s+(?:list|\S+))?$','value':r'\s+\S+$','top':r'$','gdp':r'$','money':r'(?:\s+extra)?(?:\s+@?\S+)?$','wheel':r'(?:\s+(?:free|paid|buy))?$','bet':r'(?:\s+record(?:\s+@?\S+)?)?$|(?:\s+(?:coin|rps|dice|wheel)\s+(?:all|\d+))$'}
 _REAL={'help','cat','dog','fox','duck','funfact','dadjoke','advice','pokemon','fish','mine','hunt','crew','money','bank','balance','stats','sell','give','zelle','gift','safe','shop','gdp','daily','lottery','hangman','top','leaderboard','bet','blowup','explode','boom','id','cooldown','botchannel','energy','remote','pfp','status','console','delete','wheel','spin','charm','charms','value','remind','reminder','snooze','keys','link'}
 _FAKE=re.compile(r'(?i)\?([a-z]+)(?:\s+([a-z]+))?')
 _NOSUB={('wheel','odds'),('wheel','help'),('spin','odds'),('spin','help')}
@@ -13,7 +13,7 @@ def invented(text:str,question:str='')->str:
     bad=[]
     for m in _FAKE.finditer(text or ''):
         name=m.group(1).lower();sub=(m.group(2) or '').lower()
-        if name not in _REAL:bad.append('?'+name+((' '+sub) if sub else ''))
+        if name not in _REAL|_learned():bad.append('?'+name+((' '+sub) if sub else ''))
         elif (name,sub) in _NOSUB:bad.append('?'+name+' '+sub)
     return '' if not bad else 'These Havoc commands do not exist for players: '+', '.join(dict.fromkeys(bad))+'. Real ones include ?help, ?fish, ?mine, ?daily, ?wheel, ?wheel free, ?wheel paid and ?bet. There is no ?wheel help or ?wheel odds.'
 def asked(text:str,owner=None)->bool:
@@ -54,9 +54,14 @@ def resolve(cmd:str,owner:bool=False):
         if not owner:return '', 'Transfers and gifts (?give, ?zelle, ?gift) are blocked unless Anthony asks in this message.'
         if not args:return '', 'Usage: ?give <user> <amount|item>.'
         return '?'+word+(' '+args if args else ''), ''
+    if pat is None and name in _learned():pat=r'$'
     if pat is None:return '', f'`?{word}` is not an allowed Havoc command. Allowed: fish, mine, daily, wheel (free or paid), bet, money/balance/stats, help, charm, value, top, gdp, and the free fun commands (cat, dog, fox, duck, funfact, dadjoke, advice, pokemon). Transfers need the owner.'
     if not re.fullmatch(pat,(' '+args if args else '')):return '', f'`{t}` is not allowed. For ?{name}, use a free or self-play form (for example ?wheel, ?wheel free, ?wheel paid, ?bet coin 100). Transfers of items or cash to other users are blocked.'
     return '?'+name+(' '+args if args else ''), ''
+def _learned()->set:
+    try:
+        from amni.serve import havoc_agent as _ha;return _ha.learned()
+    except Exception:return set()
 def reset()->None:CTX.outs=[];CTX.failed={}
 def _bot()->str:
     try:
@@ -84,7 +89,8 @@ def play(command:str='',channel:str='')->str:
     if not asked(msg):return 'play_havoc only runs when the CURRENT message asks to play. Do not copy another bot or invent commands such as hc file.js. Tell the user to ask you to play.'
     ch=str(channel or getattr(CTX,'channel','') or '')
     if not ch:return 'play_havoc needs a channel.'
-    want=pick(msg) if re.search(r'(?i)\b(?:free|paid|buy|bet|mine|daily|balance|money|stats|how much|fish)\b',msg) else ''
+    nm=_norm(command)[1:].split(' ')[0]
+    want=pick(msg) if not getattr(CTX,'outs',None) and not (nm and re.search(r'\b'+re.escape(nm),msg,re.I)) and re.search(r'(?i)\b(?:free|paid|buy|bet|mine|daily|balance|money|stats|how much|fish)\b',msg) else ''
     cmd,err=resolve(want or str(command or '').strip() or pick(msg),is_owner())
     if err:return err
     if cmd=='?wheel paid' and not re.search(r'(?i)\b(?:paid|buy)\b',msg):cmd='?wheel free'
@@ -108,9 +114,9 @@ def summary(outs:list)->str:
     cmds=' then '.join(f"`{o['cmd']}`" for o in outs);g=_gist(outs[-1].get('text') or '')
     return f'I ran {cmds}.'+(f' Result: {g}.' if g else (' Havoc did not reply.' if not outs[-1].get('text') else " Havoc's reply is just above."))
 def _copies(a:str,outs:list)->bool:
-    w=lambda x:set(re.findall(r"[a-z0-9']+",str(x or '').lower()))
-    aw=w(a)
-    return any(o.get('text') and len(w(o['text']))>=3 and len(aw&w(o['text']))>=0.7*len(w(o['text'])) and len(aw-w(o['text']))<7 for o in outs) or bool(_HINT.search(a or '') and outs)
+    w=lambda x:re.findall(r"[a-z0-9']+",str(x or '').lower());g=lambda x:set(zip(*[x[i:] for i in range(4)]))
+    aw=w(a);ga=g(aw)
+    return bool(_HINT.search(a or '') and outs) or any(o.get('text') and (w(o['text'])==aw or (len(ga)>0 and len(ga-g(w(o['text'])))<=1 and len(ga&g(w(o['text'])))>=0.6*max(1,len(g(w(o['text'])))))) for o in outs)
 def ensure(a:str,tr:list,content:str,channel:str='')->tuple:
     outs=getattr(CTX,'outs',None)
     if outs is None or not asked(content):return a,tr

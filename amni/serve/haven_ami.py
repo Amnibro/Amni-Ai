@@ -303,6 +303,8 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if _fa.ON[0]:
         cm,sm,cd=_fa.report(str(m.get('content') or '')+' '+rcc,str(ch));q+=f"\n\n{_fa.RULE}"+(f"\n\n{cd}" if cd else '')+(f"\n\n{cm}" if cm else '')+(f"\n\n{sm}" if sm else '');_fc.SEEN.extend([cd,sm]);ev=cm+'\n'+cd+'\n'+sm
     fx=_fc.facts(gh)
+    wf=_fa.wheel_facts() if re.search(r'(?i)wheel|slice|odds|probab|spin',str(m.get('content') or '')+' '+rcc) else []
+    if wf:q+='\n\nVERIFIED WHEEL FACTS (full-file simulation, seed 7777; permanent; never contradict them, and never describe a whole wheel from a file read in chunks):\n'+'\n'.join(f'- {v}' for k,v in wf)
     if fx:q+=f"\n\nEXACT COMPUTED FACTS about number arrays in the fetched code (computed by a program, trust these over your own counting; never contradict them):\n{fx}"
     img=image_context(m)
     if img:q+=f"\n\nAttached image(s) were downloaded as raw bytes, described by a vision model and read with OCR. Use vision_description and ocr_text to answer. Do not web_fetch the image URL as a web page, and do not call the image broken if text was read:\n{img}"
@@ -327,6 +329,12 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if _gs.wants_image(str(m.get('content') or '')):q+='\n\nIf the user asked you to draw or make a picture, you must call generate_image. If that tool fails or the GPU is busy, tell the user that exact message. Never invent an image URL, imgur link, /uploads path, or markdown image.'
     from amni.serve import havoc_play as _hp
     _hp.bind(h,ch,m,ow)
+    if _hp.asked(str(m.get('content') or '')) and os.environ.get('AMI_AGENT','1')=='1':
+        from amni.serve import havoc_agent as _hx
+        a,tr,_r=_hx.run(h,ch,m,ow,f'You are {name()}, playing the Havoc game in Haven with your own Havoc account. {model_line()} Be brief and friendly.');a,tr=_hp.ensure(a,tr,str(m.get('content') or ''),ch);return plain_ts(_ig.finish(a,str(m.get('content') or ''),force=True)),tr
+    from amni.serve import agent_learn as _al
+    lf=_al.lines(str(m.get('content') or ''),name()) if re.search(r'(?i)havoc|wheel|\?[a-z]{3}|game|cooldown|payout',str(m.get('content') or '')) else ''
+    if lf:q+=f"\n\nFACTS YOU LEARNED BY PLAYING (tier permanent is verified, transient may change):\n{lf}"
     if _hp.asked(str(m.get('content') or '')):
         tools=tools+['play_havoc'] if 'play_havoc' not in tools else tools
         q+="\n\nThe user asked you to play Havoc in this message. Call play_havoc with a command such as fish, mine, daily, wheel, wheel free, wheel paid, or bet. It posts that command as your own plain message and returns Havoc's reply. If Havoc's reply suggests a command, the tool already ran it for you. Summarize the outcome in your own words in one line; never paste Havoc's text or a [id] Name: line, and never say you lack a Havoc account (you have one and you just played). Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
@@ -357,6 +365,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     a=_lr.polish(base,a,str(m.get('content') or ''),src,call)
     tr=r.get('amni_tool_trace') or []
     a,tr=_hp.ensure(a,tr,str(m.get('content') or ''),ch);a=plain_ts(a)
+    if not _fa.ON[0] and _fa.wheel_facts() and re.search(r'(?i)wheel|slice|odds|probab|spin',a+' '+str(m.get('content') or '')):a=_fa.defer(a,(lambda:_fa.report(str(m.get('content') or '')+' '+rcc,str(ch))) if _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)) else None,call,base)
     a=_ig.finish(a,str(m.get('content') or ''),force=not any((x.get('tool') if isinstance(x,dict) else '')=='generate_image' for x in tr))
     return a,tr
 def deliver(h:Haven,ch:str,m:Dict[str,Any]):
@@ -364,7 +373,7 @@ def deliver(h:Haven,ch:str,m:Dict[str,Any]):
     a,tr=answer(h,ch,m);png=getattr(_ig.LAST,'png',None)
     if not a and not png:_ig.LAST.png=None;return None,a,tr
     parts=chunks(a or 'Here you go.');r=None
-    for i,c in enumerate(parts):r=h.post(ch,c,m.get('id') if i==0 else None,image=png if i==0 else None)
+    for i,c in enumerate(parts):r=h.post(ch,c,m.get('id'),image=png if i==0 else None)
     _ig.LAST.png=None;return r,a,tr
 def angel(h:Optional[Haven]=None,once:bool=False)->None:
     from amni.serve import image_gen as _ig
@@ -374,8 +383,14 @@ def angel(h:Optional[Haven]=None,once:bool=False)->None:
         if (not _ig.should_reply(str(u or ''))) or (not addressed(h,m)) or t-last.get(u,0)<float(os.environ.get('AMI_COOLDOWN_S','7')):return
         last[u]=t;q.put((ch,m))
     h.on_message=on;print(f"{name()} angel listening as {h.me.get('username')} on {h.url} in {len(h.chans)} channels",flush=True)
+    from amni.serve import agent_timers as _tm,havoc_agent as _hx
+    _tm.ticker(lambda r:q.put((r.get('channel'),{'_timer':r})));_tm.add(_hx.VALIDATE_S,'validate learned Havoc facts',kind='validate')
     while True:
         ch,m=q.get()
+        if '_timer' in m:
+            try:a,r,t=_hx.fire(h,m['_timer']);print(json.dumps({'timer':m['_timer'].get('id'),'kind':m['_timer'].get('kind'),'text':str(a)[:200]},ensure_ascii=False,default=str),flush=True)
+            except Exception as e:print(f'{name()} timer failed: {type(e).__name__}: {str(e)[:200]}',flush=True)
+            continue
         try:
             r,a,tr=deliver(h,ch,m);print(json.dumps({'to':m.get('id'),'from':m.get('username'),'tools':[(x['tool'],x['args']) for x in tr],'reply':r,'text':(a or '')[:200]},ensure_ascii=False),flush=True)
         except Exception as e:print(f'{name()} reply failed: {type(e).__name__}: {str(e)[:200]}',flush=True)
