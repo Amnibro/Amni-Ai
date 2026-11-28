@@ -10,7 +10,12 @@ _NAMES=re.compile(r'wheel|slot|roulette|spin|gacha|loot|odds|prob|lotter|dice|ra
 WANT=re.compile(r'\b(?:fair\w*|odds|rng|rig\w*|house\s+edge|legit\w*|random\w*|probabilit\w*|expected\s+value|exploit\w*|bias\w*|simulat\w*|monte\s*carlo)\b|\btrust\w*\s+(?:the\s+)?comments?',re.I)
 _CLAIM=re.compile(r'equal|fair|odds|chance|exactly|average|add(?:s)? up|probab|uniform|random|break-?even|expected|house|edge|rig',re.I)
 _IDX=re.compile(r'randomInt\([^;\n]*|Math\.floor\([^;\n]*Math\.random[^;\n]*|Math\.round\([^;\n]*Math\.random[^;\n]*|Math\.random\(\)[^;\n]*|\w*[Rr]andom\w*\([^;\n]*\)\s*%[^;\n]*|(?:readUInt32\w*|getRandomValues|randomBytes)\([^;\n]*%[^;\n]*')
-def wants(text:str)->bool:return bool(WANT.search(str(text or '')))
+_PORT=re.compile(r'\b(?:re-?write|port(?:ing)?|translate|convert|implement)\b|\b(?:in|into|to)\s+(?:helium|goose|gold)\b',re.I)
+def wants(text:str)->bool:
+    t=str(text or '')
+    return bool(WANT.search(t) and not _PORT.search(t))
+def money(cents,places=2)->str:return f"USD {cents/100:,.{places}f}"
+def md(t:str)->str:return str(t or '').replace('$','\\$')
 def _skip(t:str,i:int,q:str)->int:
     n=len(t);i+=1
     while i<n and t[i]!=q:
@@ -80,8 +85,8 @@ def summary(ws:list,idx:list,nm:set)->str:
     def one(w):
         f=w['freq'];lo=min(z['pct'] for z in f);hi=max(z['pct'] for z in f);t=f"{w['wheel']}: every slice lands {lo}% to {hi}% (expected {f[0]['exactPct']}%), chi-square {'passes' if w['uniform'] else 'FAILS'}"
         if w['kind']=='multiplier':return t+f"; EV {w['ev']} per 1 wagered, house edge {w['houseEdge']}% (exact {w['houseEdgeExact']}%); win {w['winPct']}%, tie {w['tiePct']}%, lose {w['lossPct']}%"
-        t+=f"; cash-only EV ${w['evExact']/100:,.2f} per spin, items and charms not valued"
-        return t+('; cash-only edge per paid spin: '+', '.join(f"{p['edgePct']}% (spin {p['spin']}, price ${p['price']/100:,.0f})" for p in w['prices']) if w['prices'] else '')
+        t+=f"; cash-only EV {money(w['evExact'])} per spin, items and charms not valued"
+        return t+('; cash-only edge per paid spin: '+', '.join(f"{p['edgePct']}% (spin {p['spin']}, price {money(p['price'],0)})" for p in w['prices']) if w['prices'] else '')
     sl=[l for l in idx if any(n in l for n in nm)][:4]
     return f"Simulation ({ws[0]['spins']:,} spins per wheel, seed 7777, sandbox with no network):\n"+'\n'.join('- '+one(w) for w in ws)+('\nSelection code: '+'; '.join(l.split(': ',1)[0]+' '+l.split(': ',2)[-1] for l in sl) if sl else '')
 def report(text:str,ch:str='')->tuple:
@@ -115,7 +120,7 @@ def report(text:str,ch:str='')->tuple:
     cd='\n\n'.join(f"EXECUTABLE CODE of {t} (comments removed, line numbers preserved):\n{strip(raw[t],t).strip()[:6000]}" for t in dict.fromkeys(w['file'] for w in ws))[:12000]
     SUM[0]=summary(ws,idx,nm)
     return cm,sel+'\n\n'+sim,cd
-def finish(a:str)->str:return a.rstrip()+'\n\n'+SUM[0] if a and SUM[0] else a
+def finish(a:str)->str:return a.rstrip()+'\n\n'+md(SUM[0]) if a and SUM[0] else a
 def unquote(a:str,bad:list)->str:
     for q in bad:a=a.replace(f'"{q}"',q).replace(f'`{q}`',q).replace(f'“{q}”',q)
     return a

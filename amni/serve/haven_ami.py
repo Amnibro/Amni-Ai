@@ -253,6 +253,26 @@ def image_context(m:Dict[str,Any])->str:
     from amni.serve.server_tools import image_read
     parts=[image_read(u) for u in image_urls(m)]
     return '\n'.join(p for p in parts if p)
+def port_src(text:str,ch:str='')->str:
+    from amni.serve import fetch_cache as fc,repo_tools as rt
+    u=fc.repo_url(text,ch);p=rt.parse(u) if u else ()
+    d=rt.local(p[0],p[1],p[2]) if p else None
+    if not d:return ''
+    names=re.findall(r'([\w./-]+\.(?:js|mjs|ts|amni|he|py|c|cpp|goose))',text or '',re.I)
+    if not names:names=[x.get('path') or x.get('name') or '' for x in fc._idx().get(ch or fc.CH.get(),{}).values()]
+    cands=[]
+    for n in names:
+        b=str(n).split('/')[-1];cands+=[n,'src/'+b,b]
+    cands+=['src/wheel.js','wheel.js']
+    for rel in dict.fromkeys(cands):
+        try:
+            f=rt._safe(d,rel) if rel and rel not in ('wheel.js',) else None
+            if not f or not f.is_file():
+                hits=[x['path'] for x in rt._lfiles(d) if x['path']==rel or x['path'].endswith('/'+str(rel).split('/')[-1])]
+                hits.sort(key=lambda x:(0 if x.endswith('src/wheel.js') else 1,len(x)));f=rt._safe(d,hits[0]) if hits else None
+            if f and f.is_file() and f.stat().st_size<20000:return f"{f.relative_to(d) if f.is_relative_to(d) else rel}:\n{f.read_text(encoding='utf-8',errors='ignore')[:8000]}"
+        except Exception:continue
+    return ''
 def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     from amni.serve import ami_bans as _bn,gen_safety as _gs,image_gen as _ig,server_tools as _st
     if not _ig.should_reply(str(m.get('user_id') or '')):return '',[]
@@ -265,7 +285,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     rc=m.get('replyContext') or {};q=f"BACKGROUND ONLY: recent #{c.get('name') or ch} messages, already handled. Never answer or continue them:\n{hist}\n\nANSWER ONLY THIS MESSAGE, nothing else, from {m.get('username')} (message {m.get('id')})"+(f", which replies to your earlier message: {str(rc.get('content') or '')[:300]!r}" if rc else '')+f":\n{m.get('content')}"
     from amni.serve import fetch_cache as _fc;_fc.CH.set(str(ch));_fc.SEEN.clear();from amni.serve import kb_tools as _kb;fi=_kb.cache_lines(str(m.get('content') or ''),_fc.index(str(ch)))
     if fi:q+=f"\n\nFILES FETCHED EARLIER IN THIS CHANNEL (stored exactly; call recall_fetched with the name to re-read one in full; quote real lines from it, never guess):\n{fi}"
-    from amni.serve import fairness as _fa,repo_tools as _rt;rcc=str((rc or {}).get('content') or '');_fa.COM.clear();_fa.ON[0]=bool(_fa.wants(str(m.get('content') or '')+' '+rcc) and _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)));gh=_rt.context(str(m.get('content') or '')+' '+str((rc or {}).get('content') or ''))
+    from amni.serve import fairness as _fa,repo_tools as _rt;rcc=str((rc or {}).get('content') or '');_fa.COM.clear();_fa.ON[0]=bool(_fa.wants(str(m.get('content') or '')) and _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)));gh=_rt.context(str(m.get('content') or '')+' '+str((rc or {}).get('content') or ''))
     if gh and not _fa.ON[0]:q+=f"\n\nGITHUB LINK(S) IN THE MESSAGE WERE ALREADY FETCHED FOR YOU (real tool output; blob links are the file's text, tree links are a file listing). Read it and answer from it, quote real lines. If a file says complete false, call github_repo read with next_offset for the rest. Never say you cannot read the link:\n{gh}"
     ev=''
     ru=_fc.repo_url(str(m.get('content') or ''),str(ch))
@@ -281,6 +301,9 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if img:q+=f"\n\nAttached image(s) were downloaded as raw bytes, described by a vision model and read with OCR. Use vision_description and ocr_text to answer. Do not web_fetch the image URL as a web page, and do not call the image broken if text was read:\n{img}"
     tools=[t.strip() for t in (cfg().get('AMI_TOOLS') or 'now,date_diff,calc,web_search,web_fetch,github_repo,recall_fetched,stock_quote,self_info,image_read,generate_image,helium_docs,helium_run,haven_read_messages,haven_list_channels').split(',') if t.strip() and t.strip() not in ('haven_post_message','haven_reply')]
     from amni.serve import helium_tools as _ht
+    if not _fa.ON[0] and _ht.wants(str(m.get('content') or '')):
+        src=port_src(str(m.get('content') or '')+' '+rcc,str(ch))
+        if src:q+=('\n\nSOURCE FILE TO PORT (from the local clone). Write the Helium version from this file, call helium_run, and fix compiler errors until it compiles. Do not recall or refetch this file unless you need a different one:\n'+src)
     tools=[x for x in tools if x!='helium_docs' or not _ht.wants(str(m.get('content') or ''))]
     from amni.serve import ami_memory as _am
     ow=_am.is_owner(m);_am.OWNER.set(ow);_am.MSG.set(str(m.get('content') or ''))
@@ -300,7 +323,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if _hp.asked(str(m.get('content') or '')):
         tools=tools+['play_havoc'] if 'play_havoc' not in tools else tools
         q+="\n\nThe user asked you to play Havoc in this message. Call play_havoc with a command such as fish, mine, daily, wheel, wheel free, wheel paid, or bet. It posts that command as your own plain message and returns Havoc's reply. Summarize the tool result in one line. Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
-    base=[{'role':'system','content':system_for(f"{m.get('content')} {(rc or {}).get('content') or ''}",ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}];call=lambda ms:_st.run({'messages':ms,'amni_tools':tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777'))})
+    base=[{'role':'system','content':system_for(str(m.get('content') or ''),ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}];call=lambda ms:_st.run({'messages':ms,'amni_tools':tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777'))})
     from amni.serve.tool_protocol import FALLBACK
     r=call(base);a=reply_text(r)
     for _ in range(3):
@@ -308,15 +331,20 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
         r=call([*base,{'role':'assistant','content':a},{'role':'user','content':'You were cut off. Continue exactly where you stopped, mid-sentence if needed, without repeating anything.'}]);a+=reply_text(r)
     if gh and _rt.REFUSE.search(a):
         r=call([*base,{'role':'assistant','content':a},{'role':'user','content':'That is wrong: you CAN read GitHub links and the fetched content is in the message above. Answer the original request now from that content, quoting real lines. Do not say you cannot read it and do not ask for a paste.'}]);a=reply_text(r)
+    skip=set(_ht._EXT) if _ht.wants(str(m.get('content') or '')) else set()
     for _ in range(2):
-        bad=_fc.unseen(a,gh)
+        bad=_fc.unseen(a,gh,skip)
         if not bad:break
-        r=call([*base,{'role':'assistant','content':a},{'role':'user','content':'These quoted lines do NOT appear in the code you were given or fetched: '+' | '.join(bad)+'\nYou invented them. Rewrite the answer quoting only lines that really exist in the tool output (use github_repo grep or recall_fetched if needed). If something is not in the code, say it is not there. Mark any suggested fix clearly as a suggestion, not a quote. Reply with only the corrected final answer, with no apology and no mention of this correction.'+(' Developer comments are not code: never quote them as proof, reason from the executable code and the computed simulation, and say plainly whether the code matches the comments.' if _fa.ON[0] else '')}]);a=reply_text(r)
-    if _fc.unseen(a,gh):
-        r=call([{'role':'system','content':f'You are {name()}, a precise code reviewer. Answer ONLY from the evidence given. Quote only lines that appear in the evidence, with file and line number when given. If the evidence does not contain the answer, say so plainly. Keep it short and friendly.'+(' '+_fa.RULE if _fa.ON[0] else '')},{'role':'user','content':f"Question from {m.get('username')}: {m.get('content')}\n\nEVIDENCE (real tool output):\n{(ev or gh or ''.join(_fc.SEEN))[-9777:]}"}]);a=reply_text(r)
+        try:
+            r=call([*base,{'role':'assistant','content':a},{'role':'user','content':'These quoted lines do NOT appear in the code you were given or fetched: '+' | '.join(bad)+'\nYou invented them. Rewrite the answer quoting only lines that really exist in the tool output (use github_repo grep or recall_fetched if needed). If something is not in the code, say it is not there. Mark any suggested fix clearly as a suggestion, not a quote. Reply with only the corrected final answer, with no apology and no mention of this correction.'+(' Developer comments are not code: never quote them as proof, reason from the executable code and the computed simulation, and say plainly whether the code matches the comments.' if _fa.ON[0] else '')}]);a=reply_text(r)
+        except Exception:break
+    if _fc.unseen(a,gh,skip):
+        try:
+            r=call([{'role':'system','content':f'You are {name()}, a precise code reviewer. Answer ONLY from the evidence given. Quote only lines that appear in the evidence, with file and line number when given. If the evidence does not contain the answer, say so plainly. Keep it short and friendly.'+(' '+_fa.RULE if _fa.ON[0] else '')},{'role':'user','content':f"Question from {m.get('username')}: {m.get('content')}\n\nEVIDENCE (real tool output):\n{(ev or gh or ''.join(_fc.SEEN))[-9777:]}"}]);a=reply_text(r)
+        except Exception:pass
     a=_fa.finish(_fa.unquote(a,_fc.unseen(a,gh))) if _fa.ON[0] else a
     from amni.serve import havoc_play as _hp
-    prior=_hp.priors(ctx,m,str((rc or {}).get('content') or ''))
+    prior=_hp.priors(ctx,m,rcc)
     a=fresh(base,a,prior,call,str(m.get('content') or ''))
     a=settle(base,a,str(m.get('content') or ''),call)
     a=_lr.polish(base,a,str(m.get('content') or ''),src,call)

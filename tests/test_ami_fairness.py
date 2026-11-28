@@ -16,4 +16,17 @@ class T(unittest.TestCase):
         b=ws['WHEELS.bet']
         self.assertTrue(b['spins']>=1000000 and b['uniform'] and b['evExact']==1 and abs(b['ev']-1)<0.01 and abs(b['houseEdge'])<1)
         self.assertTrue(all(abs(f['pct']-5)<0.1 for f in b['freq']) and ws['WHEELS.paid']['prices'][0]['edgePct']>0)
+    def test_wants_uses_current_message_only(self):
+        verdict='VERDICT: The code matches the developer comments. Every slice lands about 5%, the bet wheel house edge is 0%, and the simulation used a million spins to check the odds and the RNG.'
+        msg='Can you rewrite it in helium and propose 3 improvements'
+        self.assertFalse(fa.wants(msg));self.assertTrue(fa.wants(verdict))
+        self.assertFalse(fa.wants('rewrite the RNG in helium'));self.assertFalse(fa.wants('@Adam can you rewrite the wheel.js in helium?'))
+        self.assertTrue(fa.wants('is the wheel fair?'));self.assertTrue(fa.wants('what are the odds on the paid wheel?'))
+    def test_summary_money_has_no_raw_dollar(self):
+        ws=[{'wheel':'WHEELS.paid','spins':1000000,'freq':[{'pct':5.0,'exactPct':5.0},{'pct':5.0,'exactPct':5.0}],'uniform':True,'kind':'cash','evExact':92857.1,'prices':[{'edgePct':35.69,'spin':1,'price':500000}]}]
+        s=fa.summary(ws,[],set())
+        self.assertIn('USD 928.57',s);self.assertIn('USD 5,000',s);self.assertNotIn('$',s)
+        fa.SUM[0]='cash-only EV $928.57 per spin, price $5,000'
+        out=fa.finish('ok')
+        self.assertIn('\\$928.57',out);self.assertNotRegex(out,r'(?<!\\)\$')
 if __name__=='__main__':unittest.main()

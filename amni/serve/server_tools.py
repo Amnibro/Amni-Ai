@@ -175,11 +175,18 @@ def execute(name:str,args:Dict[str,Any],allow:List[str],query:str='',call_id:str
     except Exception as e:out=f'Tool {name} failed: {type(e).__name__}: {str(e)[:300]}'
     return out[:24777] if name in ('github_repo','helium_run','recall_fetched') else (_ax.shrink(name,out,call_id,query) if _ax.on() else out[:int(os.environ.get('AMNI_TOOL_MAX_CHARS','17000'))])
 def _args(s):
-    return json.loads(s) if isinstance(s,str) and s.strip() else (s or {})
+    if not isinstance(s,str):return s or {}
+    if not s.strip():return {}
+    try:return json.loads(s)
+    except json.JSONDecodeError as e:return {'_error':f'tool arguments were truncated or invalid JSON ({e})'}
 def _apply(tcs,allow,q,msgs,trace,seen):
     n=0
     for tc in tcs:
-        fn=tc.get('function') or {};a=_args(fn.get('arguments'));sig=(fn.get('name'),json.dumps(a or {},sort_keys=True,default=str))
+        fn=tc.get('function') or {};a=_args(fn.get('arguments'))
+        if isinstance(a,dict) and a.get('_error') and len(a)==1:
+            out='Tool %s failed: %s. Call it again with complete, valid JSON arguments. If the code is long, send a shorter complete program.'%(fn.get('name'),a['_error'])
+            trace.append({'tool':fn.get('name'),'args':a,'chars':len(out)});msgs.append({'role':'tool','tool_call_id':tc.get('id'),'content':out});yield ('tool_done',trace[-1]);n+=1;continue
+        sig=(fn.get('name'),json.dumps(a or {},sort_keys=True,default=str))
         yield ('tool',{'tool':fn.get('name'),'args':a})
         out='This exact tool call was already run. Use the earlier result instead of calling it again.' if sig in seen else execute(fn.get('name',''),a,allow,q,tc.get('id') or '')
         n+=sig not in seen;seen.add(sig)
@@ -220,7 +227,12 @@ def events(body:Dict[str,Any],stream:bool=False):
     for i in range(rounds+1):
         last=i==rounds
         b={**body,'messages':msgs,'temperature':(body.get('temperature') if last or not specs else t_dec),**({'tools':specs} if specs and not last else {}),'amni_atex':False}
-        r=(yield from _sse_round(b)) if stream else _gr.chat_tools(b);m=(r.get('choices') or [{}])[0].get('message') or {};tcs=list(m.get('tool_calls') or [])
+        try:
+            r=(yield from _sse_round(b)) if stream else _gr.chat_tools(b)
+        except Exception:
+            if not r:raise
+            break
+        m=(r.get('choices') or [{}])[0].get('message') or {};tcs=list(m.get('tool_calls') or [])
         if tcs and not last:
             msgs.append({'role':'assistant','content':strip_tool_calls(m.get('content') or '') or '','tool_calls':tcs});done=True
             if (yield from _apply(tcs,allow,q,msgs,trace,seen)):done=False;continue
@@ -229,7 +241,14 @@ def events(body:Dict[str,Any],stream:bool=False):
     if tcs or leaks_tool_markup(raw) or leaks_tool_markup(text):
         if tcs and not done:msgs.append({'role':'assistant','content':text,'tool_calls':tcs});yield from _apply(tcs,allow,q,msgs,trace,seen)
         b={**body,'messages':_flat(msgs),'temperature':body.get('temperature',0.7),'amni_atex':False}
-        r=(yield from _sse_round(b)) if stream else _gr.chat_tools(b);m=(r.get('choices') or [{}])[0].get('message') or {};raw=str(m.get('content') or '');text=strip_tool_calls(raw) or '';tcs=list(m.get('tool_calls') or [])
+        try:
+            r=(yield from _sse_round(b)) if stream else _gr.chat_tools(b)
+        except Exception:
+            raw=str(m.get('content') or '');text=strip_tool_calls(raw) or '';tcs=list(m.get('tool_calls') or [])
+            if not text:text=FALLBACK;m['content']=text;m.pop('tool_calls',None)
+            if r.get('choices'):r['choices'][0]['message']=m;r['choices'][0]['finish_reason']='stop'
+            r['amni_tool_trace']=trace;r['amni_tools']=allow;yield ('done',r);return
+        m=(r.get('choices') or [{}])[0].get('message') or {};raw=str(m.get('content') or '');text=strip_tool_calls(raw) or '';tcs=list(m.get('tool_calls') or [])
         if tcs or leaks_tool_markup(raw) or leaks_tool_markup(text) or not text:text=FALLBACK;m['content']=text;m.pop('tool_calls',None)
         else:m['content']=text
         if r.get('choices'):r['choices'][0]['message']=m;r['choices'][0]['finish_reason']='stop'
