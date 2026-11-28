@@ -4,13 +4,10 @@ import time,os,socket,subprocess,json,re,math
 from typing import Dict,Any,Optional,List
 def _safe_get(url:str,timeout:float=4.0,headers:Optional[Dict[str,str]]=None)->Optional[Dict[str,Any]]:
     try:
-        import urllib.request as _u
-        req=_u.Request(url,headers=headers or {'User-Agent':'Amni-Ai/6.9.6'})
-        with _u.urlopen(req,timeout=timeout) as r:
-            ct=r.headers.get('content-type','')
-            raw=r.read().decode('utf-8','ignore')
-            if 'json' in ct:return json.loads(raw)
-            return {'_raw':raw}
+        from amni.serve.code_safety import safe_urlopen
+        raw,ct=safe_urlopen(url,timeout=timeout,headers=headers or {'User-Agent':'Amni-Ai/6.9.6'})
+        if 'json' in (ct or ''):return json.loads(raw.decode('utf-8','ignore'))
+        return {'_raw':raw.decode('utf-8','ignore')}
     except Exception as e:return {'_error':str(e)[:200]}
 _WX_TRAIL=re.compile(r"(?:\s+|,\s*)(?:in\s+(?:the\s+)?(?:fahrenheit|celsius|metric|imperial)|(?:in|for|during)\s+(?:early\s+|late\s+|mid\s+)?(?:jan(?:uary)?|feb(?:ruary)?|march|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|(?:this|next)\s+(?:week(?:end)?|month|morning|afternoon|evening)|right\s+now|fahrenheit|farenheit|celsius|hourly|daily|weekly|forecast|today|tonight|tomorrow|now|currently|temps?|temperature|radar|°\s*[fc])\s*[?.!]*$",re.IGNORECASE)
 _CC_ALIAS={'uk':'gb','u.k':'gb','england':'gb','britain':'gb','great britain':'gb','usa':'us','u.s':'us','u.s.a':'us','united states':'us','america':'us'}
