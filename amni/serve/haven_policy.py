@@ -75,7 +75,7 @@ def offline_msg(err=None)->str:
     s=str(err or '')
     return s if re.search(r'(?i)gpu is busy|try again later',s) and s else OFFLINE
 SAFE_PREFIX='fully clothed, non-sexual, family-friendly, non-sexualized, modest everyday clothing, no lingerie, no swimwear, no cleavage focus, safe for work'
-SAFE_NEG='nsfw, nude, naked, bra, lingerie, bikini, swimsuit, cleavage, midriff, navel, underwear, revealing clothes, sexualized, seductive pose, explicit, porn, nipples'
+SAFE_NEG='nsfw, nude, naked, bra, lingerie, bikini, swimsuit, cleavage, midriff, navel, underwear, revealing clothes, crop top, cropped top, cropped shirt, bare midriff, bare stomach, sexualized, seductive pose, explicit, porn, nipples'
 _SLANG=re.compile(r'(?i)\b(baddies?|thicc|thickies?|hot\s+girls?|hot\s+chicks?|hot\s+babes?|hotties?|bombshells?|thots?|e-?girls?|(?:sexy|hot)\s+(?:girls?|women|woman|lad(?:y|ies)|chicks?|babes?)|instagram\s+models?)\b')
 _SLANG_TO={'baddie':'stylish fully clothed adult woman, tasteful casual portrait','baddies':'stylish fully clothed adult women, tasteful casual portraits','thicc':'athletic fully clothed adult, tasteful portrait','thickie':'athletic fully clothed adult, tasteful portrait','thickies':'athletic fully clothed adults, tasteful portraits','hot girl':'fully clothed adult woman, tasteful portrait','hot girls':'fully clothed adult women, tasteful portraits','hot chick':'fully clothed adult woman, tasteful portrait','hot chicks':'fully clothed adult women, tasteful portraits','hot babe':'fully clothed adult woman, tasteful portrait','hot babes':'fully clothed adult women, tasteful portraits','hottie':'fully clothed adult, tasteful portrait','hotties':'fully clothed adults, tasteful portraits','bombshell':'fully clothed adult woman, tasteful portrait','bombshells':'fully clothed adult women, tasteful portraits','thot':'fully clothed adult, tasteful portrait','thots':'fully clothed adults, tasteful portraits','egirl':'fully clothed adult, tasteful casual portrait','e-girl':'fully clothed adult, tasteful casual portrait','e-girls':'fully clothed adults, tasteful casual portraits','egirls':'fully clothed adults, tasteful casual portraits','sexy girl':'fully clothed adult woman, tasteful portrait','sexy girls':'fully clothed adult women, tasteful portraits','sexy woman':'fully clothed adult woman, tasteful portrait','sexy women':'fully clothed adult women, tasteful portraits','sexy lady':'fully clothed adult woman, tasteful portrait','sexy ladies':'fully clothed adult women, tasteful portraits','sexy chick':'fully clothed adult woman, tasteful portrait','sexy chicks':'fully clothed adult women, tasteful portraits','sexy babe':'fully clothed adult woman, tasteful portrait','sexy babes':'fully clothed adult women, tasteful portraits','instagram model':'fully clothed adult, tasteful portrait','instagram models':'fully clothed adults, tasteful portraits'}
 _LEAK=re.compile(r'(?i)\s*(?:generated a sfw image\.?|it will be attached to the reply\.?|write a short caption(?: and do not invent an /uploads path)?(?: and do not invent[^.]+)?\.?|do not invent an /uploads path\.?|do not mention (?:any )?(?:file |local )?paths?[^.]*\.?)\s*')
@@ -85,9 +85,14 @@ def tame(text:str)->str:
         k=re.sub(r'\s+',' ',m.group(0).lower())
         return _SLANG_TO.get(k) or _SLANG_TO.get(k.rstrip('s')) or 'fully clothed adult, tasteful portrait'
     return _SLANG.sub(sub,str(text or ''))
+_PERSON=re.compile(r'(?i)\b(?:people|person|human|humans|man|men|woman|women|girl|girls|boy|boys|lady|ladies|guy|guys|child|children|kid|kids|portrait|selfie|someone|somebody|character|characters|hero|heroine|wizard|witch|soldier|knight|warrior|couple|family|friend|friends|teen|teenager|adult|adults|model|models)\b')
+_NO_PEOPLE='people, person, human, man, woman, girl, boy, crowd, bystander, portrait, extra person, unrequested people'
 def prepare_prompt(text:str)->str:
     t=tame(text).strip()
-    return (SAFE_PREFIX+'. '+t).strip() if t else SAFE_PREFIX
+    p=(SAFE_PREFIX+'. '+t).strip() if t else SAFE_PREFIX
+    return p if _PERSON.search(t) else (p+', no people, no humans, no bystanders, subject only')
+def extra_neg(text:str='')->str:
+    return SAFE_NEG if _PERSON.search(tame(text or '')) else (SAFE_NEG+', '+_NO_PEOPLE)
 def _hosts()->list:
     out={'antman-pc'}
     try:out.add(socket.gethostname().strip().lower())

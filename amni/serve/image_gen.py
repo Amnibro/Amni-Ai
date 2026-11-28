@@ -92,7 +92,7 @@ def run(prompt:str,user_id:str='',user:str='',haven=None,as_image:bool=True,gene
         return done(gen_safety.reply_for(d))
     if d.get('action')=='refuse':return done(gen_safety.reply_for(d))
     if haven_policy.face_request(prompt):return done(haven_policy.REFUSE_FACE)
-    fn=generate or amni_gen_client.generate;neg=haven_policy.SAFE_NEG
+    fn=generate or amni_gen_client.generate;neg=haven_policy.SAFE_NEG if raw else haven_policy.extra_neg(prompt)
     cap=''
     if raw and fn is amni_gen_client.generate:
         try:
