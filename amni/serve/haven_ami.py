@@ -366,12 +366,12 @@ def deliver(h:Haven,ch:str,m:Dict[str,Any]):
     parts=chunks(a or 'Here you go.');r=None
     for i,c in enumerate(parts):r=h.post(ch,c,m.get('id') if i==0 else None,image=png if i==0 else None)
     _ig.LAST.png=None;return r,a,tr
-def angel(h:Optional[Haven]=None,once:bool=False)->None:
+def angel(h:Optional[Haven]=None,once:bool=False,allow:Optional[set]=None,rule:str='mention')->None:
     from amni.serve import image_gen as _ig
     h=h or client();q=queue.Queue();last={}
     def on(ch,m):
         u=m.get('user_id');t=time.time()
-        if (not _ig.should_reply(str(u or ''))) or (not addressed(h,m)) or t-last.get(u,0)<float(os.environ.get('AMI_COOLDOWN_S','7')):return
+        if (not _ig.should_reply(str(u or ''))) or (allow and ch not in allow) or (not (addressed(h,m) or (rule=='all' and allow and not from_peer(m) and str(m.get('username') or '').lower()!='havoc'))) or t-last.get(u,0)<float(os.environ.get('AMI_COOLDOWN_S','7')):return
         last[u]=t;q.put((ch,m))
     h.on_message=on;print(f"{name()} angel listening as {h.me.get('username')} on {h.url} in {len(h.chans)} channels",flush=True)
     while True:
