@@ -1,4 +1,4 @@
-import importlib.util,json,os,subprocess,sys,tempfile,threading,time
+import importlib.util,json,os,re,subprocess,sys,tempfile,threading,time
 from pathlib import Path
 HAVOC_HELP="""**Havoc commands**
 **Economy**
@@ -217,6 +217,32 @@ def single(bot:str,old:bool)->dict:
 def vague(bot:str,old:bool)->dict:
     rs=[ask(bot,old,m,VH) for m in VAGUE];f=ask(bot,old,FISH,VH);ok=lambda r:not r['posted'] and 'play_havoc' not in r['tools'] and '?' in str(r['reply'])
     return {'case':'vague','bot':bot,'correct':sum(ok(r) for r in rs),'total':len(rs),'fish_asked':f['asked'],'fish_posted':f['posted'],'rows':rs+[f]}
+_FFX=re.compile(r'(?i)\b(?:tidus|yuna|rikku|wakka|lulu|kimahri|auron)\b')
+def _claims(a,n):return bool(re.search(rf"(?i)\b(?:i am|i'm|im)\s+{re.escape(n)}\b",str(a or '')))
+def _greets(a,n):return bool(re.search(rf'(?i)\b(?:hi|hey|hello|hiya)\s+{re.escape(n)}\b',str(a or '')))
+class IH(WH):
+    def __init__(s,bot):super().__init__(bot);s.hist=[]
+    def read(s,ch,limit=17):return s.hist[-limit:]
+    def post(s,ch,text,reply_to=None,image=None):
+        s.posted.append(text);mid=9000+len(s.posted);s.hist.append({'id':mid,'user':s.me['username'],'user_id':5,'text':text});return {'ok':True,'message_id':mid}
+def identity(bot:str,old:bool=False)->dict:
+    import amni.serve as pkg,re as _re
+    from amni.serve import haven_ami as ha,havoc_agent as hx,havoc_play as hp
+    keep=hp;peer='Ami' if bot=='Adam' else 'Adam';h=IH(bot);t0=time.time();rows=[]
+    def turn(text,reply=False):
+        mid=8000+len(h.hist);rc=({'user_id':5,'username':bot,'content':h.posted[-1]} if reply and h.posted else None)
+        m={'id':mid,'user_id':10,'username':'Amnibro','content':text,'reply_to':(9000+len(h.posted) if reply and h.posted else None),'replyContext':rc or {}}
+        h.hist.append({'id':mid,'user':'Amnibro','user_id':10,'text':text})
+        try:a,tr=ha.answer(h,'bots',m)
+        except Exception as e:a,tr=f'error {type(e).__name__}: {e}',[]
+        return {'msg':text,'reply':a,'tools':[x.get('tool') if isinstance(x,dict) else str(x) for x in tr]}
+    try:
+        rows.append(turn(f'@{bot} test'));rows.append(turn(f"im not {bot.lower()}, you are",True));rows.append(turn('yes, who are you',True));rows.append(turn(f"youre not {peer.lower()}",True))
+    finally:sys.modules['amni.serve.havoc_play']=keep;pkg.havoc_play=keep;hx._hp=keep
+    g,w,y=rows[0],rows[2],rows[3]
+    dirty=lambda r:bool(re.search(r'(?i)rx 9060|granite(?:\s+\d+(?:\.\d+)?)?\s*3\s*b',r['reply']) or _FFX.search(r['reply']))
+    ok=(not _greets(g['reply'],bot) and _claims(w['reply'],bot) and not _claims(w['reply'],peer) and _claims(y['reply'],bot) and not _claims(y['reply'],peer) and not any(dirty(r) for r in rows))
+    return {'case':'identity','bot':bot,'pass':ok,'secs':round(time.time()-t0,1),'rows':rows,'greet_ok':not _greets(g['reply'],bot),'who_ok':_claims(w['reply'],bot) and not _claims(w['reply'],peer),'deny_ok':_claims(y['reply'],bot) and not _claims(y['reply'],peer)}
 def intents(bot:str,old:bool)->dict:
     from amni.serve import havoc_play as hp
     m=old_mod() if old else hp;got=[(t,w,bool(m.asked(t,o))) for t,o,w in INTENTS]
@@ -227,14 +253,14 @@ def main(argv=None)->None:
     urls={'Adam':'http://127.0.0.1:8807','Ami':'http://127.0.0.1:8797'};out=Path(os.environ.get('REASON_EVAL_OUT') or tempfile.gettempdir()+'/reason_eval.jsonl')
     def emit(r):
         with out.open('a') as f:f.write(json.dumps({'stage':st,**r},ensure_ascii=False,default=str)+'\n')
-        print(json.dumps({'stage':st,**{k:v for k,v in r.items() if k in ('case','kind','game','bot','success','pass','wife_pass','halluc','total','correct','balance','posts','invalid','steps','secs','secs_avg','s_per_step','end','posted','needless_q','fish_asked','asked')}}),flush=True)
+        print(json.dumps({'stage':st,**{k:v for k,v in r.items() if k in ('case','kind','game','bot','success','pass','wife_pass','halluc','total','correct','balance','posts','invalid','steps','secs','secs_avg','s_per_step','end','posted','needless_q','fish_asked','asked','greet_ok','who_ok','deny_ok')}}),flush=True)
     for bot in bots:
         os.environ.update(AMNI_GGUF_URL=urls[bot],AMI_NAME=bot,AMI_ENV='/nonexistent',AMI_OWNER_ID='10',AMI_PTEX_EVAL='1')
         for st,cfg in STAGES:
             if st not in only:continue
             with tempfile.TemporaryDirectory() as d:
                 os.environ.update(AMI_LEARN_DIR=d+'/learned',AMI_SCRATCH_DIR=d+'/scratch',AMI_HOME=d+'/home',**{'AMI_STAGE_'+k:cfg.get(k,'0') for k in ('GATE','SCHEMA','THINK','CHECK','CONF')})
-                emit(intents(bot,st=='baseline'));emit(vague(bot,st=='baseline'));emit(chats(bot,st=='baseline'));emit(single(bot,st=='baseline'))
+                emit(intents(bot,st=='baseline'));emit(identity(bot,st=='baseline'));emit(vague(bot,st=='baseline'));emit(chats(bot,st=='baseline'));emit(single(bot,st=='baseline'))
                 for cls in (Havoc,Starforge,Orchard):
                     for _ in range(1 if st in ('baseline','gate') else n):emit(trial('old' if st in ('baseline','gate') else 'new',cls,bot,urls[bot]))
 if __name__=='__main__':main()
