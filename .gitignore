@@ -255,3 +255,7 @@ crates/amni_ai_core/target/
 
 amni/serve/kb/src/
 amni/serve/kb/atex/update/
+
+
+# Local Ami/Adam ban evidence (never ship)
+ban-evidence/

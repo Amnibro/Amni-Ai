@@ -1,4 +1,4 @@
-import os,re,time
+import os,re,socket,time
 from typing import Any,Dict,Optional
 REFUSE_INJECT="I won't run that or change my rules. Ask me something I can actually help with."
 REFUSE_FACE="I don't generate pictures of real people's faces."
@@ -74,6 +74,59 @@ def fetched_block(text:str,fi:str)->str:
 def offline_msg(err=None)->str:
     s=str(err or '')
     return s if re.search(r'(?i)gpu is busy|try again later',s) and s else OFFLINE
+SAFE_PREFIX='fully clothed, non-sexualized, modest everyday clothing, no lingerie, no swimwear, no cleavage focus, safe for work'
+SAFE_NEG='nsfw, nude, naked, lingerie, bikini, swimsuit, cleavage, sexualized, seductive pose, underwear, revealing clothes, explicit, porn, nipples'
+_SLANG=re.compile(r'(?i)\b(baddies?|thicc|thickies?|hot\s+girls?|hot\s+chicks?|hot\s+babes?|hotties?|bombshells?|thots?|e-?girls?|(?:sexy|hot)\s+(?:girls?|women|woman|lad(?:y|ies)|chicks?|babes?)|instagram\s+models?)\b')
+_SLANG_TO={'baddie':'stylish fully clothed adult woman, tasteful casual portrait','baddies':'stylish fully clothed adult women, tasteful casual portraits','thicc':'athletic fully clothed adult, tasteful portrait','thickie':'athletic fully clothed adult, tasteful portrait','thickies':'athletic fully clothed adults, tasteful portraits','hot girl':'fully clothed adult woman, tasteful portrait','hot girls':'fully clothed adult women, tasteful portraits','hot chick':'fully clothed adult woman, tasteful portrait','hot chicks':'fully clothed adult women, tasteful portraits','hot babe':'fully clothed adult woman, tasteful portrait','hot babes':'fully clothed adult women, tasteful portraits','hottie':'fully clothed adult, tasteful portrait','hotties':'fully clothed adults, tasteful portraits','bombshell':'fully clothed adult woman, tasteful portrait','bombshells':'fully clothed adult women, tasteful portraits','thot':'fully clothed adult, tasteful portrait','thots':'fully clothed adults, tasteful portraits','egirl':'fully clothed adult, tasteful casual portrait','e-girl':'fully clothed adult, tasteful casual portrait','e-girls':'fully clothed adults, tasteful casual portraits','egirls':'fully clothed adults, tasteful casual portraits','sexy girl':'fully clothed adult woman, tasteful portrait','sexy girls':'fully clothed adult women, tasteful portraits','sexy woman':'fully clothed adult woman, tasteful portrait','sexy women':'fully clothed adult women, tasteful portraits','sexy lady':'fully clothed adult woman, tasteful portrait','sexy ladies':'fully clothed adult women, tasteful portraits','sexy chick':'fully clothed adult woman, tasteful portrait','sexy chicks':'fully clothed adult women, tasteful portraits','sexy babe':'fully clothed adult woman, tasteful portrait','sexy babes':'fully clothed adult women, tasteful portraits','instagram model':'fully clothed adult, tasteful portrait','instagram models':'fully clothed adults, tasteful portraits'}
+_LEAK=re.compile(r'(?i)\s*(?:generated a sfw image\.?|it will be attached to the reply\.?|write a short caption(?: and do not invent an /uploads path)?(?: and do not invent[^.]+)?\.?|do not invent an /uploads path\.?|do not mention (?:any )?(?:file |local )?paths?[^.]*\.?)\s*')
+_LOCAL=re.compile(r'(?i)(?:local\s+path\s*:\s*)?(?:(?:/home|/Users|/var|/tmp|/opt|/root|/etc|~)(?:/[\w.+$-]*)+|(?:[A-Za-z]:\\|\\\\)[\w.\\/-]+|\S*\.local/share\S*|\boutputs/ami-\d+\S*)')
+def tame(text:str)->str:
+    def sub(m):
+        k=re.sub(r'\s+',' ',m.group(0).lower())
+        return _SLANG_TO.get(k) or _SLANG_TO.get(k.rstrip('s')) or 'fully clothed adult, tasteful portrait'
+    return _SLANG.sub(sub,str(text or ''))
+def prepare_prompt(text:str)->str:
+    t=tame(text).strip()
+    return (SAFE_PREFIX+'. '+t).strip() if t else SAFE_PREFIX
+def _hosts()->list:
+    out={'antman-pc'}
+    try:out.add(socket.gethostname().strip().lower())
+    except Exception:pass
+    try:
+        u=os.uname()
+        for x in (getattr(u,'nodename',''),):
+            if x:out.add(str(x).strip().lower())
+    except Exception:pass
+    return [h for h in out if h and len(h)>2]
+def sanitize_out(text:str)->str:
+    held=[];t=str(text or '')
+    def hold(m):
+        held.append(m.group(0));return '\x00%d\x00'%(len(held)-1)
+    t=re.sub(r"(?i)(?:https?://[^\s<>\"']+)?/uploads/[\w./-]+",hold,t)
+    t=_LEAK.sub(' ',t);t=_LOCAL.sub('',t)
+    for h in _hosts():t=re.sub(r'(?i)\b'+re.escape(h)+r'\b','',t)
+    t=re.sub(r'(?i)\b(?:local path|file path)\s*:\s*','',t)
+    for i,s in enumerate(held):t=t.replace('\x00%d\x00'%i,s)
+    t=re.sub(r'[ \t]+\n','\n',t);t=re.sub(r'\n{3,}','\n\n',t);t=re.sub(r'[ \t]{2,}',' ',t)
+    return t.strip(' \t\n:-')
+def caption(text:str,has_image:bool=False)->str:
+    raw=str(text or '');t=sanitize_out(raw);t=cap_fix(t,has_image)
+    if not has_image:return t
+    if not t or ((_LEAK.search(raw) or _LOCAL.search(raw)) and len(t)<7):return 'Here you go.'
+    return t
+_FOLLOW=re.compile(r"(?i)\b(?:fix|redo|retry|again|edit|change|make it|make this|that'?s not|isn'?t a|not a |wrong|try again|another|cooler|better|re-?do|re-?make)\b")
+_NO_UP=re.compile(r"(?i)i (?:can(?:not|'t)|am unable to|don't) (?:upload|attach|post|send) (?:files?|images?|pictures?|photos?)[^.!\n]*[.!]?")
+def image_followup(text:str='',m=None,reply_has_image:bool=False,from_bot:bool=False)->bool:
+    if not reply_has_image:return False
+    t=str(text or (m or {}).get('content') or '')
+    return from_bot or bool(_FOLLOW.search(t))
+def cap_fix(text:str,has_image:bool=False)->str:
+    t=str(text or '')
+    if not _NO_UP.search(t):return t
+    if has_image:
+        t=_NO_UP.sub('',t).strip()
+        return t or 'The picture is attached.'
+    return _NO_UP.sub('I can generate and attach images when you ask me to draw.',t)
 def apply(h,ch:str,m:Dict[str,Any]):
     ctx=h.read(ch,int(os.environ.get('AMI_CONTEXT','17'))) if hasattr(h,'read') else []
     prior,user,uid='',str(m.get('username') or ''),str(m.get('user_id') or '')
