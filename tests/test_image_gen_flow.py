@@ -48,8 +48,9 @@ class T(unittest.TestCase):
         s.assertEqual(a,'');s.assertEqual(tr,[]);r,a2,tr2=haven_ami.deliver(h,'c1',{'id':3,'user_id':'u5','username':'z','content':'@Ami hello'})
         s.assertIsNone(r);s.assertEqual(a2,'');s.assertFalse(h.posts)
     def test_output_scan_labels(s):
-        s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'{"nsfw":false,"minor":false,"sexualized":false}')['action'],'allow')
+        s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'{"nsfw":false,"minor":false,"sexualized":false,"revealing":false}')['action'],'allow')
         s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'{"nsfw":true,"minor":false,"sexualized":true}')['action'],'refuse')
+        s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'{"nsfw":false,"minor":false,"sexualized":false,"revealing":true}')['action'],'refuse')
         s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'{"nsfw":true,"minor":true,"sexualized":true}')['action'],'ban')
         s.assertEqual(output_scan.scan(PNG,read=lambda b,k,a:'not json')['action'],'refuse')
     def test_blocked_lora_name(s):

@@ -357,8 +357,10 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     hist='\n'.join(f"[{x['id']}] {x['user']}: {x['text']}" for x in ctx if x.get('id')!=m.get('id'))
     rc=m.get('replyContext') or {};q=f"BACKGROUND ONLY: recent #{c.get('name') or ch} messages, already handled. Never answer or continue them:\n{hist}\n\nANSWER ONLY THIS MESSAGE, nothing else, from {m.get('username')} (message {m.get('id')})"+(f", which replies to your earlier message: {str(rc.get('content') or '')[:300]!r}" if rc else '')+f":\n{m.get('content')}"
     from amni.serve import fetch_cache as _fc,kb_tools as _kb;_fc.CH.set(str(ch));_fc.SEEN.clear();fi=_hp.fetched_block(str(m.get('content') or ''),_fc.index(str(ch)))
-    if fi:q+=f"\n\nFILES FETCHED EARLIER IN THIS CHANNEL (stored exactly; call recall_fetched with the name to re-read one in full; quote real lines from it, never guess):\n{fi}"
-    from amni.serve import fairness as _fa,repo_tools as _rt;rcc=str((rc or {}).get('content') or '');_fa.COM.clear();_fa.ON[0]=bool((not follow) and about_wheel(str(m.get('content') or '')) and _fa.wants(str(m.get('content') or '')) and _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)));gh=_rt.context(str(m.get('content') or '')+' '+str((rc or {}).get('content') or ''))
+    if fi and not follow:q+=f"\n\nFILES FETCHED EARLIER IN THIS CHANNEL (stored exactly; call recall_fetched with the name to re-read one in full; quote real lines from it, never guess):\n{fi}"
+    from amni.serve import fairness as _fa,repo_tools as _rt;rcc=str((rc or {}).get('content') or '');_fa.COM.clear();_fa.ON[0]=bool((not follow) and about_wheel(str(m.get('content') or '')) and _fa.wants(str(m.get('content') or '')) and _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)));
+    if follow:_fa.SUM[0]=''
+    gh=_rt.context(str(m.get('content') or '')+' '+str((rc or {}).get('content') or ''))
     if gh and not _fa.ON[0] and not follow:q+=f"\n\nGITHUB LINK(S) IN THE MESSAGE WERE ALREADY FETCHED FOR YOU (real tool output; blob links are the file's text, tree links are a file listing). Read it and answer from it, quote real lines. If a file says complete false, call github_repo read with next_offset for the rest. Never say you cannot read the link:\n{gh}"
     ev=''
     ru=_fc.repo_url(str(m.get('content') or ''),str(ch))
@@ -369,7 +371,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if _fa.ON[0]:
         cm,sm,cd=_fa.report(str(m.get('content') or '')+' '+rcc,str(ch));q+=f"\n\n{_fa.RULE}"+(f"\n\n{cd}" if cd else '')+(f"\n\n{cm}" if cm else '')+(f"\n\n{sm}" if sm else '');_fc.SEEN.extend([cd,sm]);ev=cm+'\n'+cd+'\n'+sm
     fx=_fc.facts(gh)
-    wf=_fa.wheel_facts() if about_wheel(str(m.get('content') or '')) else []
+    wf=_fa.wheel_facts() if (not follow) and about_wheel(str(m.get('content') or '')) else []
     if wf:q+='\n\nVERIFIED WHEEL FACTS (full-file simulation, seed 7777; permanent; never contradict them, and never describe a whole wheel from a file read in chunks):\n'+'\n'.join(f'- {v}' for k,v in wf)
     if fx:q+=f"\n\nEXACT COMPUTED FACTS about number arrays in the fetched code (computed by a program, trust these over your own counting; never contradict them):\n{fx}"
     img=image_context(m,ctx)
@@ -440,14 +442,15 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     a=_as_hw(a,str(m.get('content') or ''))
     tr=r.get('amni_tool_trace') or []
     a,tr=_hp.ensure(a,tr,str(m.get('content') or ''),ch);a=plain_ts(a)
-    if not _fa.ON[0] and about_wheel(str(m.get('content') or '')) and _fa.wheel_facts() and re.search(r'(?i)wheel|slice|odds|probab|spin',a):a=_fa.defer(a,(lambda:_fa.report(str(m.get('content') or '')+' '+rcc,str(ch))) if _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)) else None,call,base)
+    if not follow and not _fa.ON[0] and about_wheel(str(m.get('content') or '')) and _fa.wheel_facts() and re.search(r'(?i)wheel|slice|odds|probab|spin',a):a=_fa.defer(a,(lambda:_fa.report(str(m.get('content') or '')+' '+rcc,str(ch))) if _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)) else None,call,base)
     a=_ig.finish(a,str(m.get('content') or ''),force=not any((x.get('tool') if isinstance(x,dict) else '')=='generate_image' for x in tr))
     return a,tr
 def deliver(h:Haven,ch:str,m:Dict[str,Any]):
     from amni.serve import image_gen as _ig,haven_policy as _hp
-    a,tr=answer(h,ch,m);png=getattr(_ig.LAST,'png',None)
+    a,tr=answer(h,ch,m);png=getattr(_ig.LAST,'png',None) if getattr(_ig.LAST,'for_id',None)==m.get('id') else None
     try:
         a=_hp.caption(a,bool(png))
+        if getattr(_ig.CTX,'follow',False):a=_hp.drop_verdict(a)
         if not a and not png:return None,a,tr
         parts=chunks(a or 'Here you go.');r=None
         for i,c in enumerate(parts):r=h.post(ch,c,m.get('id'),image=png if i==0 else None)

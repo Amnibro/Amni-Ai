@@ -22,7 +22,7 @@ def drop(p=None)->None:
 def stash(png:bytes)->Path:
     fd,name=tempfile.mkstemp(prefix=TMP_PREFIX,suffix='.png',dir=str(tmp_dir()));os.close(fd);p=Path(name)
     try:
-        p.write_bytes(png);os.chmod(p,0o600);LAST.path=str(p);LAST.png=png;return p
+        p.write_bytes(png);os.chmod(p,0o600);LAST.path=str(p);LAST.png=png;LAST.for_id=_mid();return p
     except Exception:
         drop(p);raise
 def sweep(max_age:float=3600)->int:
@@ -33,7 +33,24 @@ def sweep(max_age:float=3600)->int:
         except OSError:pass
     return n
 def reset()->None:
-    drop();LAST.png=None;LAST.url='';LAST.msg='';LAST.edit='';LAST.path='';CTX.init=None
+    drop();LAST.png=None;LAST.url='';LAST.msg='';LAST.edit='';LAST.path='';LAST.for_id=None;CTX.init=None
+_EXPAND='If this names a known character, creature or Pokemon, expand it into a plain visual description: species, colors and key features, canonical look. Never turn a creature or animal into a human-bodied girl or woman unless the user explicitly asked. Keep clothing only when the character canonically wears it; otherwise describe natural covering (fur, scales, hide) and do not add a bra, jacket, midriff or human fashion. Reply with only the visual description, one or two sentences, no preface.'
+def describe_subject(text:str,call=None)->str:
+    t=haven_policy.tame(text).strip()
+    if not t:return t
+    if call is False:return t
+    if call is not None:
+        try:return str(call(t) or t).strip() or t
+        except Exception:return t
+    url=(os.environ.get('AMI_GGUF_URL') or '').rstrip('/')
+    if not url:return t
+    try:
+        import requests
+        r=requests.post(url+'/v1/chat/completions',json={'messages':[{'role':'system','content':_EXPAND},{'role':'user','content':t}],'max_tokens':220,'temperature':0.2,'chat_template_kwargs':{'enable_thinking':False}},timeout=27)
+        out=str(((r.json().get('choices') or [{}])[0].get('message') or {}).get('content') or '').strip()
+        return out or t
+    except Exception:
+        return t
 def clean(text:str)->str:
     t=_FAKE.sub('',text or '');t=re.sub(r'[ \t]+\n','\n',t);t=re.sub(r'\n{3,}','\n\n',t)
     return haven_policy.sanitize_out(t)
@@ -64,8 +81,8 @@ def _call(fn,prompt:str,neg:str,init):
 def _ban(uid,reason,prompt,who,att=None):
     if not uid:return
     ami_bans.ban(uid,reason,prompt,who,channel=_ch(),message_id=_mid(),attachment=att)
-def run(prompt:str,user_id:str='',user:str='',haven=None,as_image:bool=True,generate=None,scan=None,classify=None,init=None)->str:
-    LAST.png=None;LAST.url='';LAST.msg='';LAST.edit='';drop()
+def run(prompt:str,user_id:str='',user:str='',haven=None,as_image:bool=True,generate=None,scan=None,classify=None,init=None,expand=None)->str:
+    LAST.png=None;LAST.url='';LAST.msg='';LAST.edit='';LAST.for_id=None;drop()
     def done(s):
         LAST.msg=s;return s
     d=(classify or gen_safety.classify)(prompt,as_image=as_image);uid=_uid(user_id);who=_who(user)
@@ -86,40 +103,54 @@ def run(prompt:str,user_id:str='',user:str='',haven=None,as_image:bool=True,gene
         keep='Edit the existing image. Keep the same composition, shapes, number of sides, letters and layout. Do not add new objects or change geometry.'
         prompt2=haven_policy.prepare_prompt(keep+' User request: '+haven_policy.tame(prompt).strip()+((' Existing image: '+cap) if cap else ''))
     else:
-        prompt2=haven_policy.prepare_prompt(prompt)
-    try:png=_call(fn,prompt2,neg,raw)
-    except Exception as e:
-        if not raw:return done(haven_policy.offline_msg(e))
+        prompt2=haven_policy.prepare_prompt(describe_subject(prompt,call=expand if expand is not None else None))
+    def once():
         try:
-            png=_call(fn,prompt2,neg,None);LAST.edit='vision'
-        except Exception as e2:return done(haven_policy.offline_msg(e2))
-    else:
-        LAST.edit=('edit' if raw else 'txt') if png else ''
-    if not png:return done(haven_policy.OFFLINE)
-    sc=(scan or output_scan.scan)(png)
-    if sc.get('action')=='ban':
-        _ban(uid,sc.get('reason') or 'minor',prompt,who,raw)
-        return done(gen_safety.REFUSE_BAN)
-    if not sc.get('ok'):return done(gen_safety.reply_for(sc))
-    stash(png);LAST.url=''
-    return done(OK)
+            png=_call(fn,prompt2,neg,raw)
+            if raw:LAST.edit='edit'
+            else:LAST.edit='txt'
+            return png
+        except Exception as e:
+            if not raw:raise
+            png=_call(fn,prompt2,neg,None);LAST.edit='vision';return png
+    tries,last_e=0,None
+    while tries<2:
+        try:png=once()
+        except Exception as e:
+            return done(haven_policy.offline_msg(e))
+        if not png:return done(haven_policy.OFFLINE)
+        sc=(scan or output_scan.scan)(png)
+        if sc.get('action')=='ban':
+            _ban(uid,sc.get('reason') or 'minor',prompt,who,raw)
+            return done(gen_safety.REFUSE_BAN)
+        if sc.get('ok'):
+            stash(png);LAST.url='';return done(OK)
+        if tries==0 and (sc.get('nsfw') or sc.get('sexualized') or sc.get('revealing') or sc.get('reason') in ('nsfw','revealing')):
+            tries+=1;continue
+        return done(gen_safety.reply_for(sc))
+    return done(gen_safety.REFUSE)
 def _said(a:str)->str:
     note=' I used a description of your image as guidance, because direct image-edit was not available.' if getattr(LAST,'edit','')=='vision' else ''
     return (a or 'Here you go.')+note
+def _out(text,has_image=False)->str:
+    a=haven_policy.caption(text,bool(has_image))
+    return haven_policy.drop_verdict(a) if getattr(CTX,'follow',False) else a
+def _mine()->bool:
+    return getattr(LAST,'png',None) is not None and getattr(LAST,'for_id',None)==_mid()
 def finish(text:str,question:str,force:bool=False)->str:
-    png=getattr(LAST,'png',None);a=haven_policy.caption(clean(text),bool(png))
+    png=getattr(LAST,'png',None) if _mine() else None;a=_out(clean(text),bool(png))
     if not (gen_safety.wants_image(question or '') or getattr(CTX,'follow',False)):return a
     if png:return _said(a)
     if force:
-        LAST.msg='';msg=run(question);a=haven_policy.caption(a,bool(getattr(LAST,'png',None)))
-        if getattr(LAST,'png',None):return _said(a)
+        LAST.msg='';msg=run(question);a=_out(a,bool(getattr(LAST,'png',None)))
+        if _mine():return _said(a)
         out=(msg or a or haven_policy.OFFLINE).strip()
-        return haven_policy.offline_msg(out) if re.search(r'(?i)Image generation failed:|HTTPError|HTTP Error \d+',out) else haven_policy.caption(out) or out
+        return haven_policy.offline_msg(out) if re.search(r'(?i)Image generation failed:|HTTPError|HTTP Error \d+',out) else _out(out) or out
     out=(getattr(LAST,'msg','') or a or haven_policy.OFFLINE).strip()
-    return haven_policy.offline_msg(out) if re.search(r'(?i)Image generation failed:|HTTPError|HTTP Error \d+',out) else haven_policy.caption(out) or out
+    return haven_policy.offline_msg(out) if re.search(r'(?i)Image generation failed:|HTTPError|HTTP Error \d+',out) else _out(out) or out
 def should_reply(user_id:str)->bool:return not ami_bans.blocked(str(user_id or ''))
 def attach_post(h,ch:str,text:str,reply_to=None,png=None):
-    t=haven_policy.caption((text or '').strip(),bool(png or getattr(LAST,'png',None))) or ('Here you go.' if (png or getattr(LAST,'png',None)) else '')
+    t=_out((text or '').strip(),bool(png or getattr(LAST,'png',None))) or ('Here you go.' if (png or getattr(LAST,'png',None)) else '')
     if not t and not png and not getattr(LAST,'png',None):return None
     try:return h.post(ch,t,reply_to,image=png if png is not None else getattr(LAST,'png',None))
     finally:drop()
