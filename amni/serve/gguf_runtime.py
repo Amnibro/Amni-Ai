@@ -26,8 +26,18 @@ def tool_body(body:dict)->Tuple[dict,dict]:
     msgs,tools,st=_ax.pack(body.get('messages') or [],body.get('tools') or []) if a else (body.get('messages') or [],body.get('tools') or [],{})
     keep={k:v for k,v in body.items() if k in ('tool_choice','parallel_tool_calls','temperature','top_p','top_k','max_tokens','max_completion_tokens','stop','seed','response_format','stream_options')}
     return {**keep,'model':model_id(),'messages':msgs,**({'tools':tools} if tools else {}),'chat_template_kwargs':{'enable_thinking':bool(body.get('amni_think',False))}},{'atex':bool(a),**st}
+def _lift_tools(r:dict)->dict:
+    from amni.serve.tool_protocol import parse_tool_calls,strip_tool_calls,build_openai_tool_calls,leaks_tool_markup
+    ch=(r.get('choices') or [{}])[0];m=ch.get('message') if isinstance(ch,dict) else {};m=m or {};raw=m.get('content') or '';tcs=list(m.get('tool_calls') or []);parsed=parse_tool_calls(raw)
+    if parsed and not tcs:
+        tcs=build_openai_tool_calls(parsed);m['tool_calls']=tcs
+        if isinstance(ch,dict):ch['finish_reason']='tool_calls'
+    if tcs or leaks_tool_markup(raw):
+        vis=strip_tool_calls(raw);m['content']=vis if vis else None
+    if isinstance(ch,dict):ch['message']=m
+    return r
 def chat_tools(body:dict)->dict:
-    b,st=tool_body(body);r=_post(server_url()+'/v1/chat/completions',{**b,'stream':False},timeout=int(os.environ.get('AMNI_GGUF_TIMEOUT','1700')));r['amni_atex']=st;r['amni_tier']='tier_gguf_tools';return r
+    b,st=tool_body(body);r=_post(server_url()+'/v1/chat/completions',{**b,'stream':False},timeout=int(os.environ.get('AMNI_GGUF_TIMEOUT','1700')));r['amni_atex']=st;r['amni_tier']='tier_gguf_tools';return _lift_tools(r)
 def chat_tools_stream(body:dict)->Iterator[bytes]:
     b,_=tool_body(body)
     with urllib.request.urlopen(urllib.request.Request(server_url()+'/v1/chat/completions',data=json.dumps({**b,'stream':True}).encode('utf-8'),headers={'Content-Type':'application/json'}),timeout=int(os.environ.get('AMNI_GGUF_TIMEOUT','1700'))) as resp:

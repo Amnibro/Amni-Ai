@@ -10,6 +10,35 @@ from typing import List,Dict,Any,Tuple,Optional
 _FENCE_RE=re.compile(r"```tool_call\s*\n(.*?)\n```",re.DOTALL|re.IGNORECASE)
 _LOOSE_FENCE_RE=re.compile(r"```(?:json|tool_call)?\s*\n?(\{[^`]*?\"name\"\s*:[^`]*?\})\s*\n?```",re.DOTALL|re.IGNORECASE)
 _INLINE_JSON_RE=re.compile(r"\{(?:[^{}]|\{[^{}]*\})*\"name\"\s*:\s*\"([a-zA-Z_][\w]*)\"(?:[^{}]|\{[^{}]*\})*\}",re.DOTALL)
+_XML_BLOCK_RE=re.compile(r'<tool_call>(.*?)(?:</tool_call>|$)',re.DOTALL|re.IGNORECASE)
+_XML_FN_RE=re.compile(r'<function=([^>]+)>(.*?)</function>',re.DOTALL|re.IGNORECASE)
+_XML_PARAM_RE=re.compile(r'<parameter=([^>]+)>\s*(.*?)\s*</parameter>',re.DOTALL|re.IGNORECASE)
+_LEAK_RE=re.compile(r'<tool_call\b|</tool_call>|<function\s*=',re.IGNORECASE)
+FALLBACK='I looked that up but had trouble wording the answer. Please ask me again.'
+def leaks_tool_markup(text:str)->bool:return bool(_LEAK_RE.search(text or ''))
+def _coerce(v:str):
+    t=(v or '').strip()
+    if re.fullmatch(r'-?\d+',t):return int(t)
+    if re.fullmatch(r'-?\d+\.\d+',t):return float(t)
+    j=_safe_json(t)
+    return j if j is not None else t
+def _from_xml(text:str)->List[Dict[str,Any]]:
+    out=[]
+    if not text:return out
+    for m in _XML_BLOCK_RE.finditer(text):
+        body=m.group(1).strip();obj=_safe_json(body)
+        if obj and isinstance(obj,dict) and obj.get('name'):
+            args=obj.get('arguments') if 'arguments' in obj else obj.get('args',{})
+            if isinstance(args,str):args=_safe_json(args) or {}
+            out.append({'id':f'call_{uuid.uuid4().hex[:16]}','name':obj['name'],'arguments':args or {}});continue
+        for fm in _XML_FN_RE.finditer(body):
+            args={pm.group(1).strip():_coerce(pm.group(2)) for pm in _XML_PARAM_RE.finditer(fm.group(2))}
+            out.append({'id':f'call_{uuid.uuid4().hex[:16]}','name':fm.group(1).strip(),'arguments':args})
+    if not out:
+        for fm in _XML_FN_RE.finditer(text):
+            args={pm.group(1).strip():_coerce(pm.group(2)) for pm in _XML_PARAM_RE.finditer(fm.group(2))}
+            out.append({'id':f'call_{uuid.uuid4().hex[:16]}','name':fm.group(1).strip(),'arguments':args})
+    return out
 def _safe_json(s:str)->Optional[Dict[str,Any]]:
     try:return json.loads(s)
     except Exception:pass
@@ -44,11 +73,14 @@ def parse_tool_calls(text:str)->List[Dict[str,Any]]:
                 args=obj.get('arguments') if 'arguments' in obj else obj.get('args',{})
                 if isinstance(args,str):args=_safe_json(args) or {}
                 out.append({'id':f'call_{uuid.uuid4().hex[:16]}','name':obj['name'],'arguments':args or {}})
-    return out
+    out.extend(_from_xml(text));return out
 def strip_tool_calls(text:str)->str:
     if not text:return text
     cleaned=_FENCE_RE.sub('',text)
     cleaned=_LOOSE_FENCE_RE.sub('',cleaned)
+    cleaned=_XML_BLOCK_RE.sub('',cleaned)
+    cleaned=_XML_FN_RE.sub('',cleaned)
+    cleaned=re.sub(r'</?tool_call>','',cleaned,flags=re.IGNORECASE)
     return cleaned.strip()
 def build_system_prompt(tools:List[Dict[str,Any]],cwd:Optional[str]=None,custom:Optional[str]=None,base_persona:Optional[str]=None)->str:
     if not tools:return base_persona or ''
