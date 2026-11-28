@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+systemctl --user start ami-llama ami-chat
+for _ in $(seq 177);do curl -fs http://127.0.0.1:8797/health >/dev/null && curl -fs http://127.0.0.1:7877/health >/dev/null && break;sleep 1;done
+exec google-chrome --app=http://127.0.0.1:7877 --class=Ami --name=Ami --user-data-dir="$HOME/.local/share/ami-chat/chrome" --ozone-platform-hint=auto --no-first-run --no-default-browser-check "$@"
