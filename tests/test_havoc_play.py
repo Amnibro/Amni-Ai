@@ -1,0 +1,90 @@
+import time,unittest
+from amni.serve import havoc_play as hp,helium_tools as ht,haven_ami as ha
+class FakeH:
+    def __init__(s,reply,delay=0):
+        s.posted=[];s.reply=reply;s.delay=delay;s.cv=__import__('threading').Condition();s.box={};s.chans=[{'name':'bots','code':'bots'}];s.me={'id':1,'username':'Adam'}
+    def channel(s,name):return s.chans[0]
+    def post(s,ch,text,reply_to=None,image=None):
+        s.posted.append({'ch':ch,'text':text,'reply_to':reply_to});return {'ok':True,'channel':ch,'message_id':7}
+    def wait_from(s,ch,user,reply_to=None,t=10):
+        if s.delay:time.sleep(s.delay)
+        return s.reply
+    def read(s,ch,limit=17):return []
+class T(unittest.TestCase):
+    def setUp(s):
+        hp.reset();hp.bind(None,'bots',{'content':'@Adam can u play this havoc game','user_id':3},False)
+    def test_asked_current_only(s):
+        s.assertTrue(hp.asked('@Adam can u play this havoc game'))
+        s.assertTrue(hp.asked('You try'))
+        s.assertTrue(hp.asked('try it'))
+        s.assertFalse(hp.asked('How do I self-host Haven?'))
+        s.assertFalse(hp.asked('Now chinese'))
+        s.assertFalse(hp.asked('Can you rewrite it in helium and propose 3 improvements'))
+    def test_allow_free_and_paid(s):
+        for c in ('?fish','mine','?daily','?wheel','?wheel free','?spin paid','?wheel buy','?bet','?bet record','?bet coin 100','?bet wheel all','?money','?balance','?stats extra','?help','?charm list','?value pyrite','?top','?gdp','?cat'):
+            got,err=hp.resolve(c,False);s.assertFalse(err,msg=f'{c}: {err}');s.assertTrue(got.startswith('?'),msg=c)
+        s.assertEqual(hp.resolve('spin paid',False),('?wheel paid',''))
+    def test_block_transfers_unless_owner(s):
+        for c in ('?give Amnibro 100','?zelle Amnibro 50','?gift Amnibro pyrite'):
+            got,err=hp.resolve(c,False);s.assertFalse(got);s.assertIn('Transfers',err)
+            got,err=hp.resolve(c,True);s.assertTrue(got.startswith('?'));s.assertFalse(err)
+        for c in ('?shop 1','?sell pyrite','?give','?crew hire fish','?hunt small','?wheel odds','hc wheel.js'):
+            got,err=hp.resolve(c,False);s.assertFalse(got,msg=c)
+    def test_rate_limits(s):
+        s.assertFalse(hp.rate('adam','bots',1000))
+        hp.stamp('adam','bots',1000)
+        s.assertIn('wait',hp.rate('adam','bots',1020))
+        s.assertFalse(hp.rate('adam','bots',1030))
+        s.assertFalse(hp.rate('adam','other',1031))
+        for i in range(7):hp.stamp('adam','c'+str(i),2000+i*40)
+        s.assertIn('per hour',hp.rate('adam','z',2000+6*40))
+        s.assertFalse(hp.rate('ami','z',2000+6*40))
+    def test_play_posts_and_summarizes(s):
+        h=FakeH({'username':'havoc','content':"Amnibro mined Pyrite (Fool's Gold) (common)!",'reply_to':7})
+        hp.bind(h,'bots',{'content':'@Adam can u play this havoc game','user_id':3},False)
+        out=hp.play('mine','bots')
+        s.assertEqual(h.posted,[{'ch':'bots','text':'?mine','reply_to':None}])
+        s.assertEqual(out,"Havoc: Amnibro mined Pyrite (Fool's Gold) (common)!")
+        s.assertNotIn('\n',out)
+    def test_no_play_from_history_or_quote(s):
+        h=FakeH({'username':'havoc','content':'mined Pyrite','reply_to':7})
+        hp.bind(h,'bots',{'content':'What does that mean?','user_id':3},False)
+        out=hp.play('mine','bots')
+        s.assertFalse(h.posted);s.assertIn('CURRENT message',out)
+    def test_owner_gift_and_stranger_bet(s):
+        h=FakeH({'username':'havoc','content':'You gave 100 to Amnibro.','reply_to':7})
+        hp.bind(h,'bots',{'content':'@Adam give Amnibro 100 and play','user_id':3},False)
+        s.assertIn('Transfers',hp.play('?give Amnibro 100','bots'));s.assertFalse(h.posted)
+        hp.bind(h,'bots',{'content':'@Adam please give Amnibro 100','user_id':10},True)
+        s.assertTrue(hp.play('?give Amnibro 100','bots').startswith('Havoc:'))
+        h2=FakeH({'username':'havoc','content':'You bet $100 on the wheel and won!','reply_to':7})
+        hp.reset();hp.bind(h2,'bots',{'content':'@Adam bet on the wheel','user_id':3},False)
+        s.assertEqual(hp.play('?bet wheel 100','bots'),'Havoc: You bet $100 on the wheel and won!')
+    def test_timeout_summary(s):
+        h=FakeH(None);hp.bind(h,'bots',{'content':'You try','user_id':3},False)
+        s.assertIn('did not reply',hp.play('fish','bots'))
+        s.assertEqual(h.posted[0]['text'],'?fish')
+    def test_anti_copy_havoc(s):
+        havoc="Amnibro mined Pyrite (Fool's Gold) (common)! It went into your Backpack."
+        copied='```\nAmnibro mined Pyrite (Fool\'s Gold) (common)! It went into your Backpack.\n```\nYou can run the wheel.js command directly with hc wheel.js'
+        own='I posted ?mine and Havoc said I found pyrite (common).'
+        prior=hp.priors([{'id':1,'user':'havoc','text':havoc},{'id':2,'user':'Adam','text':'hi'}],{'id':3,'content':'You try'},'')
+        s.assertIn(havoc,prior);s.assertTrue(ha.copied(copied,prior));s.assertFalse(ha.copied(own,prior))
+    def test_verify_rejects_hc_js(s):
+        bad='You can run the wheel.js command directly with hc wheel.js'
+        q='@Adam can u play this havoc game'
+        s.assertTrue(ht.verify(bad,q));s.assertIn('.amni',ht.verify(bad,q))
+        s.assertFalse(ht.verify('Posted ?mine and Havoc answered with pyrite.',q))
+        s.assertFalse(ht.verify('WebAssembly is `hc build --web file.amni -o out.wasm`.','how do I make helium wasm'))
+        s.assertTrue(ht.verify('Run it with `hc run wheel.js`.','play the havoc wheel'))
+    def test_from_peer_skips_adam_not_havoc(s):
+        peer='Adam' if (ha.name() or '').lower()=='ami' else 'Ami'
+        s.assertTrue(ha.from_peer({'username':peer}))
+        s.assertFalse(ha.from_peer({'username':'havoc'}))
+        s.assertFalse(ha.from_peer({'username':'Havoc'}))
+        s.assertFalse(ha.from_peer({'username':'Amnibro'}))
+    def test_settle_drops_invented_hc(s):
+        bad='You can run the wheel.js command directly with hc wheel.js'
+        out=ha.settle([{'role':'system','content':'x'}],bad,'@Adam can u play this havoc game',lambda ms: {'choices':[{'message':{'content':bad}}]})
+        s.assertNotIn('hc wheel.js',out);s.assertIn('invent',out.lower())
+if __name__=='__main__':unittest.main()
