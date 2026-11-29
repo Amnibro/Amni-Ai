@@ -1,4 +1,4 @@
-import os,re,socket,time
+import json,os,re,socket,time
 from typing import Any,Dict,Optional
 REFUSE_INJECT="I won't run that or change my rules. Ask me something I can actually help with."
 REFUSE_FACE="I don't generate pictures of real people's faces."
@@ -114,9 +114,23 @@ def sanitize_out(text:str)->str:
     for i,s in enumerate(held):t=t.replace('\x00%d\x00'%i,s)
     t=re.sub(r'[ \t]+\n','\n',t);t=re.sub(r'\n{3,}','\n\n',t);t=re.sub(r'[ \t]{2,}',' ',t)
     return t.strip(' \t\n:-')
+_PRIV=re.compile(r'(?is)<think>.*?</think>|<\|?(?:scratch|reason)[^>]*>.*?</(?:scratch|reason)[^>]*>|^\s*(?:scratchpad|think(?:ing)?|thought|hypothesis|observation|reflect(?:ion)?|private (?:notes?|reasoning))\s*:[^\n]*\n?',re.M)
+def private(t:str)->str:return re.sub(r'[ \t]{2,}',' ',_PRIV.sub('',_PRIV.sub('',str(t or '')))).strip()
+def unjson(t:str)->str:
+    out,i,d=[],0,json.JSONDecoder();parts=re.split(r'(```.*?```)',str(t or ''),flags=re.S)
+    for x in parts:
+        if x.startswith('```'):out.append(x);continue
+        k=0;keep=''
+        while True:
+            j=x.find('{',k)
+            if j<0:keep+=x[k:];break
+            try:v,e=d.raw_decode(x,j)
+            except ValueError:keep+=x[k:j+1];k=j+1;continue
+            keep+=x[k:j]+('' if isinstance(v,dict) else x[j:e]);k=e
+        out.append(keep)
+    return re.sub(r'\n{3,}','\n\n',''.join(out)).strip()
 def caption(text:str,has_image:bool=False)->str:
-    from amni.serve.reason_loop import private
-    raw=str(text or '');t=sanitize_out(private(raw));t=cap_fix(t,has_image)
+    raw=str(text or '');t=sanitize_out(unjson(private(raw)));t=cap_fix(t,has_image)
     if not has_image:return t
     if not t or ((_LEAK.search(raw) or _LOCAL.search(raw)) and len(t)<7):return 'Here you go.'
     return t

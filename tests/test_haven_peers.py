@@ -52,7 +52,9 @@ class T(unittest.TestCase):
         s.assertTrue(ha.addressed(ami,{'username':'Adam','content':'@Ami hi','user_id':11}))
         s.assertTrue(ha.addressed(ami,{'username':'Adam','content':'sure','reply_to':5,'user_id':11}))
         s.assertFalse(ha.addressed(ami,{'username':'Adam','content':'just talking','user_id':11}))
-        s.assertFalse(ha.addressed(ami,{'username':'havoc','content':'@Ami hi','user_id':3}))
+        from amni.serve import env_loop as el;u=el.users;el.users=lambda:{'gamebot'}
+        try:s.assertFalse(ha.addressed(ami,{'username':'gamebot','content':'@Ami hi','user_id':3}))
+        finally:el.users=u
     def test_concurrent_processes_never_pass_five(s):
         for locked,want in ((True,5),(False,6)):
             p=D+f'/chan{locked}.json';Path(p).write_text('[]');ch=Chan(p)
@@ -299,10 +301,10 @@ class T(unittest.TestCase):
         s.assertIn('Never say you lack a Helium tool',ha.system_for('write a fibonacci function in helium'))
     def test_answer_gates_havoc_on_game_intent(s):
         os.environ['AMI_NAME']='Adam';ch=Chan();h=FH(ch,'Adam');h.chans=[{'code':'c','name':'Bots'}];seen=[]
-        import amni.serve.server_tools as st,amni.serve.havoc_agent as hx
+        import amni.serve.server_tools as st,amni.serve.env_loop as hx
         orig,ox=st.run,hx.run;inn.answers=lambda reply,message,style='',judge_fn=None,context='':True
         st.run=lambda body:seen.append(list(body.get('amni_tools') or [])) or {'choices':[{'message':{'content':'Eh, people who say that usually mean it more than you think. Go easy.'},'finish_reason':'stop'}]}
-        hx.run=lambda *a,**k:s.fail('havoc agent ran')
+        hx.run=lambda *a,**k:s.fail('env loop ran')
         try:
             inn.read=lambda text,prior='':{**EMPTY,'game':False}
             m={'id':9,'user_id':444,'username':'bo0sted','content':'well they act suicidal, but arent actually gonna do it, and never admit theyre doing it just for attention!','created_at':'2026-11-29T04:18:00Z','replyContext':{}}
