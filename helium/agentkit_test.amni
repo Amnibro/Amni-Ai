@@ -1,0 +1,35 @@
+import os;
+import agentkit.mcp;
+var PASS = 0;
+var FAILS = 0;
+fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
+fn write_tmp(name const byte[:], body const byte[:]) byte[>..] { var p byte[>..] = []; p.append("/tmp/agentkit-test-"); p.append(name); write_file(p, body); p }
+fn test_mcp() {
+	var here byte[>..] = []; env("AGENTKIT_FIXTURES", here);
+	var cfg byte[>..] = [];
+	cfg.append("{\"mcpServers\":{\"fake\":{\"command\":\"sh\",\"args\":[\""); cfg.append(here); cfg.append("/fake_mcp.sh\"],\"exclude\":[\"secret\"],\"env\":{\"TOKEN\":\"${AGENTKIT_FIXTURES}\"}},\"off\":{\"command\":\"x\",\"disabled\":true},\"web\":{\"url\":\"http://127.0.0.1:1/mcp\",\"headers\":{\"Authorization\":\"Bearer ${AGENTKIT_FIXTURES}\"}}}}");
+	var ms Mcp[>..] = [];
+	check("mcp load", mcp_load(write_tmp("mcp.json", cfg), ms));
+	check("mcp disabled skipped", ms.len == 2 && mcp_index(ms, "off") < 0);
+	check("mcp header expanded", contains(ms[1].headers, here) && !contains(ms[1].headers, "${"));
+	var found = false; for kv in ms[0].envv { if starts_with(kv, "TOKEN=") && contains(kv, here) { found = true; } }
+	check("mcp env expanded", found);
+	check("mcp paginated tools", mcp_tools(ms[0]) && contains(ms[0].tools, "\"add\"") && contains(ms[0].tools, "\"shout\""));
+	check("mcp exclude filter", !contains(ms[0].tools, "\"secret\""));
+	var o byte[>..] = [];
+	check("mcp call", mcp_call(ms[0], "add", "{\"a\":1}", o) && o == "called ok");
+	check("mcp excluded call refused", !mcp_call(ms[0], "secret", "{}", o));
+	check("mcp unknown tool refused", !mcp_call(ms[0], "boom", "{}", o) && contains(ms[0].err, "no allowed tool"));
+	var s byte[>..] = [];
+	mcp_search(ms, "upper case", 3, s);
+	check("mcp search ranks", starts_with(s, "[{\"server\":\"fake\",\"name\":\"shout\""));
+	check("mcp http unreachable fails cleanly", !mcp_connect(ms[1]) && ms[1].err.len > 0);
+	var d = json::Doc{}; var picked byte[>..] = [];
+	check("mcp sse pick", mcp_pick(d, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"x\"}\ndata: {\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}\n", 9, picked) && contains(picked, "\"id\":9"));
+	mcp_close_all(ms);
+}
+fn main() {
+	test_mcp();
+	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
+	if FAILS > 0 { c_exit(1); }
+}

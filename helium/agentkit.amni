@@ -1,0 +1,26 @@
+import os;
+import agentkit.mcp;
+fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
+fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
+fn cmd_mcp() int {
+	var ms Mcp[>..] = [];
+	if !mcp_load(mcp_config_path(), ms) { return fail("no MCP config; set AMNI_MCP_CONFIG or write ~/.config/amni/mcp.json"); }
+	let sub = arg_or(2, "servers");
+	var o byte[>..] = [];
+	var rc = 0;
+	let i = mcp_index(ms, arg_or(3, ""));
+	if sub == "servers" { o.push('['); for k in 0..ms.len { if k > 0 { o.push(','); } jq(o, ms[k].name); } o.push(']'); }
+	else if sub == "search" { mcp_search(ms, arg_or(3, ""), 7, o); }
+	else if (sub == "tools" || sub == "call") && i < 0 { rc = fail("unknown MCP server"); }
+	else if sub == "tools" { if mcp_tools(ms[i]) { o.append(ms[i].tools); } else { rc = fail(ms[i].err); } }
+	else if sub == "call" { if !mcp_call(ms[i], arg_or(4, ""), arg_or(5, "{}"), o) { rc = fail(ms[i].err); } }
+	else { rc = fail("mcp: servers | search <query> | tools <server> | call <server> <tool> <json-args>"); }
+	if o.len > 0 { print(o); }
+	mcp_close_all(ms);
+	rc
+}
+fn main() {
+	let cmd = arg_or(1, "");
+	let rc = if cmd == "mcp" { cmd_mcp() } else { fail("agentkit: mcp") };
+	if rc != 0 { c_exit(rc as i32); }
+}
