@@ -556,7 +556,8 @@ fn main() {
 	if net::http_fetch("GET", hurl, "", "", 3000).status != 200 { env_base.clear(); env_base.append(llm_base); }
 	var env_url byte[>..] = []; env_url.append(env_base); env_url.append("/v1/chat/completions");
 	var peers byte[>..] = [];
-	if read_env_key(env_buf, "AMI_PEERS", peers) { for &c in peers { if c == ',' { c = '\n'; } } }
+	var peer_show byte[>..] = [];
+	if read_env_key(env_buf, "AMI_PEERS", peers) { peer_show.append(peers); for &c in peers { if c == ',' { c = '\n'; } } }
 	let av = args();
 	for x, i in av { if i == 1 && x == "--selftest" { exit(if env_selftest("helium/env/fixtures.jsonl") { 0 } else { 1 }); } }
 	env_selftest("helium/env/fixtures.jsonl");
@@ -654,7 +655,7 @@ fn main() {
 				net::sio_emit(s, "get-channels", "");
 			} else if ev_name == "channels-list" {
 				let nc = json::count(d, p0);
-				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", beat_s, " s");
+				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", beat_s, " s, capped peers: ", peer_show, " plus any bot account");
 				flush_stdout();
 				chans.clear(); bmax.clear();
 				for ci in nc {
@@ -755,7 +756,8 @@ fn main() {
 			if !addressed && okrt {
 				for k in my_ids.len { if my_ids[k] == rto { addressed = true; break; } }
 			}
-			let is_peer = okun && env_has(peers, un);
+			let flag, okflag = json::as_bool(d, json::member(d, m, "bot"));
+			let is_peer = (okun && env_has(peers, un)) || (okflag && flag);
 			if !addressed && beat && !is_peer && (env_word(bot_name, content, true) || (my_user.len > 0 && env_word(my_user, content, true))) { addressed = true; }
 			if !addressed { continue; }
 			if beat { beat_hits++; print(bot_name, " heartbeat: answering ", spk, " in #", code, " (message ", mid, ")"); flush_stdout(); }
