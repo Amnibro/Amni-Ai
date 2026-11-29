@@ -31,7 +31,14 @@ def _urls()->list:
         u=(u or '').rstrip('/')
         if u and u not in seen:seen.append(u);out.append(u)
     return out
+_CACHE={}
 def _chat(url:str,sys:str,user:str,n:int=80)->dict:
+    key=(url,sys,user,n)
+    if key in _CACHE:return dict(_CACHE[key])
+    d=_ask(url,sys,user,n)
+    if d:_CACHE[key]=d;[_CACHE.pop(next(iter(_CACHE))) for _ in range(max(0,len(_CACHE)-177))]
+    return dict(d)
+def _ask(url:str,sys:str,user:str,n:int=80)->dict:
     for u in ([url] if url else _urls()):
         try:
             raw=str(requests.post(u.rstrip('/')+'/v1/chat/completions',json={'messages':[{'role':'system','content':sys},{'role':'user','content':user}],'temperature':0,'max_tokens':n,'chat_template_kwargs':{'enable_thinking':False}},timeout=17).json()['choices'][0]['message']['content'])
