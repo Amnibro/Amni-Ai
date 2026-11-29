@@ -275,6 +275,14 @@ class T(unittest.TestCase):
         s.assertIs(inn.read('well they act sad but never gonna do it',judge_fn=lambda a,b:{'game':False})['game'],False)
         s.assertIs(inn.read('spin the wheel for me',judge_fn=lambda a,b:{'game':True})['game'],True)
         s.assertIsNone(inn.read('spin the wheel',judge_fn=lambda a,b:{})['game'])
+        got=[];old=inn._chat;inn._chat=lambda u,sy,us,n=80:got.append(n) or {}
+        try:inn.read('x','a long earlier speaking style')
+        finally:inn._chat=old
+        s.assertGreaterEqual(got[0],160)
+    def test_undirect_speaker_label_and_mid_actions(s):
+        s.assertEqual(ha.undirect('Rikku: "Ooh, sure thing!" *tilts head curiously* "So what\'s the question?"'),"Ooh, sure thing! So what's the question?")
+        s.assertEqual(ha.undirect('Note: "quoted" text stays as is.'),'Note: "quoted" text stays as is.')
+        s.assertEqual(ha.undirect('I *really* mean it.'),'I *really* mean it.')
         s.assertIn('game',inn._READ);s.assertIsNone(EMPTY['game'])
     def test_tool_loop_stops_at_deadline(s):
         from amni.serve import server_tools as st,gguf_runtime as gr

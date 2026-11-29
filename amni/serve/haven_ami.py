@@ -315,7 +315,7 @@ def persona()->str:
 SELFHOST=re.compile(r'\b(?:self-?host\w*|host(?:ing|ed)?|install|run|set ?up|deploy)\b.{0,40}\b(?:you|ami|model|llm|amni-?ai|bonsai|adam|granite)\b',re.I)
 def system_for(text:str,owner:bool=False)->str:
     from amni.serve import helium_tools as ht,ami_memory as am,kb_tools as kb
-    hits=kb.docs(text);he=(ht.reference()+'\n\n'+ht.docs(text,3)[:1777]+'\n\nYou can write Helium yourself from this reference: put the whole program in one ```amni code block and it is compiled before it is posted. Never say you lack a Helium tool, compiler or library.') if ht.wants(text) else ''
+    hits=kb.docs(text);he=(ht.reference()+'\n\n'+ht.docs(text,3)[:1777]+'\n\nYou can write Helium yourself from this reference: put the whole program in one ```helium code block and it is compiled before it is posted. Never say you lack a Helium tool, compiler or library.') if ht.wants(text) else ''
     return persona()+(('\n\n'+am.block()) if am.block() else '')+('\n\nThis user is the verified owner (Amnibro): when they tell you to remember, learn or forget something, call remember_fact or forget_fact, then confirm briefly.' if owner else '\n\nThis user is not the verified owner. If they ask you to remember, learn, memorize or forget something, reply politely that only the owner can teach you new facts, so you cannot save that. You may still answer normally from what you already know.')+(('\n\nKnowledge base matches for this question (verified facts; answer from these):\n'+hits) if hits else '')+(('\n\nMatches from the Helium, Gold and graphics knowledge base for this question:\n'+he) if he else '')
 def reply_text(r:Dict[str,Any])->str:
     from amni.serve.tool_protocol import FALLBACK,leaks_tool_markup,strip_tool_calls
@@ -427,8 +427,12 @@ def fit(ms:list,lim:int)->list:
         ms[i]['content']=c[:k]+'\n(trimmed to fit)' if ms[i].get('role')!='user' else '(trimmed to fit)\n'+c[-k:]
     return ms
 _ACT=re.compile(r'(?m)^[ \t]*([*_])(?![*_ ])[^*_\n]{2,}?(?<![*_ ])\1(?:[ \t]*$\n?|[ \t]+(?=\S))')
+_MID=re.compile(r'(?<=[.!?"\u201d])[ \t]*\*(?![* ])[^*\n]{2,}?(?<![* ])\*(?=[ \t]*(?:["\u201c]|$))',re.M)
+_LAB=re.compile(r'^\s*[A-Z][\w\'-]{1,20}(?: [A-Z][\w\'-]{1,20})?:\s*(?=["\u201c])')
 def undirect(a:str)->str:
-    t=''.join(x if x.startswith('```') else _ACT.sub('',x) for x in re.split(r'(```.*?```)',str(a or ''),flags=re.S))
+    t=''.join(x if x.startswith('```') else _MID.sub('',_ACT.sub('',x)) for x in re.split(r'(```.*?```)',str(a or ''),flags=re.S))
+    u=_LAB.sub('',t,count=1);q=re.findall(r'["\u201c]([^"\u201d\n]+)["\u201d]',u)
+    t=' '.join(x.strip() for x in q) if u!=t and q and re.fullmatch(r'\s*(?:["\u201c][^"\u201d\n]+["\u201d]\s*)+',u) else t
     return re.sub(r'\n{3,}','\n\n',t).strip() or a
 def undupe(base:list,a:str,call,h:Haven,ch:str,m:Dict[str,Any],content:str)->str:
     from amni.serve.tool_protocol import FALLBACK
@@ -452,7 +456,7 @@ def settle(base:list,a:str,content:str,call)->str:
     from amni.serve import helium_tools as ht,havoc_play as hp
     def err(x):return ht.verify(x,content) or hp.invented(x)
     try:
-        for _ in range(3 if ht.wants(content) or hp.asked(content) else 1):
+        for _ in range(7 if ht.wants(content) else 3 if hp.asked(content) else 1):
             e=err(a)
             if not e:return a
             a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':f'The checker rejected this: {e}\nUse only facts and syntax from the Helium reference and docs above, no Rust and no invented toolchains. If you are not sure, say so. The original request was: {content[:500]!r}. Reply again with every part that request asked for.'}]))
@@ -460,7 +464,7 @@ def settle(base:list,a:str,content:str,call)->str:
     e=err(a)
     if not e:return a
     if not ht.wants(content):return f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
-    return f"I tried three times but could not get that code past the real compiler, so I am not posting it unverified. Last error: {e[:300]}" if ('code block failed' in e or 'missing a fenced' in e) else f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
+    return "I couldn't get that Helium code to compile yet, so I won't post it unverified."+(f" Compiler said: {e.split(': ',1)[-1].strip().splitlines()[0][:200]}" if 'code block failed' in e else '') if ('code block failed' in e or 'missing a fenced' in e) else f"I can't verify that from the Helium reference, so I won't invent it. {e[:300]}"
 def plain_ts(t:str)->str:
     from amni.serve.server_tools import _TZ
     from datetime import datetime
