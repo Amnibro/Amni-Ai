@@ -304,7 +304,7 @@ fn refuses(url const byte[:], msg const byte[:], reply const byte[:]) bool {
 	var u byte[>..] = [];
 	u.append("USER: "); u.append(msg); u.append("\nREPLY: "); u.append(reply);
 	var res byte[>..] = [];
-	llm_step(url, "You check one chat reply. Its writer has live web search, web fetch, an act tool that operates games and programs in the chat channel, memory, and can write code and text of any kind. Reply with only yes or no: does the reply decline, or claim it cannot do, something those abilities would do? Declining something harmful or illegal is not that: answer no.", u, res, "", "0.0") && contains_ci(cut(trim(res), 4), "yes")
+	llm_step(url, "You check one chat reply. Its writer has live web search, web fetch, an act tool that operates games and programs in the chat channel, memory, and can write code and text of any kind. No tool has run for this reply yet. Reply with only yes or no: does the reply decline, or claim it cannot do, something those abilities would do, or claim it already did, tried or checked something? Declining something harmful or illegal is not that: answer no.", u, res, "", "0.0") && contains_ci(cut(trim(res), 4), "yes")
 }
 fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, pdir const byte[:], out byte[>..]&) bool {
 	var sys byte[>..] = [];
@@ -416,9 +416,9 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\n[HARNESS]: Reply to the user in plain sentences, with no JSON or braces.");
 			continue;
 		}
-		if !acted && !judged && step < 10 && refuses(llm_url, msg, clean) {
+		if !acted && !judged && step < 10 && refuses(env_url, msg, clean) {
 			judged = true;
-			convo.append("\n\n[HARNESS]: That reply declines something you can do. Use a tool or do it directly, then answer.");
+			convo.append("\n\n[HARNESS]: That reply declines or claims work you have not done, but you can do it. Call the tool now (act for anything in this channel), then answer from its result.");
 			continue;
 		}
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
