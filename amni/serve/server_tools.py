@@ -204,12 +204,12 @@ def _apply(tcs,allow,q,msgs,trace,seen):
         fn=tc.get('function') or {};a=_args(fn.get('arguments'))
         if isinstance(a,dict) and a.get('_error') and len(a)==1:
             out='Tool %s failed: %s. Call it again with complete, valid JSON arguments. If the code is long, send a shorter complete program.'%(fn.get('name'),a['_error'])
-            trace.append({'tool':fn.get('name'),'args':a,'chars':len(out)});msgs.append({'role':'tool','tool_call_id':tc.get('id'),'content':out});yield ('tool_done',trace[-1]);n+=1;continue
+            trace.append({'tool':fn.get('name'),'args':a,'chars':len(out),'urls':re.findall(r'https?://[^\s<>()\[\]"\'`]+',str(out))[:77]});msgs.append({'role':'tool','tool_call_id':tc.get('id'),'content':out});yield ('tool_done',trace[-1]);n+=1;continue
         sig=(fn.get('name'),json.dumps(a or {},sort_keys=True,default=str))
         yield ('tool',{'tool':fn.get('name'),'args':a})
         out='This exact tool call was already run. Use the earlier result instead of calling it again.' if sig in seen else execute(fn.get('name',''),a,allow,q,tc.get('id') or '')
         n+=sig not in seen;seen.add(sig)
-        trace.append({'tool':fn.get('name'),'args':a,'chars':len(out)});msgs.append({'role':'tool','tool_call_id':tc.get('id'),'content':out});yield ('tool_done',trace[-1])
+        trace.append({'tool':fn.get('name'),'args':a,'chars':len(out),'urls':re.findall(r'https?://[^\s<>()\[\]"\'`]+',str(out))[:77]});msgs.append({'role':'tool','tool_call_id':tc.get('id'),'content':out});yield ('tool_done',trace[-1])
     return n
 def _flat(msgs):
     names={};out=[];res=[]
