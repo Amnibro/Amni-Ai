@@ -107,6 +107,11 @@ class T(unittest.TestCase):
         def copy(ms):return {'choices':[{'message':{'content':'Something new about baking bread instead.'}}]}
         out=ha.undupe([{'role':'user','content':'hi'}],peer,copy,h,'c',{'content':'hi','replyContext':{'content':peer}},'hi')
         s.assertTrue(out);s.assertLess(ha.simil(out,peer),0.77)
+    def test_degrade_to_best_draft(s):
+        same='I am all set to talk like Brock, what is on your mind today?'
+        b=ha.unanchor([{'role':'user','content':'Adam: '+same+'\nANSWER'}],[same]);s.assertNotIn(same,b[0]['content']);s.assertIn('ANSWER',b[0]['content'])
+        s.assertEqual(ha.best([same,'Jenny is a tough and caring nurse.',''],[same]),'Jenny is a tough and caring nurse.')
+        s.assertEqual(ha.best([same],[same]),same)
     def test_persona_allows_any_style(s):
         os.environ['AMI_NAME']='Adam';p=ha.persona()
         s.assertNotIn('never call yourself any other name',p)
