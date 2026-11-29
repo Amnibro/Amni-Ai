@@ -16,7 +16,7 @@ class FakeHaven:
         rec={'ch':ch,'text':text,'reply_to':reply_to,'url':url};s.posts.append(rec);return {'ok':True,'message_id':len(s.posts),'url':url}
 class T(unittest.TestCase):
     def setUp(s):
-        image_gen.LAST.png=None;image_gen.CTX.user_id='';image_gen.CTX.haven=None
+        image_gen.LAST.png=None;image_gen.CTX.user_id='';image_gen.CTX.haven=None;image_gen.CTX.text=''
         p=Path(os.environ['AMI_DATA']);
         for n in ('bans.json','ban-audit.log'):
             f=p/n

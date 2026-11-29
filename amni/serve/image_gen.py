@@ -133,7 +133,7 @@ def run(prompt:str,user_id:str='',user:str='',haven=None,as_image:bool=True,gene
     LAST.png=None;LAST.url='';LAST.msg='';LAST.edit='';LAST.for_id=None;drop()
     def done(s):
         LAST.msg=s;return s
-    d=(classify or gen_safety.classify)(prompt,as_image=as_image);uid=_uid(user_id);who=_who(user)
+    said=str(getattr(CTX,'text','') or '');d=(classify or gen_safety.classify)(prompt+(('\nUser request: '+said) if said and said not in prompt else ''),as_image=as_image);uid=_uid(user_id);who=_who(user)
     raw=init if init is not None else pull_init()
     if d.get('action')=='ban':
         _ban(uid,d.get('reason') or 'minor',prompt,who,raw)

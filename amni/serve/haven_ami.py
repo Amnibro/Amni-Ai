@@ -452,14 +452,14 @@ def fresh(base:list,a:str,prior:list,call,content:str)->str:
         a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':ask}]))
     return a
 class Late(Exception):pass
-def settle(base:list,a:str,content:str,call)->str:
+def settle(base:list,a:str,content:str,call,fix=None)->str:
     from amni.serve import helium_tools as ht,havoc_play as hp
-    def err(x):return ht.verify(x,content) or hp.invented(x)
+    def err(x):return ht.verify(x,content) or hp.invented(x) or __import__('amni.serve.albhed',fromlist=['check']).check(x,content)
     try:
-        for _ in range(7 if ht.wants(content) else 3 if hp.asked(content) else 1):
+        for i in range(7 if ht.wants(content) else 3 if hp.asked(content) else 1):
             e=err(a)
             if not e:return a
-            a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':f'The checker rejected this: {e}\nUse only facts and syntax from the Helium reference and docs above, no Rust and no invented toolchains. If you are not sure, say so. The original request was: {content[:500]!r}. Reply again with every part that request asked for.'}]))
+            a=reply_text((fix if fix and i else call)([*base,{'role':'assistant','content':a},{'role':'user','content':f'The checker rejected this: {e}\nUse only facts and syntax from the Helium reference and docs above, no Rust and no invented toolchains. If you are not sure, say so. The original request was: {content[:500]!r}. Reply again with every part that request asked for.'}]))
     except Late:pass
     e=err(a)
     if not e:return a
@@ -660,22 +660,24 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if ga:
         tools=tools+['play_havoc'] if 'play_havoc' not in tools else tools
         q+="\n\nThe user asked you to play Havoc in this message. You have your own Havoc account; playing it, including paid commands on that account, is allowed and is not acting as another user. Never say you cannot play the bot for someone or that you are not allowed to act as another user. Call play_havoc with one command you have seen in Havoc's help or replies. It posts that command as your own plain message and returns Havoc's reply. If Havoc's reply suggests a command, the tool runs it. After a goal run, give one short progress summary (balance and next step), never one comment per step. Never paste Havoc's text or a [id] Name: line, and never say you lack a Havoc account. Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
-    if sty:q+='\n\nAnswer the speaker\'s current message directly, written in the requested style. The style is not the topic. Do not only confirm it, and do not ask what they want to talk about if they already asked something.'
+    sn='\n\nAnswer the speaker\'s current message directly, written in the requested style. The style is not the topic. Do not only confirm it, and do not ask what they want to talk about if they already asked something.' if sty else ''
+    q+=sn
     base=[{'role':'system','content':system_for(str(m.get('content') or ''),ow)+(('\n\n'+_fa.RULE) if _fa.ON[0] else '')},{'role':'user','content':q}]
     cu=coder(str(m.get('content') or ''))
     if cu:drop(f'coding request routed to {cu}','',m)
     t0=time.monotonic();T={};bud=float(os.environ.get('AMI_BUDGET_S','77'))
     def left():return bud-(time.monotonic()-t0)
-    def call(ms,must=False):
+    def call(ms,must=False,url=None):
         from amni.serve import agent_loop as _lp
         if not must and left()<=0:raise Late()
-        try:lim=int(_lp.n_ctx(cu)*0.7)-277
+        u=url or cu
+        try:lim=int(_lp.n_ctx(u)*0.7)-277
         except Exception:lim=5000
         s0=time.monotonic()
         try:
             for f in (1,0.6,0.37):
                 try:
-                    with via(cu):return _st.run({'messages':fit(_lp.compact(ms,int(lim*f))[0],int(lim*f)) if f<1 else _lp.compact(ms,lim)[0],'amni_tools':tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777')),'amni_deadline':time.monotonic()+max(left()-17,17)})
+                    with via(u):return _st.run({'messages':fit(_lp.compact(ms,int(lim*f))[0],int(lim*f)) if f<1 else _lp.compact(ms,lim)[0],'amni_tools':[] if url else tools,'temperature':0.7,'max_tokens':int(os.environ.get('AMI_MAX_TOKENS','2777')),'amni_deadline':time.monotonic()+max(left()-17,17)})
                 except Exception as e:
                     if getattr(e,'code',0)!=400 or f==0.37:raise
                     drop(f'request rejected ({e}), retrying with a smaller context','',m)
@@ -711,14 +713,19 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     from amni.serve import havoc_play as _hp
     prior=_hp.priors(ctx,m,rcc)
     a=keep('fresh',a,lambda:fresh(base,a,prior,call,str(m.get('content') or '')))
-    s0=a;a=keep('settle',a,lambda:settle(base,a,str(m.get('content') or ''),call));held='```' in s0 and '```' not in a and _ht.wants(str(m.get('content') or ''))
+    ju=(os.environ.get('AMI_JUDGE_URL') or '').rstrip('/');fx=(lambda ms:call(ms,url=ju)) if ju and ju!=(os.environ.get('AMNI_GGUF_URL') or '').rstrip('/') and _ht.wants(str(m.get('content') or '')) else None
+    s0=a;a=keep('settle',a,lambda:settle(base,a,str(m.get('content') or ''),call,fx));held='```' in s0 and '```' not in a and _ht.wants(str(m.get('content') or ''))
     a=keep('polish',a,lambda:_lr.polish(base,a,str(m.get('content') or ''),src,call))
     a=_as_hw(a,str(m.get('content') or ''))
     tr=r.get('amni_tool_trace') or []
     a,tr=_hp.ensure(a,tr,str(m.get('content') or ''),ch);a=plain_ts(a)
     if not follow and not _fa.ON[0] and about_wheel(str(m.get('content') or '')) and _fa.wheel_facts() and re.search(r'(?i)wheel|slice|odds|probab|spin',a):a=keep('defer',a,lambda:_fa.defer(a,(lambda:_fa.report(str(m.get('content') or '')+' '+rcc,str(ch))) if _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)) else None,call,base))
     a=_ig.finish(a,str(m.get('content') or ''),force=not any((x.get('tool') if isinstance(x,dict) else '')=='generate_image' for x in tr))
-    pool=[a]
+    pool=[a];bad=[]
+    nost=[base[0],{'role':'user','content':q.replace('\n\n'+sty,'',1).replace(sn,'')+'\n\nFor this reply only, drop any saved speaking style and answer in your normal voice.'}] if sty else base
+    def decent(a,harm=True):
+        a2=reply_text(call([*unanchor(nost,mine(h,ch)),{'role':'assistant','content':a},{'role':'user','content':('That draft mocked or demeaned people about suffering.' if harm else 'That draft repeats one of your recent replies.')+' Rewrite it in your normal voice: answer the current message, no mockery, no lecture, and if the message mocks someone, one light, decent pushback.'}]))
+        drop('rewrote without saved style after '+('harm flag' if harm else 'repeat'),a,m);return a2
     st=(_bm.get_pref(uid,'style') or (it.get('style') if isinstance(it,dict) else '') or '') if not peer else ''
     msg=bare(str(m.get('content') or ''),name());zero={'explain':0,'neat':0,'vague':0,'total':0,'by':'skipped'}
     def shaped(sc):return not peer and (sc['total']>=_in.SHAPE_MAX or max(sc['explain'],sc['neat'])>=7)
@@ -726,8 +733,12 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
         from concurrent.futures import ThreadPoolExecutor
         if left()<7:raise Late()
         with ThreadPoolExecutor(3) as ex:
-            f1=ex.submit(lambda:not st or _in.adopted(a,st));f2=ex.submit(lambda:not msg.strip() or _in.answers(a,msg,st,context=rcc));f3=ex.submit(lambda:zero if peer else score(a,m,rcc))
-            ok_st,ok_an,sc=f1.result(),f2.result(),f3.result()
+            f1=ex.submit(lambda:not st or _in.adopted(a,st));f2=ex.submit(lambda:{'ok':True,'harm':False} if not msg.strip() else _in.verdict(a,msg,st,context=rcc));f3=ex.submit(lambda:zero if peer else score(a,m,rcc))
+            ok_st,vd,sc=f1.result(),f2.result(),f3.result()
+        ok_an=vd['ok']
+        if vd['harm']:
+            bad.append(a);a2=decent(a)
+            if a2 and a2!=FALLBACK:pool.append(a2);return a2
         ask=('That draft missed the requested speaking style. Stay yourself and write in that style. ' if not ok_st else '')+('Answer the user\'s actual message directly. If a name or reference is ambiguous, use the recent conversation to make a reasonable in-style guess, or ask one short in-style question while still answering. If the message mocks people who are suffering, do not join in or lecture; give one light, decent pushback in your voice. Do not only confirm a style, and do not ask what they want to talk about if they already asked something. ' if not ok_an else '')+(_in.fix(sc) if shaped(sc) else '')
         if not ask:return a
         ask+=' Keep every code block exactly as it is.' if '```' in a else ''
@@ -743,7 +754,9 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if not a and str(m.get('content') or '').strip():
         own=mine(h,ch);a=keep('retry','',lambda:reply_text(call([*unanchor(base,own+pool),{'role':'user','content':'Your last draft was unusable (empty or a repeat). Answer the speaker\'s current message now, in the requested style if any, without confirming the style and without repeating a recent reply.'}])));pool.append(a)
         if not a or a==FALLBACK or near(a,bag(h,ch,m)):
-            drop('retry unusable',a,m);a=unworn(undirect(best(pool,own)),own);drop('degraded to best draft',a,m)
+            drop('retry unusable',a,m);b=best([x for x in pool if x not in bad] or pool,own)
+            r2=keep('decent','',lambda:decent(b,b in bad)) if b in bad or near(b,bag(h,ch,m)) else ''
+            a=r2 if r2 and r2!=FALLBACK and not near(r2,bag(h,ch,m)) else unworn(undirect(b),own);drop('degraded to best draft',a,m)
     print(json.dumps({'timing':{**T,'total':round(time.monotonic()-t0,2)},'to':m.get('id'),'route':cu or 'local'}),flush=True)
     return bind(a,name(),speaker(m)),tr
 def deliver(h:Haven,ch:str,m:Dict[str,Any]):
