@@ -221,7 +221,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		if nxt.len == 0 { env_note(steps, "(nothing)", "(you chose no action but the goal is not done: send a command from the printed text, or set done if nothing useful is left)", false); miss++; continue; }
 		if okg && gv && !owner { env_note(steps, nxt, "(not sent: giving money or items away needs the owner to ask)", false); miss++; continue; }
 		if nxt[0] == '{' || nxt[0] == '[' { env_note(steps, nxt, "(not sent: next must be the plain command text, not JSON)", false); miss++; continue; }
-		if !env_seen(nxt, corpus) { env_note(steps, nxt, "(not sent: that command never appeared in the printed text; use one that did)", false); miss++; continue; }
+		if !env_seen(nxt, if is_tok(nxt[0]) { corpus[corpus0.len..] } else { corpus[..] }) { env_note(steps, nxt, "(not sent: that command never appeared in the printed text; use one that did)", false); miss++; continue; }
 		var p1 = -1; var p2 = -1;
 		for s, i in steps { if s.sent { p2 = p1; p1 = i; } }
 		if p2 >= 0 && steps[p1].cmd == nxt && steps[p2].cmd == nxt && steps[p1].obs == steps[p2].obs { env_note(steps, nxt, "(not sent: same action, same result twice; change approach)", false); miss++; continue; }
