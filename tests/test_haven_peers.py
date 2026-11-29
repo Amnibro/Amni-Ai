@@ -297,4 +297,20 @@ class T(unittest.TestCase):
         os.environ['AMI_NAME']='Adam';p=ha.persona()
         s.assertIn('Never talk about which tools',p);s.assertIn('light, decent pushback',p)
         s.assertIn('Never say you lack a Helium tool',ha.system_for('write a fibonacci function in helium'))
+    def test_answer_gates_havoc_on_game_intent(s):
+        os.environ['AMI_NAME']='Adam';ch=Chan();h=FH(ch,'Adam');h.chans=[{'code':'c','name':'Bots'}];seen=[]
+        import amni.serve.server_tools as st,amni.serve.havoc_agent as hx
+        orig,ox=st.run,hx.run;inn.answers=lambda reply,message,style='',judge_fn=None,context='':True
+        st.run=lambda body:seen.append(list(body.get('amni_tools') or [])) or {'choices':[{'message':{'content':'Eh, people who say that usually mean it more than you think. Go easy.'},'finish_reason':'stop'}]}
+        hx.run=lambda *a,**k:s.fail('havoc agent ran')
+        try:
+            inn.read=lambda text,prior='':{**EMPTY,'game':False}
+            m={'id':9,'user_id':444,'username':'bo0sted','content':'well they act suicidal, but arent actually gonna do it, and never admit theyre doing it just for attention!','created_at':'2026-11-29T04:18:00Z','replyContext':{}}
+            a,tr=ha.answer(h,'c',m);s.assertIn('Go easy',a);s.assertTrue(seen);s.assertFalse(any('play_havoc' in x for x in seen))
+        finally:st.run,hx.run=orig,ox
+    def test_answers_judge_rejects_mockery_and_lectures(s):
+        s.assertIn('mocks',inn._ANSWER);s.assertIn('lectures',inn._ANSWER)
+        s.assertFalse(inn.answers('ha, so true','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'mocks':True,'lectures':False}))
+        s.assertFalse(inn.answers('That is harmful, please reflect.','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'mocks':False,'lectures':True}))
+        s.assertTrue(inn.answers('eh, go easy, a lot of them are really hurting','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'mocks':False,'lectures':False}))
 if __name__=='__main__':unittest.main()

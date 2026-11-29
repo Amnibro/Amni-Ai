@@ -315,7 +315,7 @@ def persona()->str:
 SELFHOST=re.compile(r'\b(?:self-?host\w*|host(?:ing|ed)?|install|run|set ?up|deploy)\b.{0,40}\b(?:you|ami|model|llm|amni-?ai|bonsai|adam|granite)\b',re.I)
 def system_for(text:str,owner:bool=False)->str:
     from amni.serve import helium_tools as ht,ami_memory as am,kb_tools as kb
-    hits=kb.docs(text);he=(ht.reference()+'\n\n'+ht.docs(text,3)[:1777]+'\n\nYou can write Helium yourself from this reference: put the whole program in one ```helium code block and it is compiled before it is posted. Never say you lack a Helium tool, compiler or library.') if ht.wants(text) else ''
+    hits=kb.docs(text);he=(ht.reference()+'\n\nYou can write Helium yourself from this reference: put the whole program in one ```helium code block and it is compiled before it is posted. Never say you lack a Helium tool, compiler or library.') if ht.wants(text) else ''
     return persona()+(('\n\n'+am.block()) if am.block() else '')+('\n\nThis user is the verified owner (Amnibro): when they tell you to remember, learn or forget something, call remember_fact or forget_fact, then confirm briefly.' if owner else '\n\nThis user is not the verified owner. If they ask you to remember, learn, memorize or forget something, reply politely that only the owner can teach you new facts, so you cannot save that. You may still answer normally from what you already know.')+(('\n\nKnowledge base matches for this question (verified facts; answer from these):\n'+hits) if hits else '')+(('\n\nMatches from the Helium, Gold and graphics knowledge base for this question:\n'+he) if he else '')
 def reply_text(r:Dict[str,Any])->str:
     from amni.serve.tool_protocol import FALLBACK,leaks_tool_markup,strip_tool_calls
@@ -423,7 +423,7 @@ def fit(ms:list,lim:int)->list:
     ms=[dict(x) for x in ms]
     for _ in range(17):
         if _lp.tokens(ms)<=lim:break
-        i=max(range(len(ms)),key=lambda j:len(str(ms[j].get('content') or '')));c=str(ms[i].get('content') or '');k=int(len(c)*0.74)
+        i=max(range(len(ms)),key=lambda j:len(str(ms[j].get('content') or ''))*(0.5 if ms[j].get('role')=='system' else 1));c=str(ms[i].get('content') or '');k=int(len(c)*0.74)
         ms[i]['content']=c[:k]+'\n(trimmed to fit)' if ms[i].get('role')!='user' else '(trimmed to fit)\n'+c[-k:]
     return ms
 _ACT=re.compile(r'(?m)^[ \t]*([*_])(?![*_ ])[^*_\n]{2,}?(?<![*_ ])\1(?:[ \t]*$\n?|[ \t]+(?=\S))')
@@ -624,7 +624,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     if not _fa.ON[0] and _ht.wants(str(m.get('content') or '')):
         src=port_src(str(m.get('content') or '')+' '+rcc,str(ch))
         if src:q+=('\n\nSOURCE FILE TO PORT (from the local clone). Write the Helium version from this file, call helium_run, and fix compiler errors until it compiles. Do not recall or refetch this file unless you need a different one:\n'+src)
-    tools=[x for x in tools if x!='helium_docs' or not _ht.wants(str(m.get('content') or ''))]
+    tools=[x for x in tools if x not in ('helium_docs','generate_image','image_read') or not _ht.wants(str(m.get('content') or '')) or (x!='helium_docs' and (it.get('image') or it.get('needs_image')))]
     from amni.serve import ami_memory as _am
     ow=_am.is_owner(m);_am.OWNER.set(ow);_am.MSG.set(str(m.get('content') or ''))
     if not ow and _am.TEACH.search(str(m.get('content') or '')):return _am.NO,[]
@@ -648,6 +648,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
         if gq:return gq,[{'tool':'clarify','args':gi,'chars':len(gq)}]
     if _NOT_HAVOC.search(str(m.get('content') or '')) or _OTHER.search(str(m.get('content') or '')):q+='\n\nThis message is not about Havoc or any wheel game. Do not mention Havoc, wheels, slices, odds, or any prior Havoc simulation. If you are not sure, say so.'
     ga=it.get('game') is not False and _hp.asked(str(m.get('content') or '')) and about_havoc(str(m.get('content') or ''))
+    _hp.CTX.abstained=_hp.CTX.abstained or not ga;tools=[x for x in tools if ga or x!='play_havoc']
     if ga and _hp.is_goal(str(m.get('content') or '')):
         a=_hp.goal_play(str(ch));tr=[{'tool':'play_havoc','args':{'command':'goal'},'chars':len(a)}];return bind(plain_ts(_ig.finish(a,str(m.get('content') or ''),force=False)),name(),speaker(m)),tr
     if ga and os.environ.get('AMI_AGENT','1')=='1':
@@ -656,7 +657,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     from amni.serve import agent_learn as _al
     lf=_al.lines(str(m.get('content') or ''),name()) if re.search(r'(?i)havoc|wheel|\?[a-z]{3}|game|cooldown|payout',str(m.get('content') or '')) else ''
     if lf:q+=f"\n\nFACTS YOU LEARNED BY PLAYING (tier permanent is verified, transient may change):\n{lf}"
-    if _hp.asked(str(m.get('content') or '')) and about_havoc(str(m.get('content') or '')):
+    if ga:
         tools=tools+['play_havoc'] if 'play_havoc' not in tools else tools
         q+="\n\nThe user asked you to play Havoc in this message. You have your own Havoc account; playing it, including paid commands on that account, is allowed and is not acting as another user. Never say you cannot play the bot for someone or that you are not allowed to act as another user. Call play_havoc with one command you have seen in Havoc's help or replies. It posts that command as your own plain message and returns Havoc's reply. If Havoc's reply suggests a command, the tool runs it. After a goal run, give one short progress summary (balance and next step), never one comment per step. Never paste Havoc's text or a [id] Name: line, and never say you lack a Havoc account. Never copy another user's or bot's message, and never invent a command like hc file.js (`hc` only builds Helium .amni files)."
     if sty:q+='\n\nAnswer the speaker\'s current message directly, written in the requested style. The style is not the topic. Do not only confirm it, and do not ask what they want to talk about if they already asked something.'
@@ -710,7 +711,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     from amni.serve import havoc_play as _hp
     prior=_hp.priors(ctx,m,rcc)
     a=keep('fresh',a,lambda:fresh(base,a,prior,call,str(m.get('content') or '')))
-    a=keep('settle',a,lambda:settle(base,a,str(m.get('content') or ''),call))
+    s0=a;a=keep('settle',a,lambda:settle(base,a,str(m.get('content') or ''),call));held='```' in s0 and '```' not in a and _ht.wants(str(m.get('content') or ''))
     a=keep('polish',a,lambda:_lr.polish(base,a,str(m.get('content') or ''),src,call))
     a=_as_hw(a,str(m.get('content') or ''))
     tr=r.get('amni_tool_trace') or []
@@ -727,7 +728,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
         with ThreadPoolExecutor(3) as ex:
             f1=ex.submit(lambda:not st or _in.adopted(a,st));f2=ex.submit(lambda:not msg.strip() or _in.answers(a,msg,st,context=rcc));f3=ex.submit(lambda:zero if peer else score(a,m,rcc))
             ok_st,ok_an,sc=f1.result(),f2.result(),f3.result()
-        ask=('That draft missed the requested speaking style. Stay yourself and write in that style. ' if not ok_st else '')+('Answer the user\'s actual message directly. If a name or reference is ambiguous, use the recent conversation to make a reasonable in-style guess, or ask one short in-style question while still answering. Do not only confirm a style, and do not ask what they want to talk about if they already asked something. ' if not ok_an else '')+(_in.fix(sc) if shaped(sc) else '')
+        ask=('That draft missed the requested speaking style. Stay yourself and write in that style. ' if not ok_st else '')+('Answer the user\'s actual message directly. If a name or reference is ambiguous, use the recent conversation to make a reasonable in-style guess, or ask one short in-style question while still answering. If the message mocks people who are suffering, do not join in or lecture; give one light, decent pushback in your voice. Do not only confirm a style, and do not ask what they want to talk about if they already asked something. ' if not ok_an else '')+(_in.fix(sc) if shaped(sc) else '')
         if not ask:return a
         ask+=' Keep every code block exactly as it is.' if '```' in a else ''
         a2=_ig.finish(reply_text(call([*unanchor(base,mine(h,ch)),{'role':'assistant','content':a},{'role':'user','content':ask.strip()}])),str(m.get('content') or ''),force=False)
@@ -737,7 +738,7 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
             drop('judge retry changed verified code',a2,m);return a
         pool.append(a2)
         return a2 if (not ok_st or not ok_an) or left()<7 or score(a2,m,rcc)['total']<sc['total'] else a
-    a=keep('judges',a,lambda:rework(a)) if a and a!=FALLBACK and (st or msg.strip()) else a
+    a=keep('judges',a,lambda:rework(a)) if a and a!=FALLBACK and not held and (st or msg.strip()) else a
     a=unworn(a if it.get('actions') else undirect(a),mine(h,ch));a=keep('undupe',a,lambda:undupe(base,a,call,h,ch,m,str(m.get('content') or '')))
     if not a and str(m.get('content') or '').strip():
         own=mine(h,ch);a=keep('retry','',lambda:reply_text(call([*unanchor(base,own+pool),{'role':'user','content':'Your last draft was unusable (empty or a repeat). Answer the speaker\'s current message now, in the requested style if any, without confirming the style and without repeating a recent reply.'}])));pool.append(a)
