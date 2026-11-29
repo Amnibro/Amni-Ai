@@ -558,6 +558,8 @@ fn main() {
 	var peers byte[>..] = [];
 	if read_env_key(env_buf, "AMI_PEERS", peers) { for &c in peers { if c == ',' { c = '\n'; } } }
 	let av = args();
+	for x, i in av { if i == 1 && x == "--selftest" { exit(if env_selftest("helium/env/fixtures.jsonl") { 0 } else { 1 }); } }
+	env_selftest("helium/env/fixtures.jsonl");
 	for x, i in av { if i == 1 && x == "--replay" { for y, j in av { if j == 2 { replay(y, bot_name, facts, llm_url, env_url, llm_base); } } return; } }
 	var bdir byte[>..] = []; env("HOME", bdir); bdir.append("/.local/share/");
 	for c in bot_name { bdir.push(low(c)); }
@@ -568,6 +570,11 @@ fn main() {
 		let orr, oe = json::parse(obuf, od);
 		if oe.len == 0 && orr >= 0 { let oid, okoid = json::as_i64(od, json::member(od, orr, "id")); if okoid { owner_id = oid; } }
 	}
+	var beat_s = 60.0; var bsv byte[>..] = [];
+	if read_env_key(env_buf, "AMI_HEARTBEAT_S", bsv) { let bv, okbv = parse_int(trim(bsv), 10); if okbv && bv > 0 { beat_s = bv; } }
+	var beat_path byte[>..] = []; beat_path.append(bdir); beat_path.append("/heartbeat");
+	var chans byte[>..][>..] = []; var bmax int[>..] = []; var live_ids int[>..] = []; var items byte[>..][>..] = [];
+	var last_beat = clock(); var beats = 0; var beat_hits = 0;
 	var upath byte[>..] = []; upath.append(bdir); upath.append("/env"); make_dir(upath); upath.append("/users");
 	var env_users byte[>..] = []; read_file(upath, env_users);
 	var answered int[>..] = [];
@@ -647,97 +654,150 @@ fn main() {
 				net::sio_emit(s, "get-channels", "");
 			} else if ev_name == "channels-list" {
 				let nc = json::count(d, p0);
-				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs)");
+				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", beat_s, " s");
 				flush_stdout();
+				chans.clear(); bmax.clear();
+				for ci in nc {
+					let ch = json::element(d, p0, ci);
+					let cc, okcc = json::as_string(d, json::member(d, ch, "code"));
+					let fi, okfi = json::as_i64(d, json::member(d, ch, "is_forum"));
+					let fb, okfb = json::as_bool(d, json::member(d, ch, "is_forum"));
+					if okcc && !(okfi && fi != 0) && !(okfb && fb) { let cs = chans.push([]); cs.append(cc); bmax.push(-1); }
+				}
+				last_beat = -beat_s;
+			} else if ev_name == "message-history" {
+				let hc, okhc = json::as_string(d, json::member(d, p0, "channelCode"));
+				var bi = -1;
+				for ci in chans.len { if okhc && chans[ci] == hc { bi = ci; } }
+				if bi < 0 { continue; }
+				let ms = json::member(d, p0, "messages");
+				let first = bmax[bi] < 0;
+				if first { bmax[bi] = 0; }
+				for k in json::count(d, ms) {
+					let hm = json::element(d, ms, k);
+					let hid, okhid = json::as_i64(d, json::member(d, hm, "id"));
+					if !okhid || hid <= bmax[bi] { continue; }
+					bmax[bi] = hid;
+					if first { continue; }
+					let it = items.push([]); it.push('b'); it.append("{\"channelCode\":\""); esc_json(hc, it); it.append("\",\"message\":"); json::format_node(it, d, hm); it.push('}');
+				}
 			} else if ev_name == "new-message" {
-				let code, okc = json::as_string(d, json::member(d, p0, "channelCode"));
-				let m = json::member(d, p0, "message");
-				if !okc || m < 0 { continue; }
-				let mid, okid = json::as_i64(d, json::member(d, m, "id"));
-				let uid, oku = json::as_i64(d, json::member(d, m, "user_id"));
-				let un, okun = json::as_string(d, json::member(d, m, "username"));
-				let content, okm = json::as_string(d, json::member(d, m, "content"));
-				if !okid || !oku || !okm { continue; }
-				let spk = if okun { un } else { "user" };
-				var chan_hist byte[>..] = [];
-				var corpus byte[>..] = [];
-				var bots byte[>..] = []; bots.append(my_user); bots.push('\n'); bots.append(peers);
-				for hi in hist_codes.len {
-					if hist_codes[hi] == code {
-						let hl = hist_lines[hi];
-						chan_hist.append(hl); chan_hist.push('\n');
-						var ce = 0;
-						while ce < hl.len && hl[ce] != ':' { ce++; }
-						if !env_has(bots, hl[..ce]) { corpus.append(hl); corpus.push(30); }
-					}
-				}
-				let cslot = hist_codes.push([]); cslot.append(code);
-				let lslot = hist_lines.push([]);
-				lslot.append(spk); lslot.append(": ");
-				lslot.append(cut(content, 777));
-				var hrow byte[>..] = [];
-				hrow.append("{\"c\":\""); esc_json(code, hrow);
-				hrow.append("\",\"l\":\""); esc_json(lslot, hrow); hrow.append("\"}\n");
-				append_file(hpath, hrow);
-				if hist_codes.len > 64 { remove_at(hist_codes, 0); remove_at(hist_lines, 0); }
-				if uid == my_id {
-					my_ids.push(mid);
-					if my_ids.len > 200 { remove_at(my_ids, 0); }
-					continue;
-				}
-				let rto, okrt = json::as_i64(d, json::member(d, m, "reply_to"));
-				let to_act = okrt && contains(act_ids[..], rto);
-				if okun && to_act && !env_has(env_users, un) { env_users.append(un); env_users.push('\n'); write_file(upath, env_users); }
-				if (okun && env_has(env_users, un)) || to_act || contains(answered[..], mid) { continue; }
-				var addressed = contains_ci(content, at_name);
-				if !addressed && my_user.len > 0 {
-					var at_u byte[>..] = []; at_u.push('@'); at_u.append(my_user);
-					if contains_ci(content, at_u) { addressed = true; }
-				}
-				var reply_ctx byte[>..] = [];
-				let rc = json::member(d, m, "replyContext");
-				if rc >= 0 {
-					let ruid, okr = json::as_i64(d, json::member(d, rc, "user_id"));
-					if !addressed && okr && ruid == my_id { addressed = true; }
-					let run, okrun = json::as_string(d, json::member(d, rc, "username"));
-					let rtxt, okrt2 = json::as_string(d, json::member(d, rc, "content"));
-					if okrt2 && rtxt.len > 0 {
-						if okrun { reply_ctx.append(run); reply_ctx.append(": "); }
-						reply_ctx.append(cut(rtxt, 360));
-					}
-				}
-				if !addressed && okrt {
-					for k in my_ids.len { if my_ids[k] == rto { addressed = true; break; } }
-				}
-				if !addressed { continue; }
-				let is_peer = okun && env_has(peers, un);
-				if is_peer {
-					peer_streak++;
-					if peer_streak > 5 { continue; }
-				} else {
-					peer_streak = 0;
-				}
-				answered.push(mid);
-				if answered.len > 400 { remove_at(answered, 0); }
-				var chat = Chat { s: s, code: "", me: my_id, sent: [], users: [] };
-				chat.code.append(cut(code, 63)); chat.users.append(env_users);
-				var reply byte[>..] = [];
-				let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, content, reply_ctx, chan_hist, corpus, uid == owner_id, pdir, reply);
-				for x in chat.sent { act_ids.push(x); }
-				while act_ids.len > 400 { remove_at(act_ids, 0); }
-				if chat.users.len != env_users.len { env_users.clear(); env_users.append(chat.users); write_file(upath, env_users); }
-				if got && reply.len > 0 && !(reply == last_reply && code == last_code) {
-					last_reply.clear(); last_reply.append(reply); last_code.clear(); last_code.append(code);
-					var payload byte[>..] = [];
-					payload.append("{\"code\":\""); esc_json(code, payload);
-					payload.append("\",\"content\":\""); esc_json(reply, payload);
-					payload.append("\",\"replyTo\":"); payload.append(str(mid));
-					payload.append("}");
-					net::sio_emit(s, "send-message", payload);
-					print(bot_name, " replied to ", spk, " in #", code, " (len=", reply.len, ")");
-					flush_stdout();
+				let it = items.push([]); it.push('l'); json::format_node(it, d, p0);
+			}
+		}
+		for ii in items.len {
+			let item = items[ii];
+			let beat = item[0] == 'b';
+			var d = json::Doc{};
+			let p0, err = json::parse(item[1..], d);
+			if err.len != 0 || p0 < 0 { continue; }
+			let code, okc = json::as_string(d, json::member(d, p0, "channelCode"));
+			let m = json::member(d, p0, "message");
+			if !okc || m < 0 { continue; }
+			let mid, okid = json::as_i64(d, json::member(d, m, "id"));
+			let uid, oku = json::as_i64(d, json::member(d, m, "user_id"));
+			let un, okun = json::as_string(d, json::member(d, m, "username"));
+			let content, okm = json::as_string(d, json::member(d, m, "content"));
+			if !okid || !oku || !okm { continue; }
+			let spk = if okun { un } else { "user" };
+			var chan_hist byte[>..] = [];
+			var corpus byte[>..] = [];
+			var bots byte[>..] = []; bots.append(my_user); bots.push('\n'); bots.append(peers);
+			for hi in hist_codes.len {
+				if hist_codes[hi] == code {
+					let hl = hist_lines[hi];
+					chan_hist.append(hl); chan_hist.push('\n');
+					var ce = 0;
+					while ce < hl.len && hl[ce] != ':' { ce++; }
+					if !env_has(bots, hl[..ce]) { corpus.append(hl); corpus.push(30); }
 				}
 			}
+			let cslot = hist_codes.push([]); cslot.append(code);
+			var shown byte[>..] = []; var nob byte[>..] = [];
+			env_text(d, m, mid, shown, nob);
+			if trim(shown).len == 0 && okun && env_has(env_users, un) { print("env ! message ", mid, " from ", un, " has nothing this reader can show: its message format changed"); flush_stdout(); }
+			let seen_live = beat && contains(live_ids[..], mid);
+			if !beat { live_ids.push(mid); if live_ids.len > 400 { remove_at(live_ids, 0); } }
+			let lslot = hist_lines.push([]);
+			lslot.append(spk); lslot.append(": ");
+			lslot.append(cut(shown, 1777));
+			var hrow byte[>..] = [];
+			hrow.append("{\"c\":\""); esc_json(code, hrow);
+			hrow.append("\",\"l\":\""); esc_json(lslot, hrow); hrow.append("\"}\n");
+			if seen_live { hist_codes.pop(); hist_lines.pop(); } else { append_file(hpath, hrow); }
+			if hist_codes.len > 64 { remove_at(hist_codes, 0); remove_at(hist_lines, 0); }
+			if uid == my_id {
+				if !contains(my_ids[..], mid) { my_ids.push(mid); }
+				if my_ids.len > 200 { remove_at(my_ids, 0); }
+				continue;
+			}
+			let rto, okrt = json::as_i64(d, json::member(d, m, "reply_to"));
+			let to_act = okrt && contains(act_ids[..], rto);
+			if okun && to_act && !env_has(env_users, un) { env_users.append(un); env_users.push('\n'); write_file(upath, env_users); }
+			if (okun && env_has(env_users, un)) || to_act || contains(answered[..], mid) { continue; }
+			var addressed = contains_ci(content, at_name);
+			if !addressed && my_user.len > 0 {
+				var at_u byte[>..] = []; at_u.push('@'); at_u.append(my_user);
+				if contains_ci(content, at_u) { addressed = true; }
+			}
+			var reply_ctx byte[>..] = [];
+			let rc = json::member(d, m, "replyContext");
+			if rc >= 0 {
+				let ruid, okr = json::as_i64(d, json::member(d, rc, "user_id"));
+				if !addressed && okr && ruid == my_id { addressed = true; }
+				let run, okrun = json::as_string(d, json::member(d, rc, "username"));
+				let rtxt, okrt2 = json::as_string(d, json::member(d, rc, "content"));
+				if okrt2 && rtxt.len > 0 {
+					if okrun { reply_ctx.append(run); reply_ctx.append(": "); }
+					reply_ctx.append(cut(rtxt, 360));
+				}
+			}
+			if !addressed && okrt {
+				for k in my_ids.len { if my_ids[k] == rto { addressed = true; break; } }
+			}
+			let is_peer = okun && env_has(peers, un);
+			if !addressed && beat && !is_peer && (env_word(bot_name, content, true) || (my_user.len > 0 && env_word(my_user, content, true))) { addressed = true; }
+			if !addressed { continue; }
+			if beat { beat_hits++; print(bot_name, " heartbeat: answering ", spk, " in #", code, " (message ", mid, ")"); flush_stdout(); }
+			answered.push(mid);
+			if answered.len > 400 { remove_at(answered, 0); }
+			if is_peer {
+				peer_streak++;
+				if peer_streak > 5 { continue; }
+			} else {
+				peer_streak = 0;
+			}
+			var chat = Chat { s: s, code: "", me: my_id, sent: [], watch: [], users: "", btn: [] };
+			chat.code.append(cut(code, 63)); chat.users.append(env_users);
+			var reply byte[>..] = [];
+			let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, content, reply_ctx, chan_hist, corpus, uid == owner_id, pdir, reply);
+			for x in chat.sent { act_ids.push(x); }
+			while act_ids.len > 400 { remove_at(act_ids, 0); }
+			if chat.users.len != env_users.len { env_users.clear(); env_users.append(chat.users); write_file(upath, env_users); }
+			if got && reply.len > 0 && !(reply == last_reply && code == last_code) {
+				last_reply.clear(); last_reply.append(reply); last_code.clear(); last_code.append(code);
+				var payload byte[>..] = [];
+				payload.append("{\"code\":\""); esc_json(code, payload);
+				payload.append("\",\"content\":\""); esc_json(reply, payload);
+				payload.append("\",\"replyTo\":"); payload.append(str(mid));
+				payload.append("}");
+				net::sio_emit(s, "send-message", payload);
+				print(bot_name, " replied to ", spk, " in #", code, " (len=", reply.len, ")");
+				flush_stdout();
+			}
+		}
+		items.clear();
+		if chans.len > 0 && clock() - last_beat >= beat_s {
+			last_beat = clock(); beats++;
+			for ci in chans.len {
+				var q byte[>..] = [];
+				q.append("{\"code\":\""); esc_json(chans[ci], q); q.append("\",\"sort\":\"created\",\"limit\":"); q.append(if bmax[ci] < 0 { "1" } else { "50" });
+				if bmax[ci] > 0 { q.append(",\"after\":"); q.append(str(bmax[ci])); }
+				q.push('}');
+				net::sio_emit(s, "get-messages", q);
+			}
+			write_file(beat_path, str("beats=", beats, " channels=", chans.len, " answered=", beat_hits, " every_s=", beat_s, "\n"));
+			if beats == 1 { print(bot_name, " heartbeat: first beat over ", chans.len, " channels"); flush_stdout(); }
 		}
 		sleep(0.05);
 	}
