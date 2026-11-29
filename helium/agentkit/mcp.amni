@@ -1,0 +1,168 @@
+import os;
+import json;
+import net.http;
+import agentkit.sys;
+struct Mcp { name byte[>..] = [], url byte[>..] = [], headers byte[>..] = [], argv byte[>..][>..] = [], envv byte[>..][>..] = [], inc byte[>..][>..] = [], exc byte[>..][>..] = [], eager bool = false, timeout int = 30000, p Proc = Proc{}, sid byte[>..] = [], nid int = 0, up bool = false, tools byte[>..] = [], err byte[>..] = [] }
+fn mcp_config_path() byte[>..] { var o byte[>..] = []; if !env("AMNI_MCP_CONFIG", o) || o.len == 0 { o = home_path(".config/amni/mcp.json"); } o }
+fn mcp_load(path const byte[:], out Mcp[>..]&) bool {
+	var raw byte[>..] = [];
+	if !read_file(path, raw) { return false; }
+	var d = json::Doc{};
+	let root, err = json::parse(raw, d);
+	if err.len != 0 { return false; }
+	let ss = json::member(d, root, "mcpServers");
+	var safe byte[>..][>..] = [];
+	for k in split("PATH HOME LANG LC_ALL TMPDIR USER NODE_PATH XDG_RUNTIME_DIR", ' ') { safe.push(copy(k)); }
+	json::each(d, ss) { c =>
+		let dis, dok = json::as_bool(d, json::member(d, c, "disabled"));
+		var m = Mcp{};
+		m.name.append(json::name_of(d, c));
+		m.url = expand_vars(jstr(d, json::member(d, c, "url")));
+		let cmd = jstr(d, json::member(d, c, "command"));
+		if cmd.len > 0 { m.argv.push(expand_vars(cmd)); for a in jlist(d, json::member(d, c, "args")) { m.argv.push(expand_vars(a)); } }
+		for k in safe { var v byte[>..] = []; if env(k, v) { var kv byte[>..] = []; kv.append(k); kv.push('='); kv.append(v); m.envv.push(copy(kv)); } }
+		json::each(d, json::member(d, c, "env")) { e => var kv byte[>..] = []; kv.append(json::name_of(d, e)); kv.push('='); kv.append(expand_vars(jstr(d, e))); m.envv.push(copy(kv)); };
+		json::each(d, json::member(d, c, "headers")) { e => m.headers.append(json::name_of(d, e)); m.headers.append(": "); m.headers.append(expand_vars(jstr(d, e))); m.headers.append("\r\n"); };
+		m.inc = jlist(d, json::member(d, c, "include"));
+		m.exc = jlist(d, json::member(d, c, "exclude"));
+		let eg, eok = json::as_bool(d, json::member(d, c, "eager"));
+		m.eager = eok && eg;
+		m.timeout = jint(d, json::member(d, c, "timeout_ms"), 30000);
+		if (m.url.len > 0 || m.argv.len > 0) && !(dok && dis) { out.push(copy(m)); }
+	};
+	true
+}
+fn mcp_pick(d json::Doc&, body const byte[:], id int, out byte[>..]&) bool {
+	var start = 0;
+	while start <= body.len {
+		var e = find(body, "\n", start);
+		if e < 0 { e = body.len; }
+		let ln = trim(body[start..e]);
+		let js = if starts_with(ln, "data:") { trim(ln[5..]) } else { ln };
+		if js.len > 0 && js[0] == '{' {
+			let root, err = json::parse(js, d);
+			if err.len == 0 && jint(d, json::member(d, root, "id"), -1) == id { out.append(js); return true; }
+		}
+		start = e + 1;
+	}
+	false
+}
+fn mcp_rpc(m Mcp&, method const byte[:], params const byte[:], notify bool, out byte[>..]&) bool {
+	out.clear(); m.err.clear();
+	m.nid++;
+	var req byte[>..] = [];
+	req.append("{\"jsonrpc\":\"2.0\","); if !notify { req.append("\"id\":"); req.append(str(m.nid)); req.push(','); }
+	req.append("\"method\":"); jq(req, method); if params.len > 0 { req.append(",\"params\":"); req.append(params); } req.push('}');
+	var msg byte[>..] = [];
+	if m.url.len > 0 {
+		var hd byte[>..] = [];
+		hd.append("Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-06-18\r\n"); hd.append(m.headers);
+		if m.sid.len > 0 { hd.append("Mcp-Session-Id: "); hd.append(m.sid); hd.append("\r\n"); }
+		let h = net::http_fetch("POST", m.url, hd, req, m.timeout);
+		let sid = net::http_header(h.head, "Mcp-Session-Id");
+		if sid.len > 0 { m.sid.clear(); m.sid.append(sid); }
+		if h.status < 200 || h.status >= 300 { m.err.append("HTTP "); m.err.append(str(h.status)); m.err.push(' '); m.err.append(h.err); return false; }
+		if notify { return true; }
+		var d = json::Doc{};
+		if !mcp_pick(d, h.body, m.nid, msg) { m.err.append("no reply with matching id"); return false; }
+	} else {
+		req.push('\n');
+		if !proc_write(m.p, req) { m.err.append("server pipe closed"); return false; }
+		if notify { return true; }
+		let end = clock_ns() + m.timeout * 1000000;
+		var ln byte[>..] = [];
+		var d = json::Doc{};
+		var got = false;
+		while !got && clock_ns() < end {
+			if !proc_line(m.p, (end - clock_ns()) / 1000000, ln) { m.err.append("no reply before timeout or server exited"); return false; }
+			got = mcp_pick(d, ln, m.nid, msg);
+		}
+		if !got { m.err.append("timeout"); return false; }
+	}
+	var d = json::Doc{};
+	let root, err = json::parse(msg, d);
+	let er = json::member(d, root, "error");
+	if er >= 0 { m.err.append(method); m.err.append(": "); m.err.append(jstr(d, json::member(d, er, "message"))); return false; }
+	out.append(jtext(d, json::member(d, root, "result")));
+	true
+}
+fn mcp_connect(m Mcp&) bool {
+	if m.up { return true; }
+	if m.url.len == 0 { if !proc_spawn(m.argv, m.envv, m.p) { m.err.clear(); m.err.append("could not start server"); return false; } }
+	var r byte[>..] = [];
+	if !mcp_rpc(m, "initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"amni-ai\",\"version\":\"1\"}}", false, r) { return false; }
+	mcp_rpc(m, "notifications/initialized", "", true, r);
+	m.up = true; true
+}
+fn mcp_tools(m Mcp&) bool {
+	if m.tools.len > 0 { return true; }
+	if !mcp_connect(m) { return false; }
+	var cur byte[>..] = [];
+	var all byte[>..] = []; all.push('[');
+	var n = 0;
+	loop {
+		var p byte[>..] = []; p.push('{'); if cur.len > 0 { p.append("\"cursor\":"); jq(p, cur); } p.push('}');
+		var r byte[>..] = [];
+		if !mcp_rpc(m, "tools/list", p, false, r) { return false; }
+		var d = json::Doc{};
+		let root, err = json::parse(r, d);
+		json::each(d, json::member(d, root, "tools")) { t =>
+			let nm = jstr(d, json::member(d, t, "name"));
+			if (m.inc.len == 0 || has_item(m.inc, nm)) && !has_item(m.exc, nm) { if n > 0 { all.push(','); } all.append(jtext(d, t)); n++; }
+		};
+		cur.clear(); cur.append(jstr(d, json::member(d, root, "nextCursor")));
+		if cur.len == 0 { break; }
+	}
+	all.push(']'); m.tools.clear(); m.tools.append(all); true
+}
+fn mcp_allowed(m Mcp&, tool const byte[:]) bool {
+	if !mcp_tools(m) { return false; }
+	var d = json::Doc{};
+	let root, err = json::parse(m.tools, d);
+	var ok = false;
+	json::each(d, root) { t => if jstr(d, json::member(d, t, "name")) == tool { ok = true; } };
+	ok
+}
+fn mcp_call(m Mcp&, tool const byte[:], args const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if !mcp_allowed(m, tool) { if m.err.len == 0 { m.err.append(m.name); m.err.append(" has no allowed tool "); m.err.append(tool); } return false; }
+	var p byte[>..] = []; p.append("{\"name\":"); jq(p, tool); p.append(",\"arguments\":"); p.append(if args.len > 0 { args } else { "{}" }); p.push('}');
+	var r byte[>..] = [];
+	if !mcp_rpc(m, "tools/call", p, false, r) { return false; }
+	var d = json::Doc{};
+	let root, err = json::parse(r, d);
+	json::each(d, json::member(d, root, "content")) { c => if jstr(d, json::member(d, c, "type")) == "text" { if out.len > 0 { out.push('\n'); } out.append(jstr(d, json::member(d, c, "text"))); } };
+	let sc = json::member(d, root, "structuredContent");
+	if out.len == 0 && sc >= 0 { out.append(jtext(d, sc)); }
+	let ie, iok = json::as_bool(d, json::member(d, root, "isError"));
+	if iok && ie { m.err.append(out); return false; }
+	true
+}
+fn mcp_index(ms Mcp[>..]&, name const byte[:]) int { for i in 0..ms.len { if ms[i].name == name { return i; } } -1 }
+fn mcp_search(ms Mcp[>..]&, query const byte[:], k int, out byte[>..]&) {
+	let terms = words_of(query);
+	var hits byte[>..][>..] = []; var scores int[>..] = [];
+	for i in 0..ms.len {
+		if !mcp_tools(ms[i]) { continue; }
+		var d = json::Doc{};
+		let root, err = json::parse(ms[i].tools, d);
+		json::each(d, root) { t =>
+			var hay byte[>..] = []; hay.append(jstr(d, json::member(d, t, "name"))); hay.push(' '); hay.append(jstr(d, json::member(d, t, "description")));
+			var sc = 0; for w in terms { sc += count_ci(hay, w); }
+			if sc > 0 || terms.len == 0 {
+				var h byte[>..] = []; h.append("{\"server\":"); jq(h, ms[i].name); h.append(",\"name\":"); jq(h, jstr(d, json::member(d, t, "name"))); h.append(",\"description\":"); jq(h, cut_utf8(jstr(d, json::member(d, t, "description")), 300)); h.append(",\"inputSchema\":"); let s = json::member(d, t, "inputSchema"); h.append(if s >= 0 { jtext(d, s) } else { "{}" }); h.push('}');
+				hits.push(copy(h)); scores.push(sc);
+			}
+		};
+	}
+	out.push('[');
+	var n = 0;
+	while n < k {
+		var best = -1;
+		for i in 0..hits.len { if scores[i] >= 0 && (best < 0 || scores[i] > scores[best]) { best = i; } }
+		if best < 0 { break; }
+		if n > 0 { out.push(','); } out.append(hits[best]); scores[best] = -1; n++;
+	}
+	out.push(']');
+}
+fn mcp_close_all(ms Mcp[>..]&) { for i in 0..ms.len { if ms[i].url.len == 0 && ms[i].p.pid > 0 { proc_stop(ms[i].p); } ms[i].up = false; } }

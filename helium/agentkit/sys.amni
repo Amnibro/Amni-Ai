@@ -1,0 +1,104 @@
+import os;
+import ffi;
+import json;
+extern "libc.so.6" {
+	fn c_pipe(p uint) i32 = "pipe";
+	fn c_fork() i32 = "fork";
+	fn c_dup2(a i32, b i32) i32 = "dup2";
+	fn c_close(fd i32) i32 = "close";
+	fn c_execvpe(f uint, a uint, e uint) i32 = "execvpe";
+	fn c_write(fd i32, b uint, n uint) int = "write";
+	fn c_read(fd i32, b uint, n uint) int = "read";
+	fn c_exit(c i32) = "_exit";
+	fn c_waitpid(p i32, s uint, o i32) i32 = "waitpid";
+	fn c_kill(p i32, s i32) i32 = "kill";
+	fn c_poll(p uint, n uint, ms i32) i32 = "poll";
+	fn c_open(p uint, f i32, m i32) i32 = "open";
+}
+struct Proc { pid int = -1, wfd int = -1, rfd int = -1, buf byte[>..] = [] }
+fn le32(b const byte[:], o int) int { (b[o] as int) | (b[o + 1] as int) << 8 | (b[o + 2] as int) << 16 | (b[o + 3] as int) << 24 }
+fn put64(o byte[>..]&, v uint) { for i in 0..8 { o.push(((v >> (8 * i)) & 255) as! byte); } }
+fn cz(s const byte[:]) byte[>..] { var o byte[>..] = []; o.append(s); o.push(0); o }
+fn getenv_or(name const byte[:], dflt const byte[:]) byte[>..] { var o byte[>..] = []; if !env(name, o) || o.len == 0 { o.clear(); o.append(dflt); } o }
+fn home_path(rel const byte[:]) byte[>..] { var o byte[>..] = []; env("HOME", o); o.push('/'); o.append(rel); o }
+fn make_dirs(p const byte[:]) { for i in 1..p.len + 1 { if i == p.len || p[i] == '/' { make_dir(p[..i]); } } }
+fn parent_dir(p const byte[:]) const byte[:] { var k = p.len; while k > 0 && p[k - 1] != '/' { k--; } if k > 1 { p[..k - 1] } else { p[..k] } }
+fn expand_vars(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < s.len {
+		let e = if i + 1 < s.len && s[i] == '$' && s[i + 1] == '{' { find(s, "}", i) } else { -1 };
+		if e > i { var v byte[>..] = []; env(s[i + 2..e], v); o.append(v); i = e + 1; } else { o.push(s[i]); i++; }
+	}
+	o
+}
+fn proc_spawn(argv byte[>..][>..]&, envv byte[>..][>..]&, p Proc&) bool {
+	if argv.len == 0 { return false; }
+	var a byte[>..] = []; a.resize(8, 0);
+	var b byte[>..] = []; b.resize(8, 0);
+	if c_pipe(ffi::ptr(a[..])) != 0 || c_pipe(ffi::ptr(b[..])) != 0 { return false; }
+	var hold byte[>..][>..] = [];
+	for s in argv { hold.push(cz(s)); }
+	for s in envv { hold.push(cz(s)); }
+	var av byte[>..] = []; var ev byte[>..] = [];
+	for i in 0..hold.len { if i < argv.len { put64(av, ffi::ptr(hold[i][..])); } else { put64(ev, ffi::ptr(hold[i][..])); } }
+	put64(av, 0); put64(ev, 0);
+	var dn = cz("/dev/null");
+	let pid = c_fork() as int;
+	if pid == 0 {
+		c_dup2(le32(a, 0) as i32, 0); c_dup2(le32(b, 4) as i32, 1);
+		let nul = c_open(ffi::ptr(dn[..]), 1, 0); if nul >= 0 { c_dup2(nul, 2); }
+		for fd in 3..256 { c_close(fd as i32); }
+		c_execvpe(ffi::ptr(hold[0][..]), ffi::ptr(av[..]), ffi::ptr(ev[..])); c_exit(127);
+	}
+	c_close(le32(a, 0) as i32); c_close(le32(b, 4) as i32);
+	if pid < 0 { c_close(le32(a, 4) as i32); c_close(le32(b, 0) as i32); return false; }
+	p.pid = pid; p.wfd = le32(a, 4); p.rfd = le32(b, 0); p.buf.clear(); true
+}
+fn proc_write(p Proc&, s const byte[:]) bool {
+	var buf byte[>..] = []; buf.append(s); var off = 0;
+	while off < buf.len { let n = c_write(p.wfd as i32, ffi::ptr(buf[off..]), (buf.len - off) as uint); if n <= 0 { return false; } off += n; }
+	true
+}
+fn fd_ready(fd int, ms int) bool {
+	var pf byte[>..] = []; for i in 0..4 { pf.push(((fd >> (8 * i)) & 255) as! byte); } pf.push(1); pf.push(0); pf.push(0); pf.push(0);
+	c_poll(ffi::ptr(pf[..]), 1 as uint, ms as i32) > 0
+}
+fn proc_line(p Proc&, ms int, out byte[>..]&) bool {
+	out.clear();
+	let end = clock_ns() + ms * 1000000;
+	loop {
+		let nl = find(p.buf, "\n", 0);
+		if nl >= 0 { out.append(p.buf[..nl]); var rest byte[>..] = []; rest.append(p.buf[nl + 1..]); p.buf.clear(); p.buf.append(rest); return true; }
+		let left = (end - clock_ns()) / 1000000;
+		if left <= 0 || !fd_ready(p.rfd, left) { return false; }
+		var chunk byte[>..] = []; chunk.resize(65536, 0);
+		let n = c_read(p.rfd as i32, ffi::ptr(chunk[..]), 65536 as uint);
+		if n <= 0 { return false; }
+		p.buf.append(chunk[..n]);
+	}
+	false
+}
+fn proc_stop(p Proc&) {
+	if p.pid <= 0 { return; }
+	c_close(p.wfd as i32); c_close(p.rfd as i32);
+	var st byte[>..] = []; st.resize(8, 0);
+	var waited = false;
+	for i in 0..20 { if c_waitpid(p.pid as i32, ffi::ptr(st[..]), 1) == p.pid as i32 { waited = true; break; } sleep_ms(50); }
+	if !waited { c_kill(p.pid as i32, 15); c_waitpid(p.pid as i32, ffi::ptr(st[..]), 0); }
+	p.pid = -1;
+}
+fn jstr(d json::Doc&, n int) const byte[:] { let s, ok = json::as_string(d, n); if ok { s } else { "" } }
+fn jint(d json::Doc&, n int, dflt int) int { let v, ok = json::as_i64(d, n); if ok { v } else { dflt } }
+fn jtext(d json::Doc&, n int) byte[>..] { var o byte[>..] = []; if n >= 0 { json::format_node(o, d, n); } o }
+fn jq(o byte[>..]&, s const byte[:]) { json::format_string(o, s); }
+fn jlist(d json::Doc&, n int) byte[>..][>..] { var o byte[>..][>..] = []; for i in 0..json::count(d, n) { var s byte[>..] = []; s.append(jstr(d, json::element(d, n, i))); o.push(copy(s)); } o }
+fn has_item(xs byte[>..][>..]&, s const byte[:]) bool { for x in xs { if x == s { return true; } } false }
+fn lc(s const byte[:]) byte[>..] { var o byte[>..] = []; for c in s { o.push(lower(c)); } o }
+fn count_ci(hay const byte[:], w const byte[:]) int { var n = 0; let h = lc(hay); var i = find(h, w, 0); while i >= 0 { n++; i = find(h, w, i + w.len); } n }
+fn words_of(s const byte[:]) byte[>..][>..] {
+	var o byte[>..][>..] = []; var cur byte[>..] = [];
+	for i in 0..s.len + 1 { let c = if i < s.len { lower(s[i]) } else { ' ' }; if isalnum(c) || c == '_' || c >= 128 { cur.push(c); } else { if cur.len > 1 { o.push(copy(cur)); } cur.clear(); } }
+	o
+}
+fn now_s() int { time_ns() / 1000000000 }
+fn cut_utf8(s const byte[:], n int) const byte[:] { if s.len <= n { return s; } var k = n; while k > 0 && (s[k] & 0xC0) == 0x80 { k--; } s[..k] }
