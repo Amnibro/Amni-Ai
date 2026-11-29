@@ -6,7 +6,7 @@ let ENV_STEPS = 37;
 let ENV_MAX_S = 600.0;
 let ENV_STALL = 3;
 let ENV_MISS = 5;
-let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text. If you have not seen the commands yet, send the help or menu command that appears in the text. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try; a goal with no amount or count is met once your own replies show real progress on it. gives_away is true if next would give, send or transfer money or items to someone else.";
+let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text. If you have not seen the commands yet, send the help or menu command that appears in the text. Never build a command from a name, the goal or a game title: if it is not in the printed list, it does not exist. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try; a goal with no amount or count is met once your own replies show real progress on it. gives_away is true if next would give, send or transfer money or items to someone else.";
 let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"}},\"required\":[\"state\",\"why\",\"done\",\"next\",\"gives_away\"]}";
 let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, using only numbers that appear in the replies, and what is next if the goal is not met. Say something did not answer only about an action whose reply below is empty. No JSON, no lists of commands, no quotes of the replies.";
 let ENV_LEARN = "You keep notes about one interactive program. From the actions and replies, write up to 4 short plain lines someone would need next time: command syntax that worked, what failed and why, costs, free offers, waits. Use only what the replies show and skip anything already in the old notes. No JSON. Reply NONE if nothing new.";
@@ -17,6 +17,25 @@ struct Screen { display byte[..32] }
 struct Input { device byte[..64] }
 struct Step { cmd byte[..128], sent bool, obs byte[..1800] }
 struct Run { end byte[..64], secs real, sent int, state byte[..400], log byte[>..] }
+var env_later byte[>..];
+var hb_chans byte[>..][>..];
+var hb_max int[>..];
+var hb_at = 0.0;
+var hb_s = 60.0;
+var hb_n = 0;
+fn hb_tick(s net::Sio&) bool {
+	if hb_chans.len == 0 || clock() - hb_at < hb_s { return false; }
+	hb_at = clock(); hb_n++;
+	for ci in hb_chans.len {
+		var q byte[>..] = [];
+		q.append("{\"code\":\""); esc_json(hb_chans[ci], q); q.append("\",\"sort\":\"created\",\"limit\":"); q.append(if hb_max[ci] < 0 { "1" } else { "50" });
+		if hb_max[ci] > 0 { q.append(",\"after\":"); q.append(str(hb_max[ci])); }
+		q.push('}');
+		net::sio_emit(s, "get-messages", q);
+	}
+	true
+}
+fn env_keep(name const byte[:], args const byte[:]) { env_later.append(name); env_later.push(31); env_later.append(args); env_later.push(30); }
 fn env_has(list const byte[:], name const byte[:], sep byte = '\n') bool {
 	var p = 0;
 	while p < list.len {
@@ -38,19 +57,23 @@ fn env_word(t const byte[:], corpus const byte[:], ci bool) bool {
 	}
 	false
 }
-fn env_sigil(g const byte[:], corpus const byte[:]) bool {
-	for i in (if corpus.len > g.len { corpus.len - g.len } else { 0 }) {
-		if corpus[i..i + g.len] == g && (i == 0 || env_edge(corpus[i - 1])) && is_tok(corpus[i + g.len]) { return true; }
-	}
-	false
-}
+fn env_sig(c byte) bool { c > 32 && !is_tok(c) && c != '<' && c != '(' && c != '[' && c != '`' && c != '"' && c != '\'' && c != '*' && c != '#' && c != '@' && c != ':' && c != ',' && c != '|' }
 fn env_seen(cmd const byte[:], corpus const byte[:]) bool {
 	var e = 0;
 	while e < cmd.len && cmd[e] != ' ' { e++; }
-	let t = cmd[..e];
-	var g = 0;
-	while g < t.len && !is_tok(t[g]) { g++; }
-	env_word(t, corpus, false) || (g > 0 && g < 3 && t.len - g >= 3 && env_sigil(t[..g], corpus) && env_word(t[g..], corpus, true))
+	if cmd.len > 2 && cmd[0] == '<' && cmd[cmd.len - 1] == '>' { return contains_ci(corpus, cmd); }
+	env_word(cmd[..e], corpus, false)
+}
+fn env_cmds(t const byte[:], out byte[>..]&) {
+	var i = 0;
+	while i < t.len {
+		let b = if i == 0 { ' ' } else { t[i - 1] };
+		var j = i; var g = i;
+		if t[i] == '<' && b <= 32 { j = i + 1; while j < t.len && j - i < 40 && t[j] != '>' && t[j] != '\n' { j++; } j = if j < t.len && t[j] == '>' && j > i + 1 { j + 1 } else { i }; }
+		else if env_edge(b) && env_sig(t[i]) { while g < t.len && g - i < 2 && env_sig(t[g]) { g++; } j = g; while j < t.len && is_tok(t[j]) { j++; } j = if g < t.len && ((t[g] >= 'a' && t[g] <= 'z') || (t[g] >= 'A' && t[g] <= 'Z')) && j - g >= 2 && (j == t.len || env_edge(t[j]) || t[j] == '.' || t[j] == ',') { j } else { i }; }
+		if j > i && out.len + j - i < 1977 && !env_has(out, t[i..j], ' ') { out.append(t[i..j]); out.push(' '); }
+		i = if j > i { j } else { i + 1 };
+	}
 }
 fn env_fresh(obs const byte[:], corpus const byte[:]) bool {
 	var p = 0;
@@ -151,6 +174,14 @@ fn env_selftest(path const byte[:]) bool {
 		let root, err = json::parse(buf[pos..end], d);
 		pos = end + 1;
 		if err.len != 0 || root < 0 { continue; }
+		let pr, okpr = json::as_string(d, json::member(d, root, "printed"));
+		if okpr {
+			n++;
+			let al = json::member(d, root, "allow"); let dn = json::member(d, root, "deny");
+			for k in json::count(d, al) { let c, okc = json::as_string(d, json::element(d, al, k)); if okc && !env_seen(c, pr) { bad++; print("env selftest: should allow ", c); } }
+			for k in json::count(d, dn) { let c, okc = json::as_string(d, json::element(d, dn, k)); if okc && env_seen(c, pr) { bad++; print("env selftest: should refuse ", c); } }
+			continue;
+		}
 		var t byte[>..] = []; var b byte[>..] = [];
 		env_text(d, root, 1, t, b);
 		n++;
@@ -182,6 +213,7 @@ fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 		if (last < 0.0 && now - t0 > 10.0) || (last >= 0.0 && now - last > 2.7) || now - t0 > 17.0 { break; }
 		let st = net::sio_pump(a.s);
 		if st == net::SIO_ERR || st == net::SIO_CLOSED { obs.append("(connection dropped)"); return false; }
+		hb_tick(a.s);
 		var ab byte[>..] = [];
 		if !acked && net::sio_ack(a.s, ack, ab) {
 			acked = true;
@@ -191,6 +223,7 @@ fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 			if ek.len == 0 && oker { if obs.len > 0 { obs.push('\n'); } obs.append("("); obs.append(er); obs.append(")"); last = clock(); }
 		}
 		while net::sio_event(a.s, en, ea) != -2 {
+			env_keep(en, ea);
 			let edit = en == "message-bot-parts" || en == "message-edited";
 			if en != "new-message" && !edit { continue; }
 			var d = json::Doc{};
@@ -258,9 +291,7 @@ fn env_act(a Replay&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 		rep_rows(a.rows) { c, o => { if k >= 0 && rep_score(c, cmd) == best { if k == 0 { obs.append(o); } k--; } } };
 		who.append(a.name); who.push('\n');
 	}
-	var te = 0;
-	while te < cmd.len && cmd[te] != ' ' { te++; }
-	if !env_seen(cmd, a.corpus) { a.bad++; } else if !env_word(cmd[..te], a.corpus, false) { a.inf++; }
+	if !env_seen(cmd, a.corpus) { a.bad++; }
 	if a.last == cmd && a.prev == cut(obs, 1999) { a.dup++; }
 	a.last.clear(); a.last.append(cut(cmd, 127));
 	a.prev.clear(); a.prev.append(cut(obs, 1999));
@@ -290,7 +321,7 @@ fn env_ref(c const byte[:], out byte[>..]&) {
 fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpus0 const byte[:], notes const byte[:], owner bool, url const byte[:], r Run&) {
 	let t0 = clock();
 	var steps Step[>..] = [];
-	var corpus byte[>..] = []; corpus.append(corpus0); corpus.push(30); corpus.append(goal);
+	var corpus byte[>..] = []; corpus.append(corpus0);
 	var ref byte[>..] = []; env_ref(corpus0, ref);
 	var stall = 0; var miss = 0; var sent = 0;
 	while true {
@@ -308,6 +339,8 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 			for s, i in steps { lg.append("> "); lg.append(s.cmd); lg.push('\n'); lg.append(cut(s.obs, if i + 3 >= steps.len { 1799 } else { 177 })); lg.push('\n'); }
 			u.append("\nYOUR ACTIONS AND WHAT CAME BACK:\n"); u.append(tail(lg, 7777));
 		}
+		var known byte[>..] = []; env_cmds(corpus, known);
+		u.append("\nCOMMANDS AND CONTROLS PRINTED SO FAR (the only things you may send): "); u.append(if known.len > 0 { known[..] } else { "none yet" });
 		if r.state.len > 0 { u.append("\nYOUR STATE NOTES: "); u.append(r.state); }
 		var raw byte[>..] = [];
 		if !llm_step(url, ENV_SYS, u, raw, ENV_SCHEMA, "0.4") { r.end.append("model error"); break; }
@@ -331,7 +364,10 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		if nxt.len == 0 { env_note(steps, "(nothing)", "(you chose no action but the goal is not done: send a command from the printed text, or set done if nothing useful is left)", false); miss++; continue; }
 		if okg && gv && !owner { env_note(steps, nxt, "(not sent: giving money or items away needs the owner to ask)", false); miss++; continue; }
 		if nxt[0] == '{' || nxt[0] == '[' { env_note(steps, nxt, "(not sent: next must be the plain command text, not JSON)", false); miss++; continue; }
-		if !env_seen(nxt, if is_tok(nxt[0]) { corpus[corpus0.len..] } else { corpus[..] }) { env_note(steps, nxt, "(not sent: that command never appeared in the printed text; use one that did)", false); miss++; continue; }
+		if !env_seen(nxt, corpus) { var why byte[>..] = []; why.append("(not sent: it is not a command or control printed here; send one of: "); why.append(if known.len > 0 { known[..] } else { "nothing printed yet" }); why.push(')'); env_note(steps, nxt, why, false); miss++; continue; }
+		var menu = false;
+		for s in steps { if s.sent && s.cmd == nxt && contains_ci(s.obs[..], " <") { menu = true; } }
+		if menu { env_note(steps, nxt, "(not sent: you already opened that menu; press one of its <Label> controls to change page)", false); miss++; continue; }
 		var p1 = -1; var p2 = -1;
 		for s, i in steps { if s.sent { p2 = p1; p1 = i; } }
 		if p2 >= 0 && steps[p1].cmd == nxt && steps[p2].cmd == nxt && steps[p1].obs == steps[p2].obs { env_note(steps, nxt, "(not sent: same action, same result twice; change approach)", false); miss++; continue; }
