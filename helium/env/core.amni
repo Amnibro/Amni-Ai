@@ -5,6 +5,7 @@ import env.base;
 let ENV_STEPS = 37;
 let ENV_MAX_S = 600.0;
 let ENV_STALL = 3;
+let ENV_MISS = 5;
 let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text. If you have not seen the commands yet, send the help or menu command that appears in the text. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try. gives_away is true if next would give, send or transfer money or items to someone else.";
 let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"}},\"required\":[\"state\",\"why\",\"done\",\"next\",\"gives_away\"]}";
 let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, using only numbers that appear in the replies, and what is next if the goal is not met. Say something did not answer only about an action whose reply below is empty. No JSON, no lists of commands, no quotes of the replies.";
@@ -101,7 +102,7 @@ fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 			let rto, okr = json::as_i64(d, json::member(d, m, "reply_to"));
 			if !okid || !oku || !okt { continue; }
 			if uid == a.me {
-				if mid < 0 && trim(txt) == trim(cmd) { mid = id; if a.sent.len < 64 { a.sent.push(id); } }
+				if mid < 0 { mid = id; if a.sent.len < 64 { a.sent.push(id); } }
 				continue;
 			}
 			let known = okun && env_has(a.users, un);
@@ -172,11 +173,11 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 	var steps Step[>..] = [];
 	var corpus byte[>..] = []; corpus.append(corpus0); corpus.push(30); corpus.append(goal);
 	var ref byte[>..] = []; env_ref(corpus0, ref);
-	var stall = 0; var sent = 0;
+	var stall = 0; var miss = 0; var sent = 0;
 	while true {
 		if steps.len >= ENV_STEPS { r.end.append("step cap"); break; }
 		if clock() - t0 >= ENV_MAX_S { r.end.append("time cap"); break; }
-		if stall >= ENV_STALL { r.end.append("dead end"); break; }
+		if stall >= ENV_STALL || miss >= ENV_MISS { r.end.append("dead end"); break; }
 		var u byte[>..] = [];
 		u.append("GOAL from "); u.append(asker); u.append(": "); u.append(goal);
 		format(u, "\nSTEPS ", steps.len, "/", ENV_STEPS);
@@ -197,7 +198,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		while a0 < raw.len && raw[a0] != '{' { a0++; }
 		var d = json::Doc{};
 		let root, err = json::parse(raw[a0..], d);
-		if err.len != 0 || root < 0 { env_note(steps, "(unreadable)", "(your reply was not the JSON asked for)", false); stall++; continue; }
+		if err.len != 0 || root < 0 { env_note(steps, "(unreadable)", "(your reply was not the JSON asked for)", false); miss++; continue; }
 		let st, oks = json::as_string(d, json::member(d, root, "state"));
 		let nx, okn = json::as_string(d, json::member(d, root, "next"));
 		let dn, okd = json::as_bool(d, json::member(d, root, "done"));
@@ -206,21 +207,21 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		var nxt byte[>..] = [];
 		if okn { for c in nx { if c > 32 { nxt.push(c); } else if nxt.len > 0 && nxt[nxt.len - 1] != ' ' { nxt.push(' '); } } }
 		while nxt.len > 0 && nxt[nxt.len - 1] == ' ' { nxt.pop(); }
-		if okd && dn && sent == 0 { env_note(steps, "(done)", "(not accepted: you have not acted yet, so your own state is unknown; nothing printed for other people is yours)", false); stall++; continue; }
+		if okd && dn && sent == 0 { env_note(steps, "(done)", "(not accepted: you have not acted yet, so your own state is unknown; nothing printed for other people is yours)", false); miss++; continue; }
 		if okd && dn { r.end.append("done"); break; }
-		if nxt.len == 0 { env_note(steps, "(nothing)", "(you chose no action but the goal is not done: send a command from the printed text, or set done if nothing useful is left)", false); stall++; continue; }
-		if okg && gv && !owner { env_note(steps, nxt, "(not sent: giving money or items away needs the owner to ask)", false); stall++; continue; }
-		if nxt[0] == '{' || nxt[0] == '[' { env_note(steps, nxt, "(not sent: next must be the plain command text, not JSON)", false); stall++; continue; }
-		if !env_seen(nxt, corpus) { env_note(steps, nxt, "(not sent: that command never appeared in the printed text; use one that did)", false); stall++; continue; }
+		if nxt.len == 0 { env_note(steps, "(nothing)", "(you chose no action but the goal is not done: send a command from the printed text, or set done if nothing useful is left)", false); miss++; continue; }
+		if okg && gv && !owner { env_note(steps, nxt, "(not sent: giving money or items away needs the owner to ask)", false); miss++; continue; }
+		if nxt[0] == '{' || nxt[0] == '[' { env_note(steps, nxt, "(not sent: next must be the plain command text, not JSON)", false); miss++; continue; }
+		if !env_seen(nxt, corpus) { env_note(steps, nxt, "(not sent: that command never appeared in the printed text; use one that did)", false); miss++; continue; }
 		var p1 = -1; var p2 = -1;
 		for s, i in steps { if s.sent { p2 = p1; p1 = i; } }
-		if p2 >= 0 && steps[p1].cmd == nxt && steps[p2].cmd == nxt && steps[p1].obs == steps[p2].obs { env_note(steps, nxt, "(not sent: same action, same result twice; change approach)", false); stall++; continue; }
+		if p2 >= 0 && steps[p1].cmd == nxt && steps[p2].cmd == nxt && steps[p1].obs == steps[p2].obs { env_note(steps, nxt, "(not sent: same action, same result twice; change approach)", false); miss++; continue; }
 		var stale = false;
 		for s in steps { if s.sent { let dull = starts_with(s.obs[..], "(nothing"); stale = if s.cmd == nxt { dull } else { stale && dull }; } }
-		if stale { env_note(steps, nxt, "(not sent: last time it brought nothing new; try a different command from the printed text)", false); stall++; continue; }
+		if stale { env_note(steps, nxt, "(not sent: last time it brought nothing new; try a different command from the printed text)", false); miss++; continue; }
 		var obs byte[>..] = []; var who byte[>..] = [];
 		if !env_act(a, nxt, obs, who) { r.end.append("adapter "); r.end.append(cut(obs, 50)); break; }
-		sent++;
+		sent++; miss = 0;
 		let fresh = env_fresh(obs, corpus);
 		stall = if fresh { 0 } else { stall + 1 };
 		var view byte[>..] = [];
