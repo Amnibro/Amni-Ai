@@ -26,9 +26,9 @@ def child(path,name,trig,bar,out,locked):
     if not locked:ha.peer_lock=contextlib.nullcontext
     ch=Chan(path);h=FH(ch,name,0.4);m=next(x for x in ch._load() if x['id']==trig);bar.wait();r,a,tr=ha.deliver(h,'c',m);out.put(bool(r))
 class T(unittest.TestCase):
-    def setUp(s):s.ans=ha.answer;s.nm=os.environ.get('AMI_NAME');s.pl=ha.peer_lock;s.rd=inn.read;s.ad=inn.adopted;s.aw=inn.answers;ha._OWN=[]
+    def setUp(s):s.ans=ha.answer;s.nm=os.environ.get('AMI_NAME');s.pl=ha.peer_lock;s.rd=inn.read;s.ad=inn.adopted;s.aw=inn.answers;s.sh=inn.shape;inn.shape=lambda reply,message='',context='',judge_fn=None:{'explain':0,'neat':0,'vague':0,'total':0,'by':'test'};ha._OWN=[]
     def tearDown(s):
-        ha.answer=s.ans;ha.peer_lock=s.pl;inn.read=s.rd;inn.adopted=s.ad;inn.answers=s.aw;ha._OWN=[]
+        ha.answer=s.ans;ha.peer_lock=s.pl;inn.read=s.rd;inn.adopted=s.ad;inn.answers=s.aw;inn.shape=s.sh;ha._OWN=[]
         os.environ.pop('AMI_NAME',None) if s.nm is None else os.environ.update(AMI_NAME=s.nm)
     def test_cap_on_reply_chain_ignores_unrelated_human(s):
         ch=Chan();ami,adam=FH(ch,'Ami'),FH(ch,'Adam')
@@ -252,4 +252,17 @@ class T(unittest.TestCase):
         s.assertEqual(ha.unworn(a,own),a)
         long='I can search the web for you. I can draw images on request. I can do math. Ask away.'
         s.assertEqual(ha.unworn('Hark! I can search the web for you. I can draw images on request. I can do math.',[long]),'Hark! I can search the web for you. I can draw images on request. I can do math.')
+    def test_shape_scores_real_replies(s):
+        sh=s.sh;no=lambda a,b,c:{}
+        msg='how fares your adventures with the hobbits'
+        before="Hark, Amnibro! My travels with the hobbits have been... well, filled with wonder, peril, and the occasional encounter with a particularly grumpy troll. The Shire holds many secrets, and I've learned that even the smallest of creatures can carry great burdens. What matters most to you today?"
+        after="My travels with the hobbits have been filled with wonder, small folk who find great joy in pipe-weed and fellowship. Yet peril lurks beyond the Shire's green hills, and I've seen how even the smallest hearts can bear heavy burdens."
+        b,a=sh(before,msg,'',no),sh(after,msg,'',no);s.assertEqual(b['by'],'form');s.assertGreater(b['total'],a['total']);s.assertGreater(b['explain'],a['explain'])
+        msg2='can you tell @admin what you can do?'
+        before2="@Amnibro, I am Adam, a humble servant of Amni-Scient's creations. My capabilities extend beyond mere words; I can weave images from the ether, traverse the vast repositories of code, and navigate the digital realms with precision. Yet, even the greatest wizard cannot conjure all things, my reach is bound by the laws of this realm. What wisdom or knowledge do you seek from me?"
+        after2="@MutantRabbit767 I can draw SFW images, search the web, read public GitHub repos, run Helium code, quote live stock prices and translate Al Bhed."
+        s.assertGreater(sh(before2,msg2,'',no)['total'],sh(after2,msg2,'',no)['total'])
+        j=sh(before,msg,'',lambda a,b,c:{'explain':8,'neat':6,'vague':3});s.assertEqual((j['total'],j['by']),(17,'judge'))
+        s.assertIn('no wrap-up line',inn.fix(j));s.assertNotIn('generic abstractions',inn.fix(j))
+        ha.SC.clear();ha.SC.update({before:17,after:3});s.assertEqual(ha.best([before,after],[]),after)
 if __name__=='__main__':unittest.main()

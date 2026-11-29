@@ -61,3 +61,24 @@ def answers(reply:str,message:str,style:str='',judge_fn=None,context:str='')->bo
     try:d=(judge_fn or (lambda a,b:_chat(_url(),_ANSWER,f'Style in effect, if any: {style or "(none)"}\n'+(f'The user message replies to: {str(context)[:300]}\n' if context else '')+f'User message: {b}\nReply: {a}',70)))(reply,message)
     except Exception:d={}
     return bool(isinstance(d,dict) and d.get('answers',True))
+SHAPE_MAX=int(os.environ.get('AMI_SHAPE_MAX','17'))
+_SHAPE='You rate one chat reply for three structural habits of machine-written text. Reply with ONLY JSON: {"explain":0,"neat":0,"vague":0}, each 0-9. explain: how much the reply spells out its point or moral, restates or summarizes itself, or adds a wrap-up line or closing question the conversation does not need (0 = says it once and stops). neat: how much it forces a tidy intro, body and conclusion or a moralizing ending where a person would just answer (0 = shaped like a natural chat answer). vague: how much it uses generic abstractions where a specific concrete detail from the conversation, the user or the real world was available (0 = concrete and specific). Rate the shape only, not the topic, voice, style or politeness.'
+def _ws(t:str)->set:return set(re.findall(r"[a-z0-9']{4,}",str(t or '').lower()))
+def form(reply:str,message:str='',context:str='')->dict:
+    r=str(reply or '').strip();s=[x for x in re.split(r'(?<=[.!?])\s+|\n+',r) if x.strip() and not x.lstrip().startswith('|')];p=[x for x in re.split(r'\n\s*\n',r) if x.strip()]
+    rest=_ws(' '.join(s[:-1]));last=_ws(s[-1]) if s else set();ov=len(last&rest)/len(last) if last else 0.0
+    ex=min(9,(4 if len(s)>=3 and s[-1].rstrip().endswith('?') else 0)+(4 if len(s)>=3 and ov>=0.5 else 0)+(1 if len(s)>=7 else 0))
+    one=lambda x:len([y for y in re.split(r'(?<=[.!?])\s+',x.strip()) if y])<=1
+    ne=min(9,(5 if len(p)>=3 and one(p[0]) and one(p[-1]) else 0)+(3 if len(s)>=4 and ov>=0.4 and len(last)<=len(rest)/3 else 0))
+    w=[x for x in re.findall(r"[A-Za-z0-9']{4,}",r)];k=_ws(message+' '+context)
+    hit=sum(1 for x in w if x.lower() in k or any(c.isdigit() for c in x) or (x[0].isupper() and x.lower() not in k))
+    va=0 if not w else max(0,min(9,round(9*(1-min(1.0,3*hit/len(w))))))
+    return {'explain':ex,'neat':ne,'vague':va}
+def shape(reply:str,message:str='',context:str='',judge_fn=None)->dict:
+    if not str(reply or '').strip():return {'explain':0,'neat':0,'vague':0,'total':0,'by':'empty'}
+    try:d=(judge_fn or (lambda a,b,c:_chat(_url(),_SHAPE,(f'The user message replies to: {str(c)[:300]}\n' if c else '')+f'User message: {str(b)[:500]}\nReply: {a}',40)))(reply,message,context)
+    except Exception:d={}
+    ok=isinstance(d,dict) and all(isinstance(d.get(k),(int,float)) for k in ('explain','neat','vague'))
+    out={k:max(0,min(9,int(d[k]))) for k in ('explain','neat','vague')} if ok else form(reply,message,context)
+    return {**out,'total':sum(out.values()),'by':'judge' if ok else 'form'}
+def fix(s:dict)->str:return 'Rewrite your reply the way a person would answer in chat. '+' '.join(t for k,t in (('explain','Say the point once: no restating, no spelled-out moral, and no wrap-up line or closing question.'),('neat','Drop the tidy intro and conclusion and just answer.'),('vague','Replace generic abstractions with a specific detail from the conversation, the user or the real world.')) if (s or {}).get(k,0)>=4)+' Keep the same facts, style and any code or table.'
