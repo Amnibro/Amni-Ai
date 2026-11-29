@@ -1,4 +1,4 @@
-import ast,html,json,operator,os,re,subprocess,tempfile,threading,urllib.parse
+import ast,html,json,operator,os,re,subprocess,tempfile,threading,time,urllib.parse
 from datetime import date,datetime
 from html.parser import HTMLParser
 from typing import Any,Dict,List
@@ -244,7 +244,7 @@ def events(body:Dict[str,Any],stream:bool=False):
     allow=allowed(body.get('amni_tools'));specs=[SPECS[n] for n in allow];msgs=list(body.get('messages') or []);trace=[];rounds=int(os.environ.get('AMNI_TOOL_ROUNDS','7'));t_dec=float(os.environ.get('AMNI_TOOL_TEMP','0.17'));seen=set();r={};m={};tcs=[];done=False
     q=next((str(m.get('content') or '') for m in reversed(msgs) if isinstance(m,dict) and m.get('role')=='user'),'')
     for i in range(rounds+1):
-        last=i==rounds
+        last=i==rounds or time.monotonic()>=float(body.get('amni_deadline') or 'inf')
         b={**body,'messages':msgs,'temperature':(body.get('temperature') if last or not specs else t_dec),**({'tools':specs} if specs and not last else {}),'amni_atex':False}
         try:
             r=(yield from _sse_round(b)) if stream else _gr.chat_tools(b)
