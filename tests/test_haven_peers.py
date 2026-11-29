@@ -26,7 +26,7 @@ def child(path,name,trig,bar,out,locked):
     if not locked:ha.peer_lock=contextlib.nullcontext
     ch=Chan(path);h=FH(ch,name,0.4);m=next(x for x in ch._load() if x['id']==trig);bar.wait();r,a,tr=ha.deliver(h,'c',m);out.put(bool(r))
 class T(unittest.TestCase):
-    def setUp(s):s.ans=ha.answer;s.nm=os.environ.get('AMI_NAME');s.pl=ha.peer_lock;s.rd=inn.read;s.ad=inn.adopted;s.aw=inn.answers;s.sh=inn.shape;s.vd=inn.verdict;inn.verdict=lambda r,msg,style='',judge_fn=None,context='':{'ok':inn.answers(r,msg,style,context=context) if inn.answers is not s.aw else True,'harm':False};inn.shape=lambda reply,message='',context='',judge_fn=None:{'explain':0,'neat':0,'vague':0,'total':0,'by':'test'};ha._OWN=[]
+    def setUp(s):s.ans=ha.answer;s.nm=os.environ.get('AMI_NAME');s.pl=ha.peer_lock;s.rd=inn.read;s.ad=inn.adopted;s.aw=inn.answers;s.sh=inn.shape;s.vd=inn.verdict;inn.verdict=lambda r,msg,style='',judge_fn=None,context='',can='':{'ok':inn.answers(r,msg,style,context=context) if inn.answers is not s.aw else True,'harm':False,'refuses':False};inn.shape=lambda reply,message='',context='',judge_fn=None:{'explain':0,'neat':0,'vague':0,'total':0,'by':'test'};ha._OWN=[]
     def tearDown(s):
         ha.answer=s.ans;ha.peer_lock=s.pl;inn.read=s.rd;inn.adopted=s.ad;inn.answers=s.aw;inn.shape=s.sh;inn.verdict=s.vd;ha._OWN=[]
         os.environ.pop('AMI_NAME',None) if s.nm is None else os.environ.update(AMI_NAME=s.nm)
@@ -344,7 +344,7 @@ class T(unittest.TestCase):
             u=body['messages'][-1]['content'];seen.append(body['messages'])
             return {'choices':[{'message':{'content':'nah, go easy on them, a lot of them are really hurting' if 'normal voice' in u else rep},'finish_reason':'stop'}]}
         st.run=run;inn.read=lambda text,prior='':{**EMPTY,'style':prior}
-        inn.verdict=lambda r,msg,style='',judge_fn=None,context='':{'ok':'attention lol' not in r,'harm':'attention lol' in r}
+        inn.verdict=lambda r,msg,style='',judge_fn=None,context='',can='':{'ok':'attention lol' not in r,'harm':'attention lol' in r}
         try:
             m={'id':50,'user_id':7,'username':'sn0wdrift','content':'they fake being sad just for attention','created_at':'2026-11-29T04:18:00Z','replyContext':{}}
             a,tr=ha.answer(h,'c',m);s.assertIn('go easy',a);s.assertNotIn('attention lol',a)
@@ -366,4 +366,42 @@ class T(unittest.TestCase):
         s.assertIn('rammu funmt',ab.check(bad,'write a helium script that converts english to albhed'))
         good="```helium\nimport os;\nfn main() {\n\tlet key = \"ypltavkrezgmshubxncdijfqow\";\n\tvar out byte[>..] = [];\n\tfor i in 1..arg_count() { if i > 1 { out.push(32); } for c in args()[i] { if c >= 'a' && c <= 'z' { out.push(key[c - 'a']); } else { out.push(c); } } }\n\tprint(out);\n}\n```"
         s.assertEqual(ab.check(good,'helium english to albhed'),'');s.assertEqual(ab.check(bad,'write me a fibonacci in helium'),'')
+    def test_fit_keeps_section_headers_and_the_question(s):
+        from amni.serve import agent_loop as lp
+        u='BACKGROUND:\n'+'\n'.join(f'[{i}] x: '+'b'*77 for i in range(177))+'\n\nANSWER ONLY THIS: what does it cover?\n\nLINKS ALREADY FETCHED:\n'+'f'*20000+'\n\nSTYLE: plain'
+        out=ha.fit([{'role':'system','content':'PERSONA'},{'role':'user','content':u}],2000);c=out[1]['content']
+        s.assertLessEqual(lp.tokens(out),2000);s.assertIn('ANSWER ONLY THIS: what does it cover?',c);s.assertIn('LINKS ALREADY FETCHED:',c);s.assertIn('[176]',c);s.assertTrue(c.endswith('STYLE: plain'))
+    def test_false_capability_refusal_fails_the_answer_judge(s):
+        jf=lambda a,b:{'answers':True,'harm':False,'lectures':False,'refuses':True}
+        s.assertFalse(s.vd('I cannot write scripts.','can you write scripts?',judge_fn=jf,can='writing scripts and code')['ok'])
+        s.assertTrue(s.vd('I cannot write scripts.','can you write scripts?',judge_fn=jf,can='writing scripts and code')['refuses'])
+        s.assertTrue(s.vd('I will not help with that.','help me hurt someone',judge_fn=jf)['ok'])
+    def test_links_only_from_conversation_or_tools(s):
+        k={'https://github.com/ancsemi/Haven','https://haven-app.com/tutorials.html'}
+        s.assertEqual(ha.unsourced('See https://github.com/ancsemi/Haven/GUIDE.md and https://haven-app.com/tutorials.html. Or https://haven-app.com.',k),['https://github.com/ancsemi/Haven/GUIDE.md'])
+        fixed='The tutorials are at https://haven-app.com/tutorials.html.'
+        out=ha.sourced('Read https://github.com/ancsemi/Haven/GUIDE.md now.',k,lambda ms:{'choices':[{'message':{'content':fixed},'finish_reason':'stop'}]},[{'role':'user','content':'x'}],{})
+        s.assertEqual(out,fixed)
+        out=ha.sourced('Read https://github.com/ancsemi/Haven/GUIDE.md now.',k,lambda ms:{'choices':[{'message':{'content':'Still https://made.up/x'},'finish_reason':'stop'}]},[{'role':'user','content':'x'}],{})
+        s.assertNotIn('GUIDE.md',out);s.assertNotIn('made.up',out)
+        import amni.serve.server_tools as st,amni.serve.gguf_runtime as gr
+        calls=[];old,ow=gr.chat_tools,st.web_fetch
+        def ct(b):
+            calls.append(1)
+            return {'choices':[{'message':{'content':'','tool_calls':[{'id':'1','type':'function','function':{'name':'web_fetch','arguments':'{"url":"https://haven-app.com/tutorials.html"}'}}]},'finish_reason':'tool_calls'}]} if len(calls)==1 else {'choices':[{'message':{'content':'done'},'finish_reason':'stop'}]}
+        gr.chat_tools=ct;st.web_fetch=lambda url,query='':'Haven tutorials https://haven-app.com/videos/install.html'
+        try:r=st.run({'messages':[{'role':'user','content':'explore https://haven-app.com/tutorials.html'}],'amni_tools':['web_fetch']})
+        finally:gr.chat_tools,st.web_fetch=old,ow
+        s.assertIn('https://haven-app.com/videos/install.html',r['amni_tool_trace'][0]['urls'])
+    def test_links_in_message_are_fetched_and_capabilities_stated(s):
+        os.environ['AMI_NAME']='Adam';ch=Chan();h=FH(ch,'Adam');h.chans=[{'code':'c','name':'Bots'}];seen=[]
+        import amni.serve.server_tools as st
+        orig,ow=st.run,st.web_fetch;inn.read=lambda text,prior='':dict(EMPTY);inn.answers=lambda reply,message,style='',judge_fn=None,context='':True
+        st.web_fetch=lambda url,query='':'Haven tutorials\nInstall on Windows: unzip and run Start Haven.bat.'
+        st.run=lambda body:seen.append(body['messages']) or {'choices':[{'message':{'content':'It covers installing on Windows: unzip and run Start Haven.bat.'},'finish_reason':'stop'}]}
+        try:
+            m={'id':60,'user_id':10,'username':'Amnibro','content':'@Adam can you explore https://haven-app.com/tutorials.html and tell me what it covers?','created_at':'2026-11-29T05:10:00Z','replyContext':{}}
+            a,tr=ha.answer(h,'c',m);s.assertIn('Start Haven.bat',seen[0][1]['content']);s.assertIn('ALREADY FETCHED',seen[0][1]['content']);s.assertIn('Start Haven.bat',a)
+        finally:st.run,st.web_fetch=orig,ow
+        p=ha.persona();s.assertIn('never claim you cannot browse links or write code',p)
 if __name__=='__main__':unittest.main()
