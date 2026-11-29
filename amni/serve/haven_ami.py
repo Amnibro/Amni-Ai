@@ -388,9 +388,13 @@ def unanchor(base:list,texts)->list:
         return c
     return [{**x,'content':cut(x.get('content'))} for x in base]
 def mine(h:Haven,ch:str)->list:return [_body(x) for x in h.read(ch,17) if _who_of(x)==(name() or '').lower()]+list(_OWN)
+SC={}
+def score(a:str,m:Dict[str,Any],ctx:str='')->dict:
+    from amni.serve import intent as _in
+    s=_in.shape(a,bare(str(m.get('content') or ''),name()),ctx);SC[a]=s['total'];print(json.dumps({'shape':s,'to':m.get('id'),'text':str(a)[:160]},ensure_ascii=False),flush=True);return s
 def best(pool:list,own:list)->str:
     from amni.serve.tool_protocol import FALLBACK
-    return min((x for x in pool if x and x!=FALLBACK),key=lambda x:max([simil(x,t) for t in own if t] or [0.0]),default='')
+    return min((x for x in pool if x and x!=FALLBACK),key=lambda x:max([simil(x,t) for t in own if t] or [0.0])+SC.get(x,0)/27,default='')
 _SYM=re.compile(r'(?:\s*[^\w\s.,!?;:\'"()\[\]*`~/|-])+\s*$')
 def _sents(t:str)->list:return [x.strip() for x in re.split(r'(?<=[.!?\u2026])\s+|\n+',str(t or '').strip()) if x.strip()]
 def unworn(a:str,own:list)->str:
@@ -551,7 +555,7 @@ def _as_hw(a:str,q:str)->str:
         return bind(a,who) if not stale else f"I am {who}, running a local language model on Amni-AI, not in the cloud."
 def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     from amni.serve import ami_bans as _bn,gen_safety as _gs,image_gen as _ig,server_tools as _st
-    _ig.reset();_ig.CTX.text='';_ig.CTX.user_id=str(m.get('user_id') or '');_ig.CTX.user=str(m.get('username') or '');_ig.CTX.haven=h;_ig.CTX.channel=str(ch);_ig.CTX.message_id=m.get('id');_ig.CTX.follow=False;_ig.CTX.text=bare(str(m.get('content') or ''))
+    SC.clear();_ig.reset();_ig.CTX.text='';_ig.CTX.user_id=str(m.get('user_id') or '');_ig.CTX.user=str(m.get('username') or '');_ig.CTX.haven=h;_ig.CTX.channel=str(ch);_ig.CTX.message_id=m.get('id');_ig.CTX.follow=False;_ig.CTX.text=bare(str(m.get('content') or ''))
     if not _ig.should_reply(str(m.get('user_id') or '')):return '',[]
     peer=from_peer(m);from amni.serve import intent as _in,bot_memory as _bm
     uid=str(m.get('user_id') or '');it=_in.read(str(m.get('content') or ''),_bm.get_pref(uid,'style')) if not peer else dict(_in._EMPTY)
@@ -700,6 +704,11 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
             ask=('That draft missed the requested speaking style. Stay yourself and write in that style. ' if need_st else '')+('Answer the user\'s actual message directly. If a name or reference is ambiguous, use the recent conversation to make a reasonable in-style guess, or ask one short in-style question while still answering. Do not only confirm a style, and do not ask what they want to talk about if they already asked something.' if need_an else 'Do not only confirm the style.')
             a2=_ig.finish(reply_text(call([*unanchor(base,mine(h,ch)),{'role':'assistant','content':a},{'role':'user','content':ask}])),str(m.get('content') or ''),force=False)
             pool.append(a2);a=a2 if a2 and a2!=FALLBACK else (drop('judge retry empty',a2,m) or a)
+    if a and a!=FALLBACK and not peer:
+        sc=score(a,m,rcc)
+        if sc['total']>=_in.SHAPE_MAX or max(sc['explain'],sc['neat'])>=7:
+            a2=_ig.finish(reply_text(call([*unanchor(base,mine(h,ch)),{'role':'assistant','content':a},{'role':'user','content':_in.fix(sc)}])),str(m.get('content') or ''),force=False)
+            if a2 and a2!=FALLBACK:pool.append(a2);a=a2 if score(a2,m,rcc)['total']<sc['total'] else a
     a=unworn(a if it.get('actions') else undirect(a),mine(h,ch));a=undupe(base,a,call,h,ch,m,str(m.get('content') or ''))
     if not a and str(m.get('content') or '').strip():
         own=mine(h,ch);a=reply_text(call([*unanchor(base,own+pool),{'role':'user','content':'Your last draft was unusable (empty or a repeat). Answer the speaker\'s current message now, in the requested style if any, without confirming the style and without repeating a recent reply.'}]));pool.append(a)
