@@ -574,6 +574,8 @@ fn main() {
 	var beat_s = 60.0; var bsv byte[>..] = [];
 	if read_env_key(env_buf, "AMI_HEARTBEAT_S", bsv) { let bv, okbv = parse_int(trim(bsv), 10); if okbv && bv > 0 { beat_s = bv; } }
 	var beat_path byte[>..] = []; beat_path.append(bdir); beat_path.append("/heartbeat");
+	var seen_path byte[>..] = []; seen_path.append(bdir); seen_path.append("/heartbeat.seen");
+	var seen_buf byte[>..] = []; read_file(seen_path, seen_buf);
 	var chans byte[>..][>..] = []; var bmax int[>..] = []; var live_ids int[>..] = []; var items byte[>..][>..] = [];
 	var last_beat = clock(); var beats = 0; var beat_hits = 0;
 	var upath byte[>..] = []; upath.append(bdir); upath.append("/env"); make_dir(upath); upath.append("/users");
@@ -663,7 +665,15 @@ fn main() {
 					let cc, okcc = json::as_string(d, json::member(d, ch, "code"));
 					let fi, okfi = json::as_i64(d, json::member(d, ch, "is_forum"));
 					let fb, okfb = json::as_bool(d, json::member(d, ch, "is_forum"));
-					if okcc && !(okfi && fi != 0) && !(okfb && fb) { let cs = chans.push([]); cs.append(cc); bmax.push(-1); }
+					var saved = -1; var sp = 0;
+					while okcc && sp < seen_buf.len {
+						var se = sp;
+						while se < seen_buf.len && seen_buf[se] != '\n' { se++; }
+						let sl = seen_buf[sp..se];
+						if sl.len > cc.len + 1 && sl[..cc.len] == cc && sl[cc.len] == ' ' { let sv, oksv = parse_int(sl[cc.len + 1..], 10); if oksv { saved = sv; } }
+						sp = se + 1;
+					}
+					if okcc && !(okfi && fi != 0) && !(okfb && fb) { let cs = chans.push([]); cs.append(cc); bmax.push(saved); }
 				}
 				last_beat = -beat_s;
 			} else if ev_name == "message-history" {
@@ -677,6 +687,9 @@ fn main() {
 				for k in json::count(d, ms) {
 					let hm = json::element(d, ms, k);
 					let hid, okhid = json::as_i64(d, json::member(d, hm, "id"));
+					let huid, okhuid = json::as_i64(d, json::member(d, hm, "user_id"));
+					let hrt, okhrt = json::as_i64(d, json::member(d, hm, "reply_to"));
+					if okhuid && huid == my_id && okhrt && !contains(answered[..], hrt) { answered.push(hrt); }
 					if !okhid || hid <= bmax[bi] { continue; }
 					bmax[bi] = hid;
 					if first { continue; }
@@ -798,6 +811,9 @@ fn main() {
 				q.push('}');
 				net::sio_emit(s, "get-messages", q);
 			}
+			var sv byte[>..] = [];
+			for ci in chans.len { if bmax[ci] >= 0 { format(sv, chans[ci], " ", bmax[ci], "\n"); } }
+			write_file(seen_path, sv); seen_buf.clear(); seen_buf.append(sv);
 			write_file(beat_path, str("beats=", beats, " channels=", chans.len, " answered=", beat_hits, " every_s=", beat_s, "\n"));
 			if beats == 1 { print(bot_name, " heartbeat: first beat over ", chans.len, " channels"); flush_stdout(); }
 		}
