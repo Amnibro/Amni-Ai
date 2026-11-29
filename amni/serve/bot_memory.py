@@ -38,7 +38,7 @@ def user_facts(uid:str)->list:return [r[0] for r in _x('SELECT fact FROM user_fa
 def topic_facts(channel:str,text:str='')->list:
     w=_words(text);rows=_x('SELECT topic,fact FROM topic_facts WHERE channel=? ORDER BY at DESC LIMIT ?',(str(channel or ''),CAP_TOPIC*3))[0]
     hit=[f"{t}: {f}" for t,f in rows if w&_words(t+' '+f)]
-    return (hit or [f"{t}: {f}" for t,f in rows[:3]])[:CAP_TOPIC]
+    return hit[:CAP_TOPIC]
 def forget_user(uid:str)->int:return _x('DELETE FROM user_facts WHERE user_id=?',(str(uid or ''),))[1]
 def block(uid:str,user:str,channel:str,text:str='')->str:
     u=user_facts(uid);t=topic_facts(channel,text);out=''
@@ -51,7 +51,7 @@ def command(uid:str,text:str)->str:
     if _SHOW.search(t):
         f=user_facts(uid);return ('Here is what I have saved about you:\n'+'\n'.join('- '+x for x in f)) if f else 'I have nothing saved about you yet.'
     return ''
-_SYS='You keep short memory notes for a chat bot. Given the old notes and one exchange, reply with ONLY JSON: {"user":["..."],"topic":"short label","topic_facts":["..."]}. "user": up to 2 durable facts the USER stated about themselves or their preferences (interests, projects, how they like to be spoken to). "topic": a 1-3 word label for what was discussed. "topic_facts": up to 2 short factual takeaways about the topic. Never include passwords, keys, tokens, contact details, addresses, or anyone\'s real full name. Skip jokes, insults, commands, and anything the user did not clearly state. Each item under 140 characters. Use empty lists when nothing qualifies.'
+_SYS='You keep short memory notes for a chat bot. Given the old notes and one exchange, reply with ONLY JSON: {"user":["..."],"topic":"short label","topic_facts":["..."]}. "user": up to 2 durable facts the USER stated about themselves (interests, projects). "topic": a 1-3 word label for what was discussed. "topic_facts": up to 2 short factual takeaways about the topic. Never include passwords, keys, tokens, contact details, addresses, or anyone\'s real full name. Never record a speaking style, voice or persona someone asked the bot to use, or the bot confirming one; those belong to that user only. Skip jokes, insults, commands, and anything the user did not clearly state. Each item under 140 characters. Use empty lists when nothing qualifies.'
 def distill(user:str,said:str,reply:str,old:list,url:str='')->dict:
     u=(url or os.environ.get('AMNI_GGUF_URL') or '').rstrip('/')
     if not u:return {}

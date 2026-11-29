@@ -6,6 +6,7 @@ HELIUM REFERENCE (real compiler hc 0.7; source files end in .amni; it is NOT Rus
 - `print(a, b, c)` joins its arguments with no separator and ends the line with a newline. There is no println!, no printf, no format placeholders, no std::io. `str(x)` converts to text.
 - Loops: `for i in 0..n { }` (half open), `for x in xs { }`, `while c { }`, `loop { break; }`. Conditions need no parentheses: `if a > b { } else { }`; `if` can be a value when it has `else`.
 - Arrays: `var xs int[>..] = [];` (growable) `xs.push(3);` `xs.len`. Fixed `int[7]`. Slice param `xs int[:]`. Strings are `byte[:]`.
+- Text is a byte array: a literal is `const byte[:]`, `'a'` is an integer byte (no char type, no String, no .chars()). Build text with `var s byte[>..] = []; s.push(c); s.append("more");`, read `t[i]` and `t.len`, loop `for c in t { }`, and return it as `byte[>..]`. Byte math works: `if c >= 'a' && c <= 'z' { s.push(table[c - 'a']); }` where `table` is a string literal. Join arguments: `for i in 1..arg_count() { s.append(args()[i]); }`.
 - Struct literal `P { x: 1.0, y: 2.0 }`; enums and `match` exist. Several results: `fn d(a int, b int) int, bool`; call `let v, ok = d(1, 2);`.
 - Parse a text argument: `let v, ok = parse_int(args()[1]);` (args()[0] is the program path, user arguments start at index 1).
 - main takes no parameters: `fn main() { }`. Real working example:

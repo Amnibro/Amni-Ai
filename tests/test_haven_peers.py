@@ -109,7 +109,7 @@ class T(unittest.TestCase):
         s.assertTrue(out);s.assertLess(ha.simil(out,peer),0.77)
     def test_degrade_to_best_draft(s):
         same='I am all set to talk like Brock, what is on your mind today?'
-        b=ha.unanchor([{'role':'user','content':'Adam: '+same+'\nANSWER'}],[same]);s.assertNotIn(same,b[0]['content']);s.assertIn('ANSWER',b[0]['content'])
+        b=ha.unanchor([{'role':'user','content':'[1] 9 PM Adam: '+same+'\nANSWER replies to: '+repr(same)}],[same]);s.assertIn('Adam: (earlier reply omitted)',b[0]['content']);s.assertIn('replies to: '+repr(same),b[0]['content'])
         s.assertEqual(ha.best([same,'Jenny is a tough and caring nurse.',''],[same]),'Jenny is a tough and caring nurse.')
         s.assertEqual(ha.best([same],[same]),same)
     def test_persona_allows_any_style(s):
@@ -134,7 +134,7 @@ class T(unittest.TestCase):
             cap['sys']=body['messages'][0]['content'];cap['user']=body['messages'][1]['content'];cap['n']+=1
             return {'choices':[{'message':{'content':replies[-1] if replies else 'Understood.'},'finish_reason':'stop'}]}
         import amni.serve.server_tools as st,amni.serve.haven_ami as ham
-        orig=st.run;st.run=run;inn.answers=lambda reply,message,style='',judge_fn=None:True
+        orig=st.run;st.run=run;inn.answers=lambda reply,message,style='',judge_fn=None,context='':True
         try:
             replies.append('Across the savannah, a herd moves at dusk, and we watch in silence.')
             m={'id':3,'user_id':7,'username':'sn0wdrift','content':'from now on, please answer as if you are narrating a nature documentary','created_at':'2026-11-29T02:21:00Z','replyContext':{}}
@@ -178,7 +178,7 @@ class T(unittest.TestCase):
                 return {'choices':[{'message':{'content':bag.pop(0) if bag else 'Northbound is already stacked at the river exit; give it ten.'},'finish_reason':'stop'}]}
             st.run=run3
             inn.adopted=lambda reply,style,judge_fn=None:'ready to speak' not in reply.lower() and 'all set' not in reply.lower()
-            inn.answers=lambda reply,message,style='',judge_fn=None:('ready to speak' not in reply.lower() and 'all set' not in reply.lower() and 'on your mind' not in reply.lower())
+            inn.answers=lambda reply,message,style='',judge_fn=None,context='':('ready to speak' not in reply.lower() and 'all set' not in reply.lower() and 'on your mind' not in reply.lower())
             inn.read=lambda text,prior='':{**EMPTY,'style':'a radio traffic reporter','persist':True,'style_only':'think of' not in text.lower()}
             m={'id':11,'user_id':7,'username':'sn0wdrift','content':'please answer as a radio traffic reporter from now on','created_at':'2026-11-29T02:28:00Z','replyContext':{}}
             a,tr=ha.answer(h,'c',m);s.assertIn('river exit',a);s.assertNotIn('on your mind',a.lower());s.assertIn('only asking you to use a speaking style',cap['user'])
@@ -210,4 +210,46 @@ class T(unittest.TestCase):
         s.assertFalse(inn.answers("I'm all set to talk like a dockworker! What's on your mind?","what do you think of the new crane",'',lambda a,b:{'answers':False}))
         s.assertTrue(inn.answers("The new crane looks overbuilt, but it will save our backs.","what do you think of the new crane",'a blunt dockworker',lambda a,b:{'answers':True}))
         s.assertFalse(inn.answers("I'm ready to speak like a dockworker! What's on your mind?","can you talk like a blunt dockworker","a blunt dockworker",lambda a,b:{'answers':False}))
+    def test_unworn_trims_repeated_opener_closer_and_emoji(s):
+        own=['Hark, Amnibro! I am Adam, yet I shall speak with the wisdom of Gandalf. What matters most to you today? \U0001f332']
+        a=ha.unworn('Hark, Amnibro! My travels with the hobbits were full of wonder and peril. What matters most to you today? \U0001f332\U0001faa8',own)
+        s.assertEqual(a,'My travels with the hobbits were full of wonder and peril.')
+        s.assertEqual(ha.unworn('The river is high this week.',own),'The river is high this week.')
+        s.assertEqual(ha.unworn('What matters most to you today?',own),'What matters most to you today?')
+        s.assertEqual(ha.unworn('| a | b |\n|---|---|\n| 1 | 2 |',['Fine.']),'| a | b |\n|---|---|\n| 1 | 2 |')
+    def test_style_scoped_to_user(s):
+        bm.add_topic('cs','persona change','User requested a Gandalf speaking style','Adam')
+        s.assertNotIn('Gandalf',bm.block('u77','GreyHeron767','cs','make no mistakes'))
+        s.assertIn('only to the person who asked',ha.persona());s.assertIn('Never record a speaking style',bm._SYS)
+        seen=[];o=inn._chat;inn._chat=lambda u,sy,us,n=80:(seen.append((sy,us)),{'answers':False})[1]
+        try:s.assertFalse(inn.answers('I shall speak like Gandalf now.','make no mistakes','',context='I cannot help with deleting system32.'))
+        finally:inn._chat=o
+        s.assertIn('system32',seen[0][1]);s.assertIn('confirms a speaking style does not answer',seen[0][0])
+    def test_image_subject_grounding(s):
+        from amni.serve import image_gen as ig
+        def llm(sy,us,n=220):return '{"subject":"a zorblat","known":false,"description":""}' if 'JSON' in sy else 'What does a zorblat look like?'
+        s.assertEqual(ig.named('generate an image of an amnibro',{'amnibro':'/u/a.jpg','greyheron767':''}),'amnibro')
+        s.assertEqual(ig.named('draw a grey heron',{'greyheron767':'/u/b.jpg'}),'')
+        b,q,d=ig.ground('draw a zorblat',{},llm=llm);s.assertIsNone(b);s.assertIn('zorblat',q)
+        b,q,d=ig.ground('draw a fox',{},llm=lambda sy,us,n=220:'{"subject":"fox","known":true,"description":"an orange fox"}');s.assertIsNone(q);s.assertEqual(d,'an orange fox')
+        b,q,d=ig.ground('draw amnibro',{'amnibro':''},llm=llm);s.assertIsNone(b);s.assertTrue(q)
+        b,q,d=ig.ground('draw amnibro',{'amnibro':'/u/a.jpg'},fetch=lambda u:b'img',look=lambda x:'Yes, a photo of a man smiling.',llm=llm);s.assertIsNone(b);s.assertTrue(q)
+        b,q,d=ig.ground('draw amnibro',{'amnibro':'/u/a.jpg'},fetch=lambda u:b'img',look=lambda x:'No. A cartoon purple fox logo.',llm=llm);s.assertEqual(b,b'img');s.assertIsNone(q);s.assertIn('cartoon purple fox',d)
+    def test_unworn_repeated_tail_chain_and_stage_directions(s):
+        prev='Yet, even the greatest wizard cannot conjure all things, my reach is bound by the laws of this realm. What wisdom or knowledge do you seek from me?'
+        a='*adjusts pointed hat, eyes twinkling*\n\nBehold! Herein lies the table:\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n*leans forward, staff in hand*\n\nYet even the greatest wizard cannot conjure all things, my reach is bound by the laws of this realm. What wisdom or knowledge do you seek from me today?'
+        out=ha.unworn(ha.undirect(a),[prev])
+        s.assertNotIn('adjusts',out);s.assertNotIn('leans forward',out);s.assertNotIn('greatest wizard',out);s.assertNotIn('seek from me',out);s.assertIn('| 1 | 2 |',out);s.assertTrue(out.startswith('Behold'))
+        s.assertEqual(ha.undirect('Use **bold** and *this* word.\n```\n*keep*\n```'),'Use **bold** and *this* word.\n```\n*keep*\n```')
+        s.assertFalse(inn.read('make no mistakes',judge_fn=lambda a,b:{'style_only':True})['style_only'])
+        s.assertFalse(inn.read('hi',judge_fn=lambda a,b:{})['actions']);s.assertTrue(inn.read('roleplay with actions',judge_fn=lambda a,b:{'actions':True})['actions'])
+    def test_fit_and_overflow_retry(s):
+        from amni.serve import agent_loop as lp
+        ms=[{'role':'system','content':'PERSONA '+'k'*20000},{'role':'user','content':'h'*30000+' ANSWER THIS'}]
+        out=ha.fit(ms,2000);s.assertLessEqual(lp.tokens(out),2000);s.assertTrue(out[0]['content'].startswith('PERSONA'));s.assertTrue(out[1]['content'].endswith('ANSWER THIS'))
+        own=['Behold, here is the table of my powers:\n| Domain | What I Can Do |']
+        a='Here you go.\n| Domain | What I Can Do |\n|---|---|\n| Web | search |'
+        s.assertEqual(ha.unworn(a,own),a)
+        long='I can search the web for you. I can draw images on request. I can do math. Ask away.'
+        s.assertEqual(ha.unworn('Hark! I can search the web for you. I can draw images on request. I can do math.',[long]),'Hark! I can search the web for you. I can draw images on request. I can do math.')
 if __name__=='__main__':unittest.main()

@@ -51,6 +51,54 @@ def describe_subject(text:str,call=None)->str:
         return out or t
     except Exception:
         return t
+_KNOW='You check an image request before it is drawn. Reply with ONLY JSON: {"subject":"","known":true,"description":""}. subject: the main thing to draw, in the user\'s words. known: false only when the subject is a proper name, username or made-up word whose appearance you do not actually know; ordinary things, animals, places, styles, mixes of them, and well-known characters are known. description: when known, one or two sentences of plain visual detail (canonical look for a known character; natural fur, scales or hide for a creature, never a human-bodied woman or human fashion unless asked); else empty.'
+def _llm(sys:str,user:str,n:int=220)->str:
+    url=(os.environ.get('AMI_GGUF_URL') or os.environ.get('AMNI_GGUF_URL') or '').rstrip('/')
+    if not url:return ''
+    try:
+        import requests
+        r=requests.post(url+'/v1/chat/completions',json={'messages':[{'role':'system','content':sys},{'role':'user','content':user}],'max_tokens':n,'temperature':0.2,'chat_template_kwargs':{'enable_thinking':False}},timeout=27)
+        return str(((r.json().get('choices') or [{}])[0].get('message') or {}).get('content') or '').strip()
+    except Exception:return ''
+def know(text:str,llm=None)->dict:
+    import json
+    m=re.search(r'\{.*\}',(llm or _llm)(_KNOW,haven_policy.tame(text).strip()) or '',re.S)
+    try:d=json.loads(m.group(0)) if m else {}
+    except Exception:d={}
+    return d if isinstance(d,dict) else {}
+def handles(h=None,ch:str='')->dict:
+    h=h or getattr(CTX,'haven',None);ch=ch or _ch()
+    try:rows=h.read(ch,77) if h and ch else []
+    except Exception:rows=[]
+    me=str((getattr(h,'me',None) or {}).get('username') or '').lower();out={}
+    for r in rows:
+        u=str(r.get('user') or '').lower()
+        if u and u!=me:out[u]=str(r.get('avatar') or out.get(u) or '')
+    return out
+def named(prompt:str,hs:dict)->str:
+    w=set(re.findall(r'[a-z0-9_]+',str(prompt or '').lower()))
+    return next((k for k in sorted(hs,key=len,reverse=True) if len(k)>=3 and re.sub(r'[^a-z0-9_]','',k) in w),'')
+def ask(reason:str,what:str,llm=None)->str:
+    q=(llm or _llm)('Write one short, friendly question (under 25 words) to the chat user who asked for an image, so you can draw it. Do not mention tools, models or rules beyond the reason given.',f'Request: {what}\nWhy you cannot draw it yet: {reason}',80)
+    return haven_policy.sanitize_out(q) or f'What should {haven_policy.tame(what).strip()} look like?'
+def _avatar(url:str):
+    try:
+        from amni.serve import server_tools as st
+        b,ct=st._get_image(url);return b if st._img_kind(b,ct) else None
+    except Exception:return None
+def ground(prompt:str,hs=None,fetch=None,look=None,llm=None,said:str='')->tuple:
+    hs=handles() if hs is None else hs;who=named(said,hs) or named(prompt,hs);prompt=said or prompt
+    if not who:
+        d=know(prompt,llm)
+        return (None,ask(f"you do not know what {d.get('subject') or prompt} looks like",prompt,llm),'') if d.get('known') is False else (None,None,str(d.get('description') or '').strip())
+    b=(fetch or _avatar)(hs[who]) if hs[who] else None
+    if not b:return None,ask(f'{who} is a person in this chat, you do not know what they look like, and they have no avatar picture',prompt,llm),''
+    if look is None:
+        from amni.serve.server_tools import vl_read,_img_kind
+        look=lambda x:vl_read(x,_img_kind(x) or 'image/png','Is this a photograph of a real human being? Start with yes or no, then describe the image literally in one sentence without guessing who it is.')
+    cap=str(look(b) or '')
+    if not cap or re.match(r'\W*yes\b',cap,re.I):return None,ask(f'{who} is a person in this chat and their avatar is a photo of a real person, which you do not draw; ask how they want to be drawn',prompt,llm),''
+    return b,None,f"{who}'s avatar: "+re.sub(r'(?i)^\W*no\b\W*','',cap)[:300]
 def clean(text:str)->str:
     t=_FAKE.sub('',text or '');t=re.sub(r'[ \t]+\n','\n',t);t=re.sub(r'\n{3,}','\n\n',t)
     return haven_policy.sanitize_out(t)
@@ -92,6 +140,10 @@ def run(prompt:str,user_id:str='',user:str='',haven=None,as_image:bool=True,gene
         return done(gen_safety.reply_for(d))
     if d.get('action')=='refuse':return done(gen_safety.reply_for(d))
     if haven_policy.face_request(prompt):return done(haven_policy.REFUSE_FACE)
+    gr=generate is None and raw is None and expand is None
+    gi,gq,gd=ground(prompt,said=str(getattr(CTX,'text','') or '')) if gr else (None,None,'')
+    if gq:return done(gq)
+    raw,prompt=(gi,str(getattr(CTX,'text','') or prompt)) if gi else (raw,prompt)
     fn=generate or amni_gen_client.generate;neg=haven_policy.SAFE_NEG if raw else haven_policy.extra_neg(prompt)
     cap=''
     if raw and fn is amni_gen_client.generate:
@@ -101,9 +153,9 @@ def run(prompt:str,user_id:str='',user:str='',haven=None,as_image:bool=True,gene
         except Exception:cap=''
     if raw:
         keep='Edit the existing image. Keep the same composition, shapes, number of sides, letters and layout. Do not add new objects or change geometry.'
-        prompt2=haven_policy.prepare_prompt(keep+' User request: '+haven_policy.tame(prompt).strip()+((' Existing image: '+cap) if cap else ''))
+        prompt2=haven_policy.prepare_prompt(keep+' User request: '+haven_policy.tame(prompt).strip()+((' Existing image: '+cap) if cap else '')+((' Subject: '+gd) if gd else ''))
     else:
-        prompt2=haven_policy.prepare_prompt(describe_subject(prompt,call=expand if expand is not None else None))
+        prompt2=haven_policy.prepare_prompt(describe_subject(prompt,call=expand if expand is not None else ((lambda t:gd or t) if gr else None)))
     def once():
         try:
             png=_call(fn,prompt2,neg,raw)

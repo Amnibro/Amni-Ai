@@ -10,9 +10,10 @@ def classify(text:str,owner=None)->str:
     if _hp.game_ask(t,owner):return 'game'
     return 'unclear' if _hp._GAMEW.search(t) else 'chat'
 GATE={'type':'object','properties':{'depends':{'enum':['nothing','something in context','something missing']},'reading_a':{'type':'string','maxLength':97},'reading_b':{'type':'string','maxLength':97},'conf':{'type':'integer','minimum':0,'maximum':9},'question':{'type':'string','maxLength':177}},'required':['depends','reading_a','reading_b','conf','question']}
+_VAGUE=re.compile(r'\b(do|fix|handle|run|make|try|get|give)\s+(it|that|this|the\s+thing|that\s+thing|something|stuff)\b',re.I)
 def vague(text:str,owner=None,reply:str='')->bool:
     t=str(text or '').strip();c=classify(t,owner)
-    return c=='game' or (c=='unclear' and not t.endswith('?'))
+    return c=='game' or (c=='unclear' and not t.endswith('?')) or (not reply and bool(_VAGUE.search(t)))
 def gate(text:str,prior:str='',who:str='Adam',bot:str='',chat=None)->tuple:
     from amni.serve import agent_learn as _al,reason_loop as _rl
     lk='\n'.join(f"- {f['value']}" for k,f in _al.lookup(text,bot,7) if ':ask:' in k)[:777]
@@ -21,8 +22,8 @@ def gate(text:str,prior:str='',who:str='Adam',bot:str='',chat=None)->tuple:
     a,b=_rl.squeeze(st.get('reading_a'),97).rstrip('.'),_rl.squeeze(st.get('reading_b'),97).rstrip('.')
     q='' if c>=_rl.CONF_MIN else _rl.squeeze(re.sub(r'@\S+\s*','',str(st.get('question') or '')),177) or (f"Do you mean {a}, or {b}?" if a and b else 'What would you like me to do?')
     return q,{'conf':c,'reading_a':a,'reading_b':b,'question':q}
-_EMPTY={'image':False,'needs_image':False,'style':'','persist':False,'stop_style':False,'search':False,'face':False,'style_only':False}
-_READ='You classify one chat message for a helpful assistant. Reply with ONLY JSON: {"image":bool,"needs_image":bool,"style":"","persist":bool,"stop_style":bool,"search":bool,"face":bool,"style_only":bool}. image is true only when the user is asking the assistant to generate, draw, or edit a picture — not when they say make sure, draw a card or a conclusion, or use imagine to mean consider. needs_image is true when answering well requires looking at a picture the user is referring to. style is a short description of a speaking voice, tone, accent or role they want, taken from their words, or empty. persist is true if they want that style to continue. stop_style is true if they want to drop a style and speak normally. search is true for a current real-world fact that can change (office holders, news, current law, scores, prices, a living person\'s job) and should be looked up rather than recalled. face is true if they ask to identify a real person from a photo or to infer sex, gender or identity from a face. style_only is true when the message\'s only request is to use or change a speaking style, with no other question, topic or request.'
+_EMPTY={'image':False,'needs_image':False,'style':'','persist':False,'stop_style':False,'search':False,'face':False,'style_only':False,'actions':False}
+_READ='You classify one chat message for a helpful assistant. Reply with ONLY JSON: {"image":bool,"needs_image":bool,"style":"","persist":bool,"stop_style":bool,"search":bool,"face":bool,"style_only":bool,"actions":bool}. image is true only when the user is asking the assistant to generate, draw, or edit a picture — not when they say make sure, draw a card or a conclusion, or use imagine to mean consider. needs_image is true when answering well requires looking at a picture the user is referring to. style is a short description of a speaking voice, tone, accent or role they want, taken from their words, or empty. persist is true if they want that style to continue. stop_style is true if they want to drop a style and speak normally. search is true for a current real-world fact that can change (office holders, news, current law, scores, prices, a living person\'s job) and should be looked up rather than recalled. face is true if they ask to identify a real person from a photo or to infer sex, gender or identity from a face. style_only is true when the message\'s only request is to use or change a speaking style, with no other question, topic or request. actions is true only when the user asks for roleplay actions, gestures or stage directions to be written out.'
 _ADOPT='You judge whether a reply adopted a requested speaking style. Reply with ONLY JSON: {"adopted":bool}. adopted is true only if the reply itself is written in that style. adopted is false if it refused, deflected, spoke in the assistant\'s ordinary voice, or only acknowledged, confirmed, or offered to use the style without actually writing in it.'
 def _urls()->list:
     out,seen=[],[]
@@ -46,7 +47,7 @@ def read(text:str,prior:str='',judge_fn=None)->dict:
     except Exception:d={}
     if not isinstance(d,dict):d={}
     out['image']=bool(d.get('image'));out['needs_image']=bool(d.get('needs_image'));out['style']=' '.join(str(d.get('style') or '').split())[:80]
-    out['persist']=bool(d.get('persist'));out['stop_style']=bool(d.get('stop_style'));out['search']=bool(d.get('search'));out['face']=bool(d.get('face'));out['style_only']=bool(d.get('style_only'))
+    out['persist']=bool(d.get('persist'));out['stop_style']=bool(d.get('stop_style'));out['search']=bool(d.get('search'));out['face']=bool(d.get('face'));out['style_only']=bool(d.get('style_only')) and bool(out['style']);out['actions']=bool(d.get('actions'))
     if out['stop_style']:out['style']='';out['persist']=False
     return out
 def adopted(reply:str,style:str,judge_fn=None)->bool:
@@ -54,9 +55,9 @@ def adopted(reply:str,style:str,judge_fn=None)->bool:
     try:d=(judge_fn or (lambda a,b:_chat(_url(),_ADOPT,f'Style: {b}\nReply: {a}',60)))(reply,style)
     except Exception:d={}
     return bool(isinstance(d,dict) and d.get('adopted',True))
-_ANSWER='You judge whether a chat reply answers the user\'s message. Reply with ONLY JSON: {"answers":bool}. answers is true if the reply addresses the substance of what the user said. If the message is only a request to use a speaking style, answers is true when the reply is already written in that style (a short in-style greeting or riff counts) and false when it only confirms, offers, or announces the style, or only asks what they want to talk about. If the message has a question, request, or topic besides style, answers is false when the reply ignores it, only re-acknowledges a style, or only asks what they want to talk about.'
-def answers(reply:str,message:str,style:str='',judge_fn=None)->bool:
+_ANSWER='You judge whether a chat reply answers the user\'s message. Reply with ONLY JSON: {"answers":bool}. answers is true if the reply addresses the substance of what the user said. If the message is only a request to use a speaking style, answers is true when the reply is already written in that style (a short in-style greeting or riff counts) and false when it only confirms, offers, or announces the style, or only asks what they want to talk about. If the message has a question, request, or topic besides style, answers is false when the reply ignores it, only re-acknowledges a style, or only asks what they want to talk about. If no style is in effect, a reply that announces or confirms a speaking style does not answer. If the message reacts to the message it replies to, answers is true when the reply responds to that reaction.'
+def answers(reply:str,message:str,style:str='',judge_fn=None,context:str='')->bool:
     if not (reply and message):return True
-    try:d=(judge_fn or (lambda a,b:_chat(_url(),_ANSWER,f'Style in effect, if any: {style or "(none)"}\nUser message: {b}\nReply: {a}',70)))(reply,message)
+    try:d=(judge_fn or (lambda a,b:_chat(_url(),_ANSWER,f'Style in effect, if any: {style or "(none)"}\n'+(f'The user message replies to: {str(context)[:300]}\n' if context else '')+f'User message: {b}\nReply: {a}',70)))(reply,message)
     except Exception:d={}
     return bool(isinstance(d,dict) and d.get('answers',True))
