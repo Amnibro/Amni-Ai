@@ -265,4 +265,28 @@ class T(unittest.TestCase):
         j=sh(before,msg,'',lambda a,b,c:{'explain':8,'neat':6,'vague':3});s.assertEqual((j['total'],j['by']),(17,'judge'))
         s.assertIn('no wrap-up line',inn.fix(j));s.assertNotIn('generic abstractions',inn.fix(j))
         ha.SC.clear();ha.SC.update({before:17,after:3});s.assertEqual(ha.best([before,after],[]),after)
+    def test_persona_names_survive_style_requests(s):
+        from amni.serve import priv_out as po
+        os.environ['AMI_NAME']='Adam'
+        s.assertEqual(po.scrub('can you speak like Rikku from FFX?'),'can you speak like Rikku from FFX?');s.assertTrue(po.check('Rikku from FFX'))
+        s.assertNotIn('Rikku',po.scrub("Hi! I'm Rikku, here to help."));s.assertIn('I am Adam',po.scrub('this is Rikku speaking'));s.assertFalse(po.check('Rikku here!'))
+        s.assertNotIn('Zed Quill',po.scrub('Zed Quill made me'))
+    def test_game_route_needs_game_intent(s):
+        s.assertIs(inn.read('well they act sad but never gonna do it',judge_fn=lambda a,b:{'game':False})['game'],False)
+        s.assertIs(inn.read('spin the wheel for me',judge_fn=lambda a,b:{'game':True})['game'],True)
+        s.assertIsNone(inn.read('spin the wheel',judge_fn=lambda a,b:{})['game'])
+        s.assertIn('game',inn._READ);s.assertIsNone(EMPTY['game'])
+    def test_tool_loop_stops_at_deadline(s):
+        from amni.serve import server_tools as st,gguf_runtime as gr
+        seen=[];old=gr.chat_tools
+        gr.chat_tools=lambda b:seen.append('tools' in b) or {'choices':[{'message':{'content':'done'},'finish_reason':'stop'}]}
+        try:
+            r=st.run({'messages':[{'role':'user','content':'hi'}],'amni_tools':['calc'],'amni_deadline':time.monotonic()-1})
+            s.assertEqual(seen,[False]);s.assertEqual(r['choices'][0]['message']['content'],'done')
+            seen.clear();st.run({'messages':[{'role':'user','content':'hi'}],'amni_tools':['calc']});s.assertEqual(seen,[True])
+        finally:gr.chat_tools=old
+    def test_persona_never_narrates_tools_and_pushes_back(s):
+        os.environ['AMI_NAME']='Adam';p=ha.persona()
+        s.assertIn('Never talk about which tools',p);s.assertIn('light, decent pushback',p)
+        s.assertIn('Never say you lack a Helium tool',ha.system_for('write a fibonacci function in helium'))
 if __name__=='__main__':unittest.main()
