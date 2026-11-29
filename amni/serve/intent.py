@@ -50,7 +50,7 @@ def _url()->str:return (_urls() or ['http://127.0.0.1:8797'])[0]
 def read(text:str,prior:str='',judge_fn=None)->dict:
     out=dict(_EMPTY);t=str(text or '').strip()
     if not t:return out
-    try:d=(judge_fn or (lambda a,b:_chat(_url(),_READ,f'Earlier style, if any: {b or "(none)"}\nMessage: {a}')))(t,prior)
+    try:d=(judge_fn or (lambda a,b:_chat(_url(),_READ,f'Earlier style, if any: {b or "(none)"}\nMessage: {a}',177)))(t,prior)
     except Exception:d={}
     if not isinstance(d,dict):d={}
     out['image']=bool(d.get('image'));out['needs_image']=bool(d.get('needs_image'));out['style']=' '.join(str(d.get('style') or '').split())[:80]
