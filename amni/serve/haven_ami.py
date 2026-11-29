@@ -381,14 +381,28 @@ def bag(h:Haven,ch:str,m:Dict[str,Any])->list:
     for x in own+list(_OWN)+peer+([par] if par else []):
         if x and x not in seen:seen.add(x);out.append(x)
     return out
+def drop(why:str,a:str,m=None)->None:print(json.dumps({'dropped':why,'to':(m or {}).get('id'),'text':str(a or '')[:200]},ensure_ascii=False),flush=True)
+def unanchor(base:list,texts)->list:
+    def cut(c):
+        for t in [str(x) for x in texts or [] if x]:
+            for n in (700,300):c=c.replace(t[:n],'(earlier reply omitted)') if isinstance(c,str) else c
+        return c
+    return [{**x,'content':cut(x.get('content'))} for x in base]
+def mine(h:Haven,ch:str)->list:return [_body(x) for x in h.read(ch,17) if _who_of(x)==(name() or '').lower()][-3:]+list(_OWN)
+def best(pool:list,own:list)->str:
+    from amni.serve.tool_protocol import FALLBACK
+    return min((x for x in pool if x and x!=FALLBACK),key=lambda x:max([simil(x,t) for t in own if t] or [0.0]),default='')
 def undupe(base:list,a:str,call,h:Haven,ch:str,m:Dict[str,Any],content:str)->str:
+    from amni.serve.tool_protocol import FALLBACK
     prior=bag(h,ch,m)
     if not near(a,prior):return a
-    a2=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':'That draft repeats your own recent wording or copies another message too closely. Reply again to the original request with a fresh answer that addresses what they actually asked.'}]))
-    own=[_body(x) for x in h.read(ch,17) if _who_of(x)==(name() or '').lower()][-3:]+list(_OWN)
-    last=own[-1] if own else ''
-    if not near(a2,prior) and simil(a2,a)<0.77:return a2
-    return '' if near(a2,own) or simil(a2,last)>=0.77 or simil(a,last)>=0.77 else a2
+    own=mine(h,ch);last=own[-1] if own else '';a2=''
+    for b in (base,unanchor(base,own+[a])):
+        a2=reply_text(call([*b,{'role':'assistant','content':a},{'role':'user','content':'That draft repeats your own recent wording or copies another message too closely. Reply again to the original request with a fresh answer that addresses what they actually asked.'}]))
+        if a2 and a2!=FALLBACK and not near(a2,prior) and simil(a2,a)<0.77:return a2
+    if near(a2,own) or simil(a2,last)>=0.77 or simil(a,last)>=0.77:
+        drop('repeat',a2 or a,m);return ''
+    return a2
 def fresh(base:list,a:str,prior:list,call,content:str)->str:
     for _ in range(2):
         if not copied(a,prior):return a
@@ -637,17 +651,19 @@ def answer(h:Haven,ch:str,m:Dict[str,Any])->tuple:
     a,tr=_hp.ensure(a,tr,str(m.get('content') or ''),ch);a=plain_ts(a)
     if not follow and not _fa.ON[0] and about_wheel(str(m.get('content') or '')) and _fa.wheel_facts() and re.search(r'(?i)wheel|slice|odds|probab|spin',a):a=_fa.defer(a,(lambda:_fa.report(str(m.get('content') or '')+' '+rcc,str(ch))) if _fc.repo_url(str(m.get('content') or '')+' '+rcc,str(ch)) else None,call,base)
     a=_ig.finish(a,str(m.get('content') or ''),force=not any((x.get('tool') if isinstance(x,dict) else '')=='generate_image' for x in tr))
+    pool=[a]
     st=(_bm.get_pref(uid,'style') or (it.get('style') if isinstance(it,dict) else '') or '') if not peer else ''
     if a and (st or str(m.get('content') or '').strip()):
         need_st=bool(st and not _in.adopted(a,st));need_an=not _in.answers(a,bare(str(m.get('content') or ''),name()),st)
         if need_st or need_an:
             ask=('That draft missed the requested speaking style. Stay yourself and write in that style. ' if need_st else '')+('Answer the user\'s actual message directly. If a name or reference is ambiguous, use the recent conversation to make a reasonable in-style guess, or ask one short in-style question while still answering. Do not only confirm a style, and do not ask what they want to talk about if they already asked something.' if need_an else 'Do not only confirm the style.')
-            a=reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':ask}]))
-            a=_ig.finish(a,str(m.get('content') or ''),force=False)
+            a2=_ig.finish(reply_text(call([*base,{'role':'assistant','content':a},{'role':'user','content':ask}])),str(m.get('content') or ''),force=False)
+            pool.append(a2);a=a2 if a2 and a2!=FALLBACK else (drop('judge retry empty',a2,m) or a)
     a=undupe(base,a,call,h,ch,m,str(m.get('content') or ''))
     if not a and str(m.get('content') or '').strip():
-        a=reply_text(call([*base,{'role':'user','content':'Your last draft was unusable (empty or a repeat). Answer the speaker\'s current message now, in the requested style if any, without confirming the style and without repeating a recent reply.'}]))
-        if a and near(a,bag(h,ch,m)):a=''
+        own=mine(h,ch);a=reply_text(call([*unanchor(base,own+pool),{'role':'user','content':'Your last draft was unusable (empty or a repeat). Answer the speaker\'s current message now, in the requested style if any, without confirming the style and without repeating a recent reply.'}]));pool.append(a)
+        if not a or a==FALLBACK or near(a,bag(h,ch,m)):
+            drop('retry unusable',a,m);a=best(pool,own);drop('degraded to best draft',a,m)
     return bind(a,name(),speaker(m)),tr
 def deliver(h:Haven,ch:str,m:Dict[str,Any]):
     from amni.serve import image_gen as _ig,haven_policy as _hp,gen_safety as _gs,bot_memory as _bm
