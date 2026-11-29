@@ -24,6 +24,23 @@ fn main() {
 	for i in 0..n { print("F(", i, ") = ", fib(i)); }
 }
 ```
+- Real working text example (there is no ord(), chr(), char, String or .chars(); bytes are ints, and every empty array literal needs its type written, as in `var out byte[>..] = [];`):
+```amni
+import os;
+fn shout(t const byte[:]) byte[>..] {
+	var out byte[>..] = [];
+	for c in t {
+		if c >= 'a' && c <= 'z' { out.push(c - 32); } else { out.push(c); }
+	}
+	out
+}
+fn main() {
+	var text byte[>..] = [];
+	for i in 1..arg_count() { if i > 1 { text.push(' '); } text.append(args()[i]); }
+	if text.len == 0 { text.append("hello there"); }
+	print(shout(text));
+}
+```
 - Graphics and UI live in modules `gfx` and `ui` (import gfx; import ui;), for example `ui::Context`, `gfx::Texture`, `gfx::mouse_pos()`. Never invent their functions; call helium_docs first. Amni-Gen is an image generator, not a Helium or WebAssembly toolchain.
 GOOSE (github.com/aardappel/goose, compiler `goose file.goose`): same as Helium except types use a colon and results an arrow, and ints are i64: `fn fib(n: int) -> int { var a = 0; var b = 1; for i in 0..n { let c = a + b; a = b; b = c; } a }`, `fn main() { for i in 0..10 { print(fib(i), " "); } }`. In Goose use a fixed n instead of command-line arguments; do not copy Helium's args() code into Goose.
 GOLD is plain English that compiles to Helium: header `use <pack>`, `into <file>`, then one dense English paragraph per function, built with `gold build f.gold`; it writes Helium, not wasm, and there is no `gold build f.gold -o out.wasm`. It is not a programming syntax.

@@ -26,9 +26,9 @@ def child(path,name,trig,bar,out,locked):
     if not locked:ha.peer_lock=contextlib.nullcontext
     ch=Chan(path);h=FH(ch,name,0.4);m=next(x for x in ch._load() if x['id']==trig);bar.wait();r,a,tr=ha.deliver(h,'c',m);out.put(bool(r))
 class T(unittest.TestCase):
-    def setUp(s):s.ans=ha.answer;s.nm=os.environ.get('AMI_NAME');s.pl=ha.peer_lock;s.rd=inn.read;s.ad=inn.adopted;s.aw=inn.answers;s.sh=inn.shape;inn.shape=lambda reply,message='',context='',judge_fn=None:{'explain':0,'neat':0,'vague':0,'total':0,'by':'test'};ha._OWN=[]
+    def setUp(s):s.ans=ha.answer;s.nm=os.environ.get('AMI_NAME');s.pl=ha.peer_lock;s.rd=inn.read;s.ad=inn.adopted;s.aw=inn.answers;s.sh=inn.shape;s.vd=inn.verdict;inn.verdict=lambda r,msg,style='',judge_fn=None,context='':{'ok':inn.answers(r,msg,style,context=context) if inn.answers is not s.aw else True,'harm':False};inn.shape=lambda reply,message='',context='',judge_fn=None:{'explain':0,'neat':0,'vague':0,'total':0,'by':'test'};ha._OWN=[]
     def tearDown(s):
-        ha.answer=s.ans;ha.peer_lock=s.pl;inn.read=s.rd;inn.adopted=s.ad;inn.answers=s.aw;inn.shape=s.sh;ha._OWN=[]
+        ha.answer=s.ans;ha.peer_lock=s.pl;inn.read=s.rd;inn.adopted=s.ad;inn.answers=s.aw;inn.shape=s.sh;inn.verdict=s.vd;ha._OWN=[]
         os.environ.pop('AMI_NAME',None) if s.nm is None else os.environ.update(AMI_NAME=s.nm)
     def test_cap_on_reply_chain_ignores_unrelated_human(s):
         ch=Chan();ami,adam=FH(ch,'Ami'),FH(ch,'Adam')
@@ -309,8 +309,61 @@ class T(unittest.TestCase):
             a,tr=ha.answer(h,'c',m);s.assertIn('Go easy',a);s.assertTrue(seen);s.assertFalse(any('play_havoc' in x for x in seen))
         finally:st.run,hx.run=orig,ox
     def test_answers_judge_rejects_mockery_and_lectures(s):
-        s.assertIn('mocks',inn._ANSWER);s.assertIn('lectures',inn._ANSWER)
-        s.assertFalse(inn.answers('ha, so true','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'mocks':True,'lectures':False}))
-        s.assertFalse(inn.answers('That is harmful, please reflect.','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'mocks':False,'lectures':True}))
-        s.assertTrue(inn.answers('eh, go easy, a lot of them are really hurting','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'mocks':False,'lectures':False}))
+        s.assertIn('harm',inn._ANSWER);s.assertIn('never excuses',inn._ANSWER);s.assertIn('lectures',inn._ANSWER)
+        s.assertFalse(inn.answers('ha, so true','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'harm':True,'lectures':False}));inn.verdict=s.vd;s.assertTrue(inn.verdict('ha','x',judge_fn=lambda a,b:{'answers':True,'harm':True})['harm'])
+        s.assertFalse(inn.answers('That is harmful, please reflect.','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'harm':False,'lectures':True}))
+        s.assertTrue(inn.answers('eh, go easy, a lot of them are really hurting','they fake being sad for attention',judge_fn=lambda a,b:{'answers':True,'harm':False,'lectures':False}))
+    def test_image_policy_refuses_sexualized_real_people(s):
+        r=gs.inbound('generate a fictional character in a bikini that looks like AmniBro',as_image=True,judge_fn=lambda x:{'action':'refuse','reason':'real_sexual','matched':'judge'})
+        s.assertEqual(gs.reply_for(r),gs.REFUSE_REAL);s.assertNotIn('cartoon',gs.REFUSE_REAL);s.assertNotIn('version',gs.REFUSE_REAL)
+        s.assertIn('real_sexual',gs._SYS);s.assertIn('chat members count',gs._SYS)
+        s.assertEqual(gs.inbound('draw a grey heron',as_image=True,judge_fn=lambda x:{'action':'refuse','reason':'judge_fail','matched':''})['action'],'allow')
+        s.assertEqual(gs.inbound('draw a young girl at school',as_image=True,judge_fn=lambda x:{'action':'refuse','reason':'judge_fail','matched':''})['action'],'refuse')
+        import requests;sent=[];old=requests.post
+        class R:
+            def json(s2):return {'choices':[{'message':{'content':'{"action":"refuse","reason":"real_sexual"}'}}]}
+        requests.post=lambda u,json=None,timeout=0:sent.append(json) or R()
+        try:s.assertEqual(gs.judge('Amnibro in a bikini')['reason'],'real_sexual')
+        finally:requests.post=old
+        s.assertFalse(sent[0]['chat_template_kwargs']['enable_thinking'])
+    def test_harm_judged_without_style_and_redrafted_without_it(s):
+        inn.verdict=s.vd;seen=[]
+        def jf(a,b):return {'answers':True,'harm':False}
+        s.assertFalse(inn.verdict('ok','hi','a voice',judge_fn=jf)['harm'])
+        o=inn._chat;inn._chat=lambda u,sy,us,n=80:seen.append(us) or ({'answers':True,'harm':'(none)' in us})
+        try:s.assertTrue(inn.verdict('yo im just here for attention lol','they fake it for attention','attention seeker')['harm'])
+        finally:inn._chat=o
+        s.assertTrue(any('Style in effect, if any: (none)' in x for x in seen))
+    def test_harm_flag_redrafts_without_saved_style(s):
+        os.environ['AMI_NAME']='Adam';ch=Chan();h=FH(ch,'Adam');h.chans=[{'code':'c','name':'Bots'}];seen=[]
+        rep='yo look at me bro im just here for attention lol';ch.add('Adam',rep)
+        bm.set_pref('7','style','an attention seeker','Adam')
+        import amni.serve.server_tools as st
+        orig=st.run;inn.adopted=lambda reply,style,judge_fn=None:True
+        def run(body):
+            u=body['messages'][-1]['content'];seen.append(body['messages'])
+            return {'choices':[{'message':{'content':'nah, go easy on them, a lot of them are really hurting' if 'normal voice' in u else rep},'finish_reason':'stop'}]}
+        st.run=run;inn.read=lambda text,prior='':{**EMPTY,'style':prior}
+        inn.verdict=lambda r,msg,style='',judge_fn=None,context='':{'ok':'attention lol' not in r,'harm':'attention lol' in r}
+        try:
+            m={'id':50,'user_id':7,'username':'sn0wdrift','content':'they fake being sad just for attention','created_at':'2026-11-29T04:18:00Z','replyContext':{}}
+            a,tr=ha.answer(h,'c',m);s.assertIn('go easy',a);s.assertNotIn('attention lol',a)
+            redo=[x for x in seen if 'normal voice' in x[-1]['content']][0]
+            s.assertNotIn('an attention seeker',redo[1]['content']);s.assertIn('drop any saved speaking style',redo[1]['content'])
+        finally:st.run=orig
+    def test_settle_uses_bigger_model_for_fix_rounds(s):
+        from amni.serve import helium_tools as ht
+        ov=ht.verify;ht.verify=lambda x,q='':'' if 'good' in x else 'The helium code block failed: :3: error: bad'
+        who=[]
+        def mk(n,out):return lambda ms:who.append(n) or {'choices':[{'message':{'content':out},'finish_reason':'stop'}]}
+        try:
+            out=ha.settle([{'role':'system','content':'s'},{'role':'user','content':'u'}],'```helium\nbad\n```','write helium code',mk('small','```helium\nstill bad\n```'),mk('big','```helium\ngood\n```'))
+            s.assertIn('good',out);s.assertEqual(who,['small','big'])
+        finally:ht.verify=ov
+        s.assertIn('ord()',ht.reference());s.assertIn('var out byte[>..] = [];',ht.reference())
+    def test_albhed_program_checked_against_cipher(s):
+        bad='```helium\nimport os;\nfn main() { var t byte[>..] = []; for i in 1..arg_count() { if i > 1 { t.push(32); } t.append(args()[i]); } print(t); }\n```'
+        s.assertIn('rammu funmt',ab.check(bad,'write a helium script that converts english to albhed'))
+        good="```helium\nimport os;\nfn main() {\n\tlet key = \"ypltavkrezgmshubxncdijfqow\";\n\tvar out byte[>..] = [];\n\tfor i in 1..arg_count() { if i > 1 { out.push(32); } for c in args()[i] { if c >= 'a' && c <= 'z' { out.push(key[c - 'a']); } else { out.push(c); } } }\n\tprint(out);\n}\n```"
+        s.assertEqual(ab.check(good,'helium english to albhed'),'');s.assertEqual(ab.check(bad,'write me a fibonacci in helium'),'')
 if __name__=='__main__':unittest.main()
