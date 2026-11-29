@@ -90,4 +90,4 @@ def apply_style(uid:str,it:dict,who:str='')->str:
     return get_pref(uid,'style')
 def style_block(uid:str,it:dict,who:str)->str:
     st=apply_style(uid,it,who)
-    return '' if not st else f"STYLE: This user wants to be spoken to in this voice or manner: {st}. Do that in this reply and later ones until they ask you to stop. You remain {who}. Do not claim to literally be that character, and do not refuse or say you lack their powers. Just write the reply in that style."
+    return '' if not st else f"STYLE: Write this reply in this voice or manner: {st}. You remain {who}. Answer the user\'s actual message in that voice. Do not announce, confirm, or discuss the style unless they asked about the style itself. If their message is only a style request, reply briefly already in that style. If a name or reference is ambiguous, use the recent conversation to make a reasonable in-style guess, or ask one short in-style question while still answering."
