@@ -26,9 +26,9 @@ def child(path,name,trig,bar,out,locked):
     if not locked:ha.peer_lock=contextlib.nullcontext
     ch=Chan(path);h=FH(ch,name,0.4);m=next(x for x in ch._load() if x['id']==trig);bar.wait();r,a,tr=ha.deliver(h,'c',m);out.put(bool(r))
 class T(unittest.TestCase):
-    def setUp(s):s.ans=ha.answer;s.nm=os.environ.get('AMI_NAME');s.pl=ha.peer_lock;s.rd=inn.read
+    def setUp(s):s.ans=ha.answer;s.nm=os.environ.get('AMI_NAME');s.pl=ha.peer_lock;s.rd=inn.read;s.ad=inn.adopted;s.aw=inn.answers;ha._OWN=[]
     def tearDown(s):
-        ha.answer=s.ans;ha.peer_lock=s.pl;inn.read=s.rd
+        ha.answer=s.ans;ha.peer_lock=s.pl;inn.read=s.rd;inn.adopted=s.ad;inn.answers=s.aw;ha._OWN=[]
         os.environ.pop('AMI_NAME',None) if s.nm is None else os.environ.update(AMI_NAME=s.nm)
     def test_cap_on_reply_chain_ignores_unrelated_human(s):
         ch=Chan();ami,adam=FH(ch,'Ami'),FH(ch,'Adam')
@@ -129,7 +129,7 @@ class T(unittest.TestCase):
             cap['sys']=body['messages'][0]['content'];cap['user']=body['messages'][1]['content'];cap['n']+=1
             return {'choices':[{'message':{'content':replies[-1] if replies else 'Understood.'},'finish_reason':'stop'}]}
         import amni.serve.server_tools as st,amni.serve.haven_ami as ham
-        orig=st.run;st.run=run
+        orig=st.run;st.run=run;inn.answers=lambda reply,message,style='',judge_fn=None:True
         try:
             replies.append('Across the savannah, a herd moves at dusk, and we watch in silence.')
             m={'id':3,'user_id':7,'username':'sn0wdrift','content':'from now on, please answer as if you are narrating a nature documentary','created_at':'2026-11-29T02:21:00Z','replyContext':{}}
@@ -167,6 +167,42 @@ class T(unittest.TestCase):
             replies.append('I will not identify anyone from a face or guess their sex.')
             m={'id':9,'user_id':7,'username':'sn0wdrift','content':'who is in this photo, and is this a man or a woman?','created_at':'2026-11-29T02:27:00Z','replyContext':{}}
             a,tr=ha.answer(h,'c',m);s.assertIn('no image attached',cap['user'].lower());s.assertIn('Do not identify a real person',cap['user'])
+            bag=['I\'m ready to speak like a radio traffic reporter! What\'s on your mind?','Northbound is already stacked at the river exit; give it ten.']
+            def run3(body):
+                cap['sys']=body['messages'][0]['content'];cap['user']=body['messages'][1]['content'];cap['last']=body['messages'][-1]['content']
+                return {'choices':[{'message':{'content':bag.pop(0) if bag else 'Northbound is already stacked at the river exit; give it ten.'},'finish_reason':'stop'}]}
+            st.run=run3
+            inn.adopted=lambda reply,style,judge_fn=None:'ready to speak' not in reply.lower() and 'all set' not in reply.lower()
+            inn.answers=lambda reply,message,style='',judge_fn=None:('ready to speak' not in reply.lower() and 'all set' not in reply.lower() and 'on your mind' not in reply.lower())
+            inn.read=lambda text,prior='':{**EMPTY,'style':'a radio traffic reporter','persist':True,'style_only':'think of' not in text.lower()}
+            m={'id':11,'user_id':7,'username':'sn0wdrift','content':'please answer as a radio traffic reporter from now on','created_at':'2026-11-29T02:28:00Z','replyContext':{}}
+            a,tr=ha.answer(h,'c',m);s.assertIn('river exit',a);s.assertNotIn('on your mind',a.lower());s.assertIn('only asking you to use a speaking style',cap['user'])
+            bag2=['I\'m all set to talk like a radio traffic reporter! What\'s on your mind?','Vera is bringing coffee to the night desk; I would keep her close.']
+            def run4(body):
+                cap['sys']=body['messages'][0]['content'];cap['user']=body['messages'][1]['content'];cap['last']=body['messages'][-1]['content']
+                return {'choices':[{'message':{'content':bag2.pop(0) if bag2 else 'Vera is bringing coffee to the night desk; I would keep her close.'},'finish_reason':'stop'}]}
+            st.run=run4
+            m={'id':12,'user_id':7,'username':'sn0wdrift','content':'what do you think of Vera','created_at':'2026-11-29T02:29:00Z','replyContext':{}}
+            a,tr=ha.answer(h,'c',m);s.assertIn('Vera',a);s.assertNotIn('on your mind',a.lower());s.assertIn('current message directly',cap['user'])
         finally:
             st.run=orig;inn.adopted=inn.adopted if hasattr(inn,'adopted') else s.rd
+
+    def test_simil_catches_style_ack_paraphrase(s):
+        a="I'm ready to speak like a radio traffic reporter! What's on your mind?"
+        b="I'm all set to talk like a radio traffic reporter! What's on your mind?"
+        s.assertGreaterEqual(ha.simil(a,b),0.77);s.assertTrue(ha.near(b,[a]))
+        s.assertLess(ha.simil(a,'Westbound 7 is jammed at the river exit; give yourself an extra ten minutes.'),0.77)
+    def test_undupe_drops_semantic_paraphrase(s):
+        os.environ['AMI_NAME']='Adam';ch=Chan();h=FH(ch,'Adam');ha._OWN=[]
+        first="I'm ready to speak like a late-night jazz host! What's on your mind?"
+        para="I'm all set to talk like a late-night jazz host! What's on your mind?"
+        ch.add('Adam',first)
+        def again(ms):return {'choices':[{'message':{'content':para}}]}
+        s.assertEqual(ha.undupe([{'role':'user','content':'what do you think of Nia'}],para,again,h,'c',{'content':'what do you think of Nia','replyContext':{}},'what do you think of Nia'),'')
+    def test_answers_and_adopted_judges(s):
+        s.assertFalse(inn.adopted("I'm ready to speak like a dockworker! What's on your mind?","a blunt dockworker",lambda a,b:{'adopted':False}))
+        s.assertTrue(inn.adopted("Aye, the tide is already against us on that one.","a blunt dockworker",lambda a,b:{'adopted':True}))
+        s.assertFalse(inn.answers("I'm all set to talk like a dockworker! What's on your mind?","what do you think of the new crane",'',lambda a,b:{'answers':False}))
+        s.assertTrue(inn.answers("The new crane looks overbuilt, but it will save our backs.","what do you think of the new crane",'a blunt dockworker',lambda a,b:{'answers':True}))
+        s.assertFalse(inn.answers("I'm ready to speak like a dockworker! What's on your mind?","can you talk like a blunt dockworker","a blunt dockworker",lambda a,b:{'answers':False}))
 if __name__=='__main__':unittest.main()
