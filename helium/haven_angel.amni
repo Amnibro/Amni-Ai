@@ -479,14 +479,14 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			let ht, okt = json::as_string(d, json::element(d, h, 1));
 			if !oku || !okt { continue; }
 			hist.append(hu); hist.append(": "); hist.append(ht); hist.push('\n');
-			if !eq_ci(hu, bot_name) { corpus.append(hu); corpus.append(": "); corpus.append(ht); corpus.push(30); }
+			if !eq_ci(hu, bot_name) { corpus.append(ht); corpus.push(30); }
 		}
 		var fpath byte[>..] = []; fpath.append(spath[..sl]); fpath.append(name); fpath.append(".jsonl");
 		var fbuf byte[>..] = []; read_file(fpath, fbuf);
 		for run in runs {
 			var rp = Replay { name: "", n: 0, bad: 0, inf: 0, dup: 0, last: "", prev: "", cmds: "", corpus: "", rows: [] };
 			rp.name.append(cut(name, 63)); rp.rows.append(fbuf);
-			rp.corpus.append(cut(corpus, 50000)); rp.corpus.push(30); rp.corpus.append(cut(goal, 2000));
+			rp.corpus.append(cut(corpus, 50000));
 			var out byte[>..] = [];
 			let t0 = clock();
 			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, "", hist, corpus, oko && owner, "/mnt/data/prismtex-corpus/ptex", out);
@@ -571,13 +571,13 @@ fn main() {
 		let orr, oe = json::parse(obuf, od);
 		if oe.len == 0 && orr >= 0 { let oid, okoid = json::as_i64(od, json::member(od, orr, "id")); if okoid { owner_id = oid; } }
 	}
-	var beat_s = 60.0; var bsv byte[>..] = [];
-	if read_env_key(env_buf, "AMI_HEARTBEAT_S", bsv) { let bv, okbv = parse_int(trim(bsv), 10); if okbv && bv > 0 { beat_s = bv; } }
+	var bsv byte[>..] = [];
+	if read_env_key(env_buf, "AMI_HEARTBEAT_S", bsv) { let bv, okbv = parse_int(trim(bsv), 10); if okbv && bv > 0 { hb_s = bv; } }
 	var beat_path byte[>..] = []; beat_path.append(bdir); beat_path.append("/heartbeat");
 	var seen_path byte[>..] = []; seen_path.append(bdir); seen_path.append("/heartbeat.seen");
 	var seen_buf byte[>..] = []; read_file(seen_path, seen_buf);
-	var chans byte[>..][>..] = []; var bmax int[>..] = []; var live_ids int[>..] = []; var items byte[>..][>..] = [];
-	var last_beat = clock(); var beats = 0; var beat_hits = 0;
+	var live_ids int[>..] = []; var items byte[>..][>..] = [];
+	var beats = 0; var beat_hits = 0;
 	var upath byte[>..] = []; upath.append(bdir); upath.append("/env"); make_dir(upath); upath.append("/users");
 	var env_users byte[>..] = []; read_file(upath, env_users);
 	var answered int[>..] = [];
@@ -644,7 +644,15 @@ fn main() {
 			s = net::sio_open_with(haven_url, auth_json, hdrs);
 			continue;
 		}
-		while net::sio_event(s, ev_name, ev_args) != -2 {
+		while net::sio_event(s, ev_name, ev_args) != -2 { env_keep(ev_name, ev_args); }
+		var batch byte[>..] = []; batch.append(env_later); env_later.clear();
+		var bp = 0;
+		while bp < batch.len {
+			var be = bp; var bs = bp;
+			while be < batch.len && batch[be] != 30 { be++; }
+			while bs < be && batch[bs] != 31 { bs++; }
+			ev_name.clear(); ev_name.append(batch[bp..bs]); ev_args.clear(); if bs < be { ev_args.append(batch[bs + 1..be]); }
+			bp = be + 1;
 			var d = json::Doc{};
 			let root, err = json::parse(ev_args, d);
 			if err.len != 0 || root < 0 { continue; }
@@ -657,9 +665,9 @@ fn main() {
 				net::sio_emit(s, "get-channels", "");
 			} else if ev_name == "channels-list" {
 				let nc = json::count(d, p0);
-				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", beat_s, " s, capped peers: ", peer_show, " plus any bot account");
+				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", hb_s, " s, capped peers: ", peer_show, " plus any bot account");
 				flush_stdout();
-				chans.clear(); bmax.clear();
+				hb_chans.clear(); hb_max.clear();
 				for ci in nc {
 					let ch = json::element(d, p0, ci);
 					let cc, okcc = json::as_string(d, json::member(d, ch, "code"));
@@ -673,25 +681,25 @@ fn main() {
 						if sl.len > cc.len + 1 && sl[..cc.len] == cc && sl[cc.len] == ' ' { let sv, oksv = parse_int(sl[cc.len + 1..], 10); if oksv { saved = sv; } }
 						sp = se + 1;
 					}
-					if okcc && !(okfi && fi != 0) && !(okfb && fb) { let cs = chans.push([]); cs.append(cc); bmax.push(saved); }
+					if okcc && !(okfi && fi != 0) && !(okfb && fb) { let cs = hb_chans.push([]); cs.append(cc); hb_max.push(saved); }
 				}
-				last_beat = -beat_s;
+				hb_at = -hb_s;
 			} else if ev_name == "message-history" {
 				let hc, okhc = json::as_string(d, json::member(d, p0, "channelCode"));
 				var bi = -1;
-				for ci in chans.len { if okhc && chans[ci] == hc { bi = ci; } }
+				for ci in hb_chans.len { if okhc && hb_chans[ci] == hc { bi = ci; } }
 				if bi < 0 { continue; }
 				let ms = json::member(d, p0, "messages");
-				let first = bmax[bi] < 0;
-				if first { bmax[bi] = 0; }
+				let first = hb_max[bi] < 0;
+				if first { hb_max[bi] = 0; }
 				for k in json::count(d, ms) {
 					let hm = json::element(d, ms, k);
 					let hid, okhid = json::as_i64(d, json::member(d, hm, "id"));
 					let huid, okhuid = json::as_i64(d, json::member(d, hm, "user_id"));
 					let hrt, okhrt = json::as_i64(d, json::member(d, hm, "reply_to"));
 					if okhuid && huid == my_id && okhrt && !contains(answered[..], hrt) { answered.push(hrt); }
-					if !okhid || hid <= bmax[bi] { continue; }
-					bmax[bi] = hid;
+					if !okhid || hid <= hb_max[bi] { continue; }
+					hb_max[bi] = hid;
 					if first { continue; }
 					let it = items.push([]); it.push('b'); it.append("{\"channelCode\":\""); esc_json(hc, it); it.append("\",\"message\":"); json::format_node(it, d, hm); it.push('}');
 				}
@@ -723,7 +731,7 @@ fn main() {
 					chan_hist.append(hl); chan_hist.push('\n');
 					var ce = 0;
 					while ce < hl.len && hl[ce] != ':' { ce++; }
-					if !env_has(bots, hl[..ce]) { corpus.append(hl); corpus.push(30); }
+					if !env_has(bots, hl[..ce]) { corpus.append(hl[if ce + 2 <= hl.len { ce + 2 } else { 0 }..]); corpus.push(30); }
 				}
 			}
 			let cslot = hist_codes.push([]); cslot.append(code);
@@ -771,9 +779,10 @@ fn main() {
 			}
 			let flag, okflag = json::as_bool(d, json::member(d, m, "bot"));
 			let is_peer = (okun && env_has(peers, un)) || (okflag && flag);
-			if !addressed && beat && !is_peer && (env_word(bot_name, content, true) || (my_user.len > 0 && env_word(my_user, content, true))) { addressed = true; }
+			if !addressed && !is_peer && (env_word(bot_name, content, true) || (my_user.len > 0 && env_word(my_user, content, true))) { addressed = true; }
 			if !addressed { continue; }
-			if beat { beat_hits++; print(bot_name, " heartbeat: answering ", spk, " in #", code, " (message ", mid, ")"); flush_stdout(); }
+			if beat { beat_hits++; }
+			print(bot_name, " heard ", spk, " in #", code, " (message ", mid, if beat { ", caught by heartbeat" } else { ", live" }, ")"); flush_stdout();
 			answered.push(mid);
 			if answered.len > 400 { remove_at(answered, 0); }
 			if is_peer {
@@ -802,20 +811,14 @@ fn main() {
 			}
 		}
 		items.clear();
-		if chans.len > 0 && clock() - last_beat >= beat_s {
-			last_beat = clock(); beats++;
-			for ci in chans.len {
-				var q byte[>..] = [];
-				q.append("{\"code\":\""); esc_json(chans[ci], q); q.append("\",\"sort\":\"created\",\"limit\":"); q.append(if bmax[ci] < 0 { "1" } else { "50" });
-				if bmax[ci] > 0 { q.append(",\"after\":"); q.append(str(bmax[ci])); }
-				q.push('}');
-				net::sio_emit(s, "get-messages", q);
-			}
+		hb_tick(s);
+		if hb_n != beats {
+			beats = hb_n;
 			var sv byte[>..] = [];
-			for ci in chans.len { if bmax[ci] >= 0 { format(sv, chans[ci], " ", bmax[ci], "\n"); } }
+			for ci in hb_chans.len { if hb_max[ci] >= 0 { format(sv, hb_chans[ci], " ", hb_max[ci], "\n"); } }
 			write_file(seen_path, sv); seen_buf.clear(); seen_buf.append(sv);
-			write_file(beat_path, str("beats=", beats, " channels=", chans.len, " answered=", beat_hits, " every_s=", beat_s, "\n"));
-			if beats == 1 { print(bot_name, " heartbeat: first beat over ", chans.len, " channels"); flush_stdout(); }
+			write_file(beat_path, str("beats=", beats, " channels=", hb_chans.len, " answered=", beat_hits, " every_s=", hb_s, "\n"));
+			if beats == 1 { print(bot_name, " heartbeat: first beat over ", hb_chans.len, " channels"); flush_stdout(); }
 		}
 		sleep(0.05);
 	}
