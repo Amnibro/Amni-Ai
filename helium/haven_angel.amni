@@ -300,11 +300,13 @@ fn transient_commit(llm_url const byte[:], pdir const byte[:], bot_name const by
 	}
 	clean
 }
-fn refuses(url const byte[:], msg const byte[:], reply const byte[:]) bool {
+fn missed(url const byte[:], msg const byte[:], reply const byte[:]) int {
 	var u byte[>..] = [];
 	u.append("USER: "); u.append(msg); u.append("\nREPLY: "); u.append(reply);
 	var res byte[>..] = [];
-	llm_step(url, "You check one chat reply. Its writer has live web search, web fetch, an act tool that operates games and programs in the chat channel, memory, and can write code and text of any kind. No tool has run for this reply yet. Reply with only yes or no: does the reply decline, or claim it cannot do, something those abilities would do, or claim it already did, tried or checked something? Declining something harmful or illegal is not that: answer no.", u, res, "", "0.0") && contains_ci(cut(trim(res), 4), "yes")
+	if !llm_step(url, "You check one chat reply. Its writer has live web search, web fetch, an act tool that operates games and programs in the chat channel, memory, and can write code and text of any kind. No tool has run for this reply yet. Does the reply decline, or claim it cannot do, something those abilities would do, or claim it already did, tried or checked something? Declining something harmful or illegal does not count. Reply with one word: act if it should have operated a game or program in this chat channel, tool if it should have used search, fetch or code, no otherwise.", u, res, "", "0.0") { return 0; }
+	let w = cut(trim(res), 4);
+	if contains_ci(w, "act") { 2 } else if contains_ci(w, "tool") { 1 } else { 0 }
 }
 fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, pdir const byte[:], out byte[>..]&) bool {
 	var sys byte[>..] = [];
@@ -363,23 +365,26 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var last_arg byte[>..] = [];
 	var last_res byte[>..] = [];
 	var same_streak = 0;
-	var judged = false; var acted = false;
+	var judged = false; var acted = false; var force = false;
 	for step in 12 {
 		var draft byte[>..] = [];
-		if !llm_step(llm_url, sys, convo, draft) { return false; }
+		if !force && !llm_step(llm_url, sys, convo, draft) { return false; }
 		var tname byte[>..] = []; var targ byte[>..] = [];
-		let call = step < 11 && parse_tool_call(draft, tname, targ);
+		if force { tname.append("act"); targ.append(msg); force = false; }
+		let call = (draft.len == 0 && tname.len > 0) || (step < 11 && parse_tool_call(draft, tname, targ));
 		if call && eq_ci(tname, "act") {
 			var npath byte[>..] = []; env_notes_path(a, bot_name, npath);
 			var notes byte[>..] = []; read_file(npath, notes);
 			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [] };
-			env_run(a, targ, speaker, chan_hist, corpus, notes, owner, env_url, r);
+			var goal byte[>..] = []; goal.append(msg);
+			if !eq_ci(trim(targ), trim(msg)) { goal.append(" (your plan: "); goal.append(targ); goal.push(')'); }
+			env_run(a, goal, speaker, chan_hist, corpus, notes, owner, env_url, r);
 			print(bot_name, " [act sent=", r.sent, " end=", r.end, " secs=", r.secs, "]");
 			flush_stdout();
 			var nn byte[>..] = [];
 			if env_learn(r, notes, env_url, nn) { write_file(npath, nn); }
 			draft.clear();
-			env_report(r, targ, env_url, draft);
+			env_report(r, goal, env_url, draft);
 			acted = true;
 			tools_log.append("- act("); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(r.end); tools_log.push('\n');
 		} else if call {
@@ -416,7 +421,9 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\n[HARNESS]: Reply to the user in plain sentences, with no JSON or braces.");
 			continue;
 		}
-		if !acted && !judged && step < 10 && refuses(env_url, msg, clean) {
+		let miss = if !acted && !judged && step < 10 { missed(env_url, msg, clean) } else { 0 };
+		if miss == 2 { judged = true; force = true; continue; }
+		if miss == 1 {
 			judged = true;
 			convo.append("\n\n[HARNESS]: That reply declines or claims work you have not done, but you can do it. Call the tool now (act for anything in this channel), then answer from its result.");
 			continue;
