@@ -11,7 +11,7 @@ def classify(text:str,owner=None)->str:
 GATE={'type':'object','properties':{'depends':{'enum':['nothing','something in context','something missing']},'reading_a':{'type':'string','maxLength':97},'reading_b':{'type':'string','maxLength':97},'conf':{'type':'integer','minimum':0,'maximum':9},'question':{'type':'string','maxLength':177}},'required':['depends','reading_a','reading_b','conf','question']}
 def vague(text:str,owner=None,reply:str='')->bool:
     t=str(text or '').strip();c=classify(t,owner)
-    return c=='game' or (c in ('unclear','chat') and not t.endswith('?') and (c=='unclear' or (not reply and len(re.findall(r"[A-Za-z']+",re.sub(r'@\S+','',t)))<=7)))
+    return c=='game' or (c=='unclear' and not t.endswith('?'))
 def gate(text:str,prior:str='',who:str='Adam',bot:str='',chat=None)->tuple:
     from amni.serve import agent_learn as _al,reason_loop as _rl
     lk='\n'.join(f"- {f['value']}" for k,f in _al.lookup(text,bot,7) if ':ask:' in k)[:777]

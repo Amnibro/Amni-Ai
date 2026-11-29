@@ -19,7 +19,7 @@ class T(unittest.TestCase):
         s.assertTrue(ha.addressed(h,m))
         s.assertFalse(ha.addressed(h,{'user_id':7,'username':'sn0wdrift','content':'@Adam hello','replyContext':{}}))
         s.assertFalse(ha.from_peer(m));s.assertTrue(ha.from_peer({'username':'Adam','content':'@Ami hi'}))
-        s.assertFalse(ha.addressed(h,{'user_id':1101,'username':'Adam','content':'@Ami I agree','replyContext':{}}))
+        s.assertTrue(ha.addressed(h,{'user_id':1101,'username':'Adam','content':'@Ami I agree','replyContext':{}}));s.assertFalse(ha.addressed(h,{'user_id':1101,'username':'Adam','content':'I agree','replyContext':{}}))
     def test_adam_defaults(s):
         os.environ['AMI_NAME']='Adam'
         s.assertEqual(ha.name(),'Adam');s.assertEqual(ha.peers(),{'ami'})
@@ -35,10 +35,10 @@ class T(unittest.TestCase):
     def test_no_bot_loop(s):
         os.environ['AMI_NAME']='Adam'
         h=FakeH('Adam',1101)
-        s.assertFalse(ha.addressed(h,{'user_id':99,'username':'Ami','content':'@Adam ping','replyContext':{'user_id':1101},'reply_to':1}))
+        s.assertTrue(ha.addressed(h,{'user_id':99,'username':'Ami','content':'@Adam ping','replyContext':{'user_id':1101},'reply_to':1}));s.assertFalse(ha.addressed(h,{'user_id':99,'username':'Ami','content':'no mention','replyContext':{},'reply_to':1}))
         os.environ['AMI_NAME']='Ami'
         h=FakeH('Ami',99)
-        s.assertFalse(ha.addressed(h,{'user_id':1101,'username':'Adam','content':'@Ami pong','replyContext':{'user_id':99},'reply_to':2}))
+        s.assertTrue(ha.addressed(h,{'user_id':1101,'username':'Adam','content':'@Ami pong','replyContext':{'user_id':99},'reply_to':2}))
     def test_copied_rejects_peer_wording(self):
         adam='Here are three ways to improve Havoc and my top 3 suggestions:\n\n1. Add dynamic difficulty scaling – Adjust bet amounts based on player win/loss history to keep sessions engaging without overwhelming new players.\n2. Richer reward tiers – Add more mid-tier prizes so sessions feel rewarding without waiting on the jackpot.\n3. UI/UX clarity – Label every slice outcome in plain language so players can see the odds at a glance.'
         bad='VERDICT: The code matches the developer comments. Here are three ways to improve Havoc and my top 3 suggestions: 1. Add dynamic difficulty scaling – Adjust bet amounts based on player win/loss history to keep sessions engaging without overwhelming new players. 2. Richer reward tiers – Add more mid-tier prizes so sessions feel rewarding without waiting on the jackpot. 3. UI/UX clarity – Label every slice outcome in plain language so players can see the odds at a glance.'
