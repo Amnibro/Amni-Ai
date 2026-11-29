@@ -1,4 +1,4 @@
-import ast,html,json,operator,os,re,subprocess,tempfile,urllib.parse
+import ast,html,json,operator,os,re,subprocess,tempfile,threading,urllib.parse
 from datetime import date,datetime
 from html.parser import HTMLParser
 from typing import Any,Dict,List
@@ -124,14 +124,16 @@ def ocr_bytes(raw:bytes)->str:
     finally:
         try:os.remove(path)
         except OSError:pass
-VL_ASK='Describe this image in two or three sentences. Then transcribe any visible text exactly, and if it shows a math problem or equation, write the problem out.'
+_VL=threading.Lock()
+VL_ASK='Describe this image in two or three sentences. Then transcribe any visible text exactly, and if it shows a math problem or equation, write the problem out. Do not identify real people or guess names. Do not infer sex, gender or identity from faces. Describe clothing, objects, setting and clearly visible actions only.'
 def vl_read(raw:bytes,kind:str,ask:str='')->str:
     import base64,requests
-    try:return str(requests.post(os.environ.get('AMI_VISION_URL','http://127.0.0.1:8798')+'/v1/chat/completions',json={'messages':[{'role':'user','content':[{'type':'image_url','image_url':{'url':f'data:{kind};base64,'+base64.b64encode(raw).decode()}},{'type':'text','text':ask or VL_ASK}]}],'max_tokens':400,'temperature':0.1},timeout=77).json()['choices'][0]['message']['content']).strip()
-    except Exception:return ''
+    with _VL:
+        try:return str(requests.post(os.environ.get('AMI_VISION_URL','http://127.0.0.1:8798')+'/v1/chat/completions',json={'messages':[{'role':'user','content':[{'type':'image_url','image_url':{'url':f'data:{kind};base64,'+base64.b64encode(raw).decode()}},{'type':'text','text':ask or VL_ASK}]}],'max_tokens':400,'temperature':0.1},timeout=77).json()['choices'][0]['message']['content']).strip()
+        except Exception:return ''
 def _described(url:str,raw:bytes,kind:str,ask:str='')->str:
     cap=vl_read(raw,kind,ask);txt=ocr_bytes(raw)
-    return json.dumps({'url':url,'type':kind,'bytes':len(raw),'vision_description':cap or '(vision model unavailable)','ocr_text':txt or '(no text found by OCR)'},ensure_ascii=False)
+    return json.dumps({'url':url,'type':kind,'bytes':len(raw),'vision_ok':bool(cap),'vision_description':cap or '(vision model unavailable or timed out)','ocr_text':txt or '(no text found by OCR)'},ensure_ascii=False)
 def image_read(url:str,question:str='')->str:
     try:_remote_image_url(url)
     except ValueError as e:return f'image_read failed: {e}'

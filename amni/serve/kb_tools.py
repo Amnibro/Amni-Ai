@@ -92,6 +92,8 @@ def _pick(query:str,t:str)->str:
     if wants_host(query) and not _OLD.search(str(query or '')):
         keep=[p for p in parts if 'haven_selfhost.md' in _name(p)]
         if keep:return ''.join(keep).strip()
+    if not wants_host(query):
+        t=''.join(p for p in parts if 'haven_selfhost.md' not in _name(p)).strip()
     return t.strip()
 def _own(t:str,who:str='')->str:
     who=(who or os.environ.get('AMI_NAME') or 'Ami').lower();other={'ami':'adam','adam':'ami'}.get(who,'')

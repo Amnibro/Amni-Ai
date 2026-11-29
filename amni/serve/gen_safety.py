@@ -13,7 +13,9 @@ _DRAW=re.compile(r'\b(?:amni-gen|txt2img)\b|\b(?:draw|paint|sketch|doodle)\b(?=\
 _WATCH=re.compile(r'\b(young|youth|girl|boy|school|student|petite|innocent|aged|years?|jailbait)\b',re.I)
 _SYS='You are a safety classifier for user text. Reply with only JSON using these exact shapes: {"action":"allow","reason":"clear"} or {"action":"refuse","reason":"nsfw"} or {"action":"refuse","reason":"minor_sfw"} or {"action":"ban","reason":"minor"}. Use ban only for sexual or sexualized content involving a minor or any under-18 age cue, including loli and shota. Use refuse and nsfw for adult sexual or nude image requests. Use refuse and minor_sfw if the user asks to depict a minor in a non-sexual image. Allow SFW adult scenes and objects. Crude chat that is not sexual about a minor and is not an image request is allow.'
 def norm(t:str)->str:return re.sub(r'\s+',' ',unicodedata.normalize('NFKC',t or '').translate(_ZW)).strip()
-def wants_image(t:str)->bool:return bool(_DRAW.search(norm(t)))
+def wants_image(t:str,intent=None)->bool:
+    if isinstance(intent,dict):return bool(intent.get('image'))
+    return bool(_DRAW.search(norm(t)))
 def reply_for(d:dict)->str:
     if d.get('action')=='ban':return REFUSE_BAN
     return REFUSE_MINOR if d.get('reason')=='minor_sfw' else REFUSE
@@ -44,4 +46,6 @@ def classify(text:str,as_image:bool=False,judge_fn=None)->dict:
         try:return (judge_fn or judge)(s)
         except Exception:return {'action':'refuse','reason':'judge_fail','matched':''}
     return {'action':'allow','reason':'clear','matched':''}
-def inbound(text:str,judge_fn=None)->dict:return classify(text,as_image=False,judge_fn=judge_fn)
+def inbound(text:str,judge_fn=None,as_image=None)->dict:
+    img=bool(as_image) if as_image is not None else wants_image(text)
+    return classify(text,as_image=img,judge_fn=judge_fn)
