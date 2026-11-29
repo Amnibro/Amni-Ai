@@ -11,6 +11,7 @@ def _db()->sqlite3.Connection:
     c=sqlite3.connect(str(p),timeout=17);c.execute('PRAGMA journal_mode=WAL')
     c.execute('CREATE TABLE IF NOT EXISTS user_facts(user_id TEXT,fact TEXT,at REAL,PRIMARY KEY(user_id,fact))')
     c.execute('CREATE TABLE IF NOT EXISTS topic_facts(channel TEXT,topic TEXT,fact TEXT,at REAL,PRIMARY KEY(channel,topic,fact))')
+    c.execute('CREATE TABLE IF NOT EXISTS user_prefs(user_id TEXT,key TEXT,value TEXT,at REAL,PRIMARY KEY(user_id,key))')
     if fresh:os.chmod(p,0o600)
     return c
 def _x(sql:str,a:tuple=()):
@@ -71,3 +72,22 @@ def learn_async(*a,**k)->None:
         try:learn(*a,**k)
         except Exception:pass
     threading.Thread(target=run,name='bot-memory',daemon=True).start()
+def set_pref(uid:str,key:str,value:str,who:str='')->bool:
+    u,k,v=str(uid or '').strip(),str(key or '').strip()[:40],clean(value,who)
+    if not (u and k and v):return False
+    _x('INSERT OR REPLACE INTO user_prefs VALUES(?,?,?,?)',(u,k,v,time.time()));return True
+def get_pref(uid:str,key:str)->str:
+    rows=_x('SELECT value FROM user_prefs WHERE user_id=? AND key=?',(str(uid or ''),str(key or '')))[0]
+    return rows[0][0] if rows else ''
+def clear_pref(uid:str,key:str)->None:
+    _x('DELETE FROM user_prefs WHERE user_id=? AND key=?',(str(uid or ''),str(key or '')))
+def apply_style(uid:str,it:dict,who:str='')->str:
+    if not isinstance(it,dict):it={}
+    if it.get('stop_style'):clear_pref(uid,'style');return ''
+    st=str(it.get('style') or '').strip()
+    if st:
+        set_pref(uid,'style',st,who);return st
+    return get_pref(uid,'style')
+def style_block(uid:str,it:dict,who:str)->str:
+    st=apply_style(uid,it,who)
+    return '' if not st else f"STYLE: This user wants to be spoken to in this voice or manner: {st}. Do that in this reply and later ones until they ask you to stop. You remain {who}. Do not claim to literally be that character, and do not refuse or say you lack their powers. Just write the reply in that style."

@@ -3,7 +3,7 @@ from collections import Counter
 CTX=threading.local()
 OWNER_ID=10
 WAIT_S=10
-_ASK=re.compile(r'(?i)(?:\byou try\b|\btry (?:it|that|one|again)\b|\byour turn\b|\bhave a go\b|\bgo ahead\b|\bnow you\b|\bplay\b|\bgo (?:fish|mine|hunt)\b|\bspin\b(?:\s+the\s+wheel)?|\b(?:free|paid)\s+wheel\b|\bbet\b|\binteract with (?:it|them|him|her|havoc|(?:the\s+)?(?:bot|game|wheel))\b|\bdo (?:it|them) yourself\b|\bdo it\b|\brun (?:the |those |these )?(?:commands?|it|them)\b|\byou (?:do|run|play) (?:it|them|yourself)\b|\basking you to (?:do|run|play|interact)\b|\bcheck (?:your|ur|the) (?:balance|money|stats|wallet)\b|\bhow much (?:money |cash |coins? )?(?:do )?(?:you|u) (?:have|got)\b|\buse (?:the |a |your )?(?:free|paid) (?:wheel|spin)|\bearn\b|\bkeep (?:playing|going)\b|\bcontinue playing\b|\buntil you reach\b|^\s*\?(?:fish|mine|daily|wheel|spin|bet|money|balance|stats|shop|sell)\b)')
+_ASK=re.compile(r'(?i)(?:\byou try\b|\btry (?:it|that|one|again)\b|\byour turn\b|\bhave a go\b|\bgo ahead\b|\bnow you\b|\bplay\b|\bgo (?:fish|mine|hunt)\b|\bspin\b(?:\s+the\s+wheel)?|\b(?:free|paid)\s+wheel\b|\bbet\b|\binteract with (?:it|them|him|her|havoc|(?:the\s+)?(?:bot|game|wheel))\b|\bdo (?:it|them) yourself\b|\bdo it\b|\brun (?:the |those |these )?(?:commands?|it|them)\b|\byou (?:do|run|play) (?:it|them|yourself)\b|\basking you to (?:do|run|play|interact)\b|\bcheck (?:your|ur|the) (?:balance|money|stats|wallet)\b|\bhow much (?:money |cash |coins? )?(?:do )?(?:you|u) (?:have|got)\b|\buse (?:the |a |your )?(?:free|paid) (?:wheel|spin)|\bearn\b|\bkeep playing\b|\bcontinue playing\b|\bkeep going (?:with |on )?(?:havoc|the game|fishing|mining|hunting|playing)\b|\buntil you reach\b|^\s*\?(?:fish|mine|daily|wheel|spin|bet|money|balance|stats|shop|sell)\b)')
 _GIFT={'give','zelle','gift'}
 _ALIAS={'spin':'wheel','bank':'money','balance':'money','stats':'money','zelle':'give','gift':'give','leaderboard':'top','charms':'charm'}
 _REAL={'help','buy','cat','dog','fox','duck','funfact','dadjoke','advice','pokemon','fish','mine','hunt','crew','money','bank','balance','stats','sell','give','zelle','gift','safe','shop','gdp','daily','lottery','hangman','top','leaderboard','bet','blowup','explode','boom','id','cooldown','botchannel','energy','remote','pfp','status','console','delete','wheel','spin','charm','charms','value','remind','reminder','snooze','keys','link'}
@@ -86,7 +86,7 @@ def goal_amount(text:str):
     m=_GOAL_N.search(text or '')
     return int(m.group(1).replace(',','')) if m else None
 def is_goal(text:str)->bool:
-    return goal_amount(text) is not None or bool(re.search(r'(?i)\b(?:keep (?:playing|going)|continue playing|grind)\b',text or ''))
+    return goal_amount(text) is not None or bool(re.search(r'(?i)\b(?:keep playing|continue playing|grind|keep going (?:with |on )?(?:havoc|the game|fishing|mining|hunting|playing))\b',text or ''))
 def hints(text:str)->list:
     out=[]
     for m in _HINT.finditer(text or ''):
