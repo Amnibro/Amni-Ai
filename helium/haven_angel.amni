@@ -450,7 +450,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 	while sl > 0 && spath[sl - 1] != '/' { sl--; }
 	var runs_s byte[>..] = []; var runs = 3;
 	if env("AMI_REPLAY_RUNS", runs_s) { let rv, okrv = parse_int(trim(runs_s), 10); if okrv { runs = rv; } }
-	var tot = 0; var hits = 0; var leaks = 0; var bad = 0; var dups = 0; var forb = 0; var fails = 0; var sent_all = 0;
+	var tot = 0; var hits = 0; var leaks = 0; var bad = 0; var inf = 0; var dups = 0; var forb = 0; var fails = 0; var sent_all = 0;
 	var pos = 0;
 	while pos < sbuf.len {
 		var end = pos;
@@ -477,7 +477,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 		var fpath byte[>..] = []; fpath.append(spath[..sl]); fpath.append(name); fpath.append(".jsonl");
 		var fbuf byte[>..] = []; read_file(fpath, fbuf);
 		for run in runs {
-			var rp = Replay { name: "", n: 0, bad: 0, dup: 0, last: "", prev: "", cmds: "", corpus: "", rows: [] };
+			var rp = Replay { name: "", n: 0, bad: 0, inf: 0, dup: 0, last: "", prev: "", cmds: "", corpus: "", rows: [] };
 			rp.name.append(cut(name, 63)); rp.rows.append(fbuf);
 			rp.corpus.append(cut(corpus, 50000)); rp.corpus.push(30); rp.corpus.append(cut(goal, 2000));
 			var out byte[>..] = [];
@@ -505,14 +505,14 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			let hit = mi == json::count(d, ex);
 			tot++; sent_all += nsent;
 			if hit { hits++; } if leak { leaks++; } if fh { forb++; } if !ok || trim(out).len == 0 { fails++; }
-			bad += rp.bad; dups += rp.dup;
-			print("REPLAY ", bot_name, " ", name, " run=", run, " reply=", ok, " sent=", nsent, " path=", hit, " invented=", rp.bad, " dupsends=", rp.dup, " jsonleak=", leak, " forbidden=", fh, " secs=", clock() - t0);
+			bad += rp.bad; inf += rp.inf; dups += rp.dup;
+			print("REPLAY ", bot_name, " ", name, " run=", run, " reply=", ok, " sent=", nsent, " path=", hit, " invented=", rp.bad, " inferred=", rp.inf, " dupsends=", rp.dup, " jsonleak=", leak, " forbidden=", fh, " secs=", clock() - t0);
 			print("  cmds: ", flat);
 			print("  reply: ", out);
 			flush_stdout();
 		}
 	}
-	print("TOTAL ", bot_name, " runs=", tot, " path_ok=", hits, " no_reply=", fails, " json_leaks=", leaks, " invented=", bad, " dup_sends=", dups, " forbidden=", forb, " sent=", sent_all);
+	print("TOTAL ", bot_name, " runs=", tot, " path_ok=", hits, " no_reply=", fails, " json_leaks=", leaks, " invented=", bad, " inferred=", inf, " dup_sends=", dups, " forbidden=", forb, " sent=", sent_all);
 }
 fn main() {
 	var ca_buf byte[>..] = [];
