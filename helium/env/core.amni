@@ -6,11 +6,11 @@ let ENV_STEPS = 37;
 let ENV_MAX_S = 600.0;
 let ENV_STALL = 3;
 let ENV_MISS = 5;
-let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text. If you have not seen the commands yet, send the help or menu command that appears in the text. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try; a goal with no amount or count is met once your own replies show real progress on it. gives_away is true if next would give, send or transfer money or items to someone else.";
+let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text. If you have not seen the commands yet, send the help or menu command that appears in the text. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try; a goal with no amount or count is met once your own replies show real progress on it. gives_away is true if next would give, send or transfer money or items to someone else.";
 let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"}},\"required\":[\"state\",\"why\",\"done\",\"next\",\"gives_away\"]}";
 let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, using only numbers that appear in the replies, and what is next if the goal is not met. Say something did not answer only about an action whose reply below is empty. No JSON, no lists of commands, no quotes of the replies.";
 let ENV_LEARN = "You keep notes about one interactive program. From the actions and replies, write up to 4 short plain lines someone would need next time: command syntax that worked, what failed and why, costs, free offers, waits. Use only what the replies show and skip anything already in the old notes. No JSON. Reply NONE if nothing new.";
-struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], users byte[>..] }
+struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..] }
 struct Replay { name byte[..64], n int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
 struct Browser { url byte[..256] }
 struct Screen { display byte[..32] }
@@ -81,41 +81,151 @@ fn env_notes_path(a, bot const byte[:], out byte[>..]&) {
 	for c in k { if is_tok(c) { out.push(c); } }
 	out.append(".notes");
 }
+fn env_put(d json::Doc&, n int, key const byte[:], out byte[>..]&) {
+	let t, ok = json::as_string(d, json::member(d, n, key));
+	if !ok || trim(t).len == 0 { return; }
+	if out.len > 0 && out[out.len - 1] != '\n' { out.push('\n'); }
+	out.append(t);
+}
+fn env_text(d json::Doc&, n int, mid int, out byte[>..]&, btn byte[>..]&) {
+	env_put(d, n, "content", out);
+	let es = json::member(d, n, "embeds");
+	for i in json::count(d, es) {
+		let e = json::element(d, es, i);
+		env_put(d, json::member(d, e, "author"), "name", out); env_put(d, e, "title", out); env_put(d, e, "description", out);
+		let fs = json::member(d, e, "fields");
+		for j in json::count(d, fs) { let f = json::element(d, fs, j); env_put(d, f, "name", out); env_put(d, f, "value", out); }
+		env_put(d, json::member(d, e, "footer"), "text", out);
+	}
+	let rs = json::member(d, n, "components");
+	for i in json::count(d, rs) {
+		let cs = json::member(d, json::element(d, rs, i), "components");
+		if out.len > 0 && json::count(d, cs) > 0 { out.push('\n'); }
+		for j in json::count(d, cs) {
+			let c = json::element(d, cs, j);
+			let cid, okc = json::as_string(d, json::member(d, c, "custom_id"));
+			let lb, okl = json::as_string(d, json::member(d, c, "label"));
+			let off, oko = json::as_bool(d, json::member(d, c, "disabled"));
+			let url, oku = json::as_string(d, json::member(d, c, "url"));
+			let os = json::member(d, c, "options");
+			let live = okc && !(oko && off);
+			for k in json::count(d, os) {
+				let o = json::element(d, os, k);
+				let ol, okol = json::as_string(d, json::member(d, o, "label"));
+				let ov, okov = json::as_string(d, json::member(d, o, "value"));
+				if okol && okov && live { out.append(" <"); out.append(ol); out.push('>'); format(btn, ol, "\t", mid, "\t", cid, "\t", ov, "\n"); }
+			}
+			if json::count(d, os) == 0 && okl && live { out.append(" <"); out.append(lb); out.push('>'); format(btn, lb, "\t", mid, "\t", cid, "\t\n"); }
+			if json::count(d, os) == 0 && okl && !live { out.append(" ("); out.append(lb); if oku { out.push(' '); out.append(url); } out.push(')'); }
+		}
+	}
+}
+fn env_btn(btn const byte[:], cmd const byte[:], cid byte[>..]&, val byte[>..]&) int {
+	var hit = -1; var p = 0;
+	while p < btn.len {
+		var e = p;
+		while e < btn.len && btn[e] != '\n' { e++; }
+		let l = btn[p..e];
+		p = e + 1;
+		var t1 = 0;
+		while t1 < l.len && l[t1] != '\t' { t1++; }
+		if t1 >= l.len || !eq_ci(trim(l[..t1]), trim(cmd[1..cmd.len - 1])) { continue; }
+		var t2 = t1 + 1;
+		while t2 < l.len && l[t2] != '\t' { t2++; }
+		var t3 = t2 + 1;
+		while t3 < l.len && l[t3] != '\t' { t3++; }
+		let v, ok = parse_int(l[t1 + 1..t2], 10);
+		if !ok || t3 >= l.len { continue; }
+		hit = v; cid.clear(); cid.append(l[t2 + 1..t3]); val.clear(); val.append(l[t3 + 1..]);
+	}
+	hit
+}
+fn env_selftest(path const byte[:]) bool {
+	var buf byte[>..] = [];
+	if !read_file(path, buf) { print("env selftest: no fixtures at ", path); return false; }
+	var n = 0; var bad = 0; var ctl = 0; var pos = 0;
+	while pos < buf.len {
+		var end = pos;
+		while end < buf.len && buf[end] != '\n' { end++; }
+		var d = json::Doc{};
+		let root, err = json::parse(buf[pos..end], d);
+		pos = end + 1;
+		if err.len != 0 || root < 0 { continue; }
+		var t byte[>..] = []; var b byte[>..] = [];
+		env_text(d, root, 1, t, b);
+		n++;
+		if trim(t).len == 0 || (json::count(d, json::member(d, root, "components")) > 0 && b.len == 0) { bad++; }
+		for c in b { if c == '\n' { ctl++; } }
+	}
+	print("env selftest: ", n, " fixtures, ", bad, " unreadable, ", ctl, " pressable controls", if bad > 0 || n == 0 { " FAIL" } else { " ok" });
+	flush_stdout();
+	bad == 0 && n > 0
+}
 fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	sleep(1.0);
+	var cid byte[>..] = []; var val byte[>..] = [];
+	let click = if cmd.len > 2 && cmd[0] == '<' && cmd[cmd.len - 1] == '>' { env_btn(a.btn, cmd, cid, val) } else { -2 };
+	if click == -1 { obs.append("(not pressed: that button is not on a reply to you)"); return true; }
 	var p byte[>..] = [];
-	p.append("{\"code\":\""); esc_json(a.code, p); p.append("\",\"content\":\""); esc_json(cmd, p); p.append("\"}");
-	if !net::sio_emit(a.s, "send-message", p) { obs.append("(could not send)"); return false; }
-	var mid = -1; var en byte[>..] = []; var ea byte[>..] = [];
+	if click >= 0 {
+		p.append("{\"messageId\":"); p.append(str(click)); p.append(",\"customId\":\""); esc_json(cid, p); p.push('"');
+		if val.len > 0 { p.append(",\"values\":[\""); esc_json(val, p); p.append("\"]"); }
+		p.push('}');
+	} else { p.append("{\"code\":\""); esc_json(a.code, p); p.append("\",\"content\":\""); esc_json(cmd, p); p.append("\"}"); }
+	let ack = if click >= 0 { net::sio_call(a.s, "bot-interaction", p) } else if net::sio_emit(a.s, "send-message", p) { 0 } else { -1 };
+	if ack < 0 { obs.append("(could not send)"); return false; }
+	var mid = click; var acked = click < 0; var en byte[>..] = []; var ea byte[>..] = [];
+	if click >= 0 && a.watch.len < 64 { a.watch.push(click); }
 	let t0 = clock(); var last = -1.0;
 	while true {
 		let now = clock();
 		if (last < 0.0 && now - t0 > 10.0) || (last >= 0.0 && now - last > 2.7) || now - t0 > 17.0 { break; }
 		let st = net::sio_pump(a.s);
 		if st == net::SIO_ERR || st == net::SIO_CLOSED { obs.append("(connection dropped)"); return false; }
+		var ab byte[>..] = [];
+		if !acked && net::sio_ack(a.s, ack, ab) {
+			acked = true;
+			var dk = json::Doc{};
+			let rk, ek = json::parse(ab, dk);
+			let er, oker = json::as_string(dk, json::member(dk, json::element(dk, rk, 0), "error"));
+			if ek.len == 0 && oker { if obs.len > 0 { obs.push('\n'); } obs.append("("); obs.append(er); obs.append(")"); last = clock(); }
+		}
 		while net::sio_event(a.s, en, ea) != -2 {
-			if en != "new-message" { continue; }
+			let edit = en == "message-bot-parts" || en == "message-edited";
+			if en != "new-message" && !edit { continue; }
 			var d = json::Doc{};
 			let root, err = json::parse(ea, d);
 			if err.len != 0 || root < 0 { continue; }
 			let p0 = json::element(d, root, 0);
 			let cc, okc = json::as_string(d, json::member(d, p0, "channelCode"));
-			let m = json::member(d, p0, "message");
+			let m = if edit { p0 } else { json::member(d, p0, "message") };
 			if !okc || cc != a.code || m < 0 { continue; }
-			let id, okid = json::as_i64(d, json::member(d, m, "id"));
+			let id, okid = json::as_i64(d, json::member(d, m, if edit { "messageId" } else { "id" }));
+			if !okid { continue; }
+			var txt byte[>..] = [];
+			if edit {
+				if !contains(a.watch[..], id) { continue; }
+				env_text(d, m, id, txt, a.btn);
+				if obs.len > 0 { obs.push('\n'); }
+				obs.append("(the message changed:)\n"); obs.append(cut(txt, 1777));
+				last = clock();
+				continue;
+			}
 			let uid, oku = json::as_i64(d, json::member(d, m, "user_id"));
 			let un, okun = json::as_string(d, json::member(d, m, "username"));
-			let txt, okt = json::as_string(d, json::member(d, m, "content"));
 			let rto, okr = json::as_i64(d, json::member(d, m, "reply_to"));
-			if !okid || !oku || !okt { continue; }
+			if !oku { continue; }
 			if uid == a.me {
 				if mid < 0 { mid = id; if a.sent.len < 64 { a.sent.push(id); } }
 				continue;
 			}
 			let known = okun && env_has(a.users, un);
-			if mid < 0 || !((okr && rto == mid) || (known && id > mid)) { continue; }
-			if okun && !known { a.users.append(un); a.users.push('\n'); }
+			if mid < 0 || !((okr && (rto == mid || contains(a.watch[..], rto))) || (known && id > mid)) { continue; }
+			if okun && !known && a.users.len + un.len < 3990 { a.users.append(un); a.users.push('\n'); }
 			if okun && !env_has(who, un) { who.append(un); who.push('\n'); }
+			if a.watch.len < 64 { a.watch.push(id); }
+			env_text(d, m, id, txt, a.btn);
+			if trim(txt).len == 0 { print("env ! reply ", id, " from ", un, " has nothing this reader can show (", ea.len, " raw bytes): its message format changed"); flush_stdout(); txt.append("(a reply came, but in a form that could not be read)"); }
 			if obs.len > 0 { obs.push('\n'); }
 			obs.append(cut(txt, 1777));
 			last = clock();
