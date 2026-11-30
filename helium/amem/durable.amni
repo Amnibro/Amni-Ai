@@ -1,0 +1,77 @@
+import os;
+import json;
+import store;
+import dream;
+namespace durable;
+fn cfg(name const byte[:], dflt const byte[:]) byte[>..] { var o byte[>..] = []; if !env(name, o) || o.len == 0 { o = str(dflt); } o }
+fn adir(d const byte[:]) byte[>..] { cfg("AMEM_ATEX_DIR", store::at(d, "atex")) }
+fn rq(o byte[>..]&, id int, tool const byte[:], k1 const byte[:], v1 const byte[:], k2 const byte[:], v2 const byte[:]) {
+	o.append(str("{\"jsonrpc\":\"2.0\",\"id\":", id, ",\"method\":\"tools/call\",\"params\":{\"name\":\"", tool, "\",\"arguments\":{"));
+	json::format_string(o, k1); o.push(':'); json::format_string(o, v1);
+	if k2.len > 0 { o.push(','); json::format_string(o, k2); o.push(':'); json::format_string(o, v2); }
+	o.append("}}}\n");
+}
+fn call(d const byte[:], body const byte[:], n int) byte[>..][>..] {
+	var r = str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"amem\",\"version\":\"1\"}}}\n");
+	r.append(body);
+	let f = store::at(d, ".amem.req");
+	let o = store::at(d, ".amem.resp");
+	var out byte[>..][>..] = [];
+	for i in n { out.push(str("")); }
+	make_dir(adir(d));
+	write_file(f, r);
+	run_command(str(dream::q(cfg("AMEM_ATEX", "atex")), " serve --atex-dir ", dream::q(adir(d)), " < ", dream::q(f), " > ", dream::q(o), " 2>/dev/null"));
+	var t byte[>..] = [];
+	read_file(o, t);
+	delete_file(f);
+	delete_file(o);
+	for ln in split(t, '\n') {
+		var doc = json::Doc{};
+		let root, err = json::parse(ln, doc);
+		if err.len != 0 || root < 0 { continue; }
+		let id, iok = json::as_i64(doc, json::member(doc, root, "id"));
+		let res = json::member(doc, root, "result");
+		let bad, bok = json::as_bool(doc, json::member(doc, res, "isError"));
+		let s, sok = json::as_string(doc, json::member(doc, json::element(doc, json::member(doc, res, "content"), 0), "text"));
+		if iok && sok && id >= 2 && id < n + 2 { out[id - 2] = if bok && bad { str("") } else { str(s) }; }
+	}
+	out
+}
+fn key(run const byte[:], i int) byte[>..] { if i > 0 { str("run::", run, "::step_", i) } else { str("run::", run, "::state") } }
+fn good(run const byte[:]) bool { if run.len == 0 || find(run, "..", 0) >= 0 { return false; } for i in run.len { if !(store::tok(run[i]) || run[i] == '.') || run[i] == '?' || run[i] == '!' || run[i] == '/' { return false; } } true }
+fn ckpt(d const byte[:], run const byte[:], i int, status const byte[:], text const byte[:]) bool {
+	var b byte[>..] = [];
+	let cap = to_int(cfg("AMEM_STEP_MAX", "262144"));
+	rq(b, 2, "atex_remember", "key", key(run, i), "text", str(status, "\n", if text.len > cap { text[text.len - cap..] } else { text }));
+	if status == "ok" { rq(b, 3, "atex_remember", "key", key(run, 0), "text", str("next=", i + 1)); }
+	let r = call(d, b, if status == "ok" { 2 } else { 1 });
+	r[0].len > 0 && (status != "ok" || r[1].len > 0)
+}
+fn step(d const byte[:], run const byte[:], i int) byte[>..] { var b byte[>..] = []; rq(b, 2, "atex_recall", "key", str("manual::", key(run, i)), "", ""); let r = call(d, b, 1); str(r[0]) }
+fn next(d const byte[:], run const byte[:]) int { let s = step(d, run, 0); if s.len > 5 && s[..5] == "next=" { to_int(s[5..]) } else { 1 } }
+fn plan(p const byte[:]) byte[>..][>..] { var t byte[>..] = []; read_file(p, t); var o byte[>..][>..] = []; for ln in split(t, '\n') { if trim_end(ln).len > 0 { o.push(str(ln)); } } o }
+fn exec(d const byte[:], run const byte[:], p const byte[:]) int, byte[>..] {
+	let steps = plan(p);
+	var o byte[>..] = [];
+	if !good(run) || steps.len == 0 { return 2, str("refused: bad run id or empty plan\n"); }
+	let from = next(d, run);
+	for k in steps.len {
+		let i = k + 1;
+		if i < from || find(step(d, run, i), "ok\n", 0) == 0 { o.append(str("skip ", i, " (checkpointed)\n")); continue; }
+		ckpt(d, run, i, "running", steps[k]);
+		let f = store::at(d, ".amem.step");
+		let rc = run_command(str("sh -c ", dream::q(steps[k]), " > ", dream::q(f), " 2>&1"));
+		var out byte[>..] = [];
+		read_file(f, out);
+		delete_file(f);
+		if !ckpt(d, run, i, if rc == 0 { "ok" } else { "fail" }, out) { return 3, str(o, "checkpoint write failed at step ", i, "\n"); }
+		o.append(str(if rc == 0 { "ran " } else { "failed " }, i, ": ", steps[k], "\n"));
+		if rc != 0 { return 1, str(o, "stopped at step ", i, " (exit ", rc, "); run again to resume there\n"); }
+	}
+	return 0, str(o, "done ", steps.len, " steps\n");
+}
+fn status(d const byte[:], run const byte[:], n int) byte[>..] {
+	var o byte[>..] = [];
+	for i in n { let s = step(d, run, i + 1); o.append(str("step ", i + 1, ": ", if s.len == 0 { "pending" } else { split(s, '\n')[0] }, "\n")); }
+	str(o, "next step ", next(d, run), "\n")
+}
