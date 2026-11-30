@@ -91,6 +91,8 @@ fn env_key(a Browser&, out byte[>..]&) { out.append(a.url); }
 fn env_key(a Screen&, out byte[>..]&) { out.append(a.display); }
 fn env_key(a Input&, out byte[>..]&) { out.append(a.device); }
 fn env_live(a Chat&) bool { true }
+fn env_pump(a Chat&) { net::sio_pump(a.s); hb_tick(a.s); var en byte[>..] = []; var ea byte[>..] = []; while net::sio_event(a.s, en, ea) != -2 { env_keep(en, ea); } var p byte[>..] = []; p.append("{\"code\":\""); esc_json(a.code, p); p.append("\"}"); net::sio_emit(a.s, "typing", p); }
+fn env_pump(a Replay&) { }
 fn env_live(a Replay&) bool { false }
 fn env_game(a Chat&, out byte[>..]&) { for c in a.users { if c == '\n' { break; } out.push(c); } }
 fn env_game(a Replay&, out byte[>..]&) { out.append(a.name); }

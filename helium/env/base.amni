@@ -119,7 +119,7 @@ fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out b
 	body.append(",\"max_tokens\":900,\"chat_template_kwargs\":{\"enable_thinking\":false}");
 	if schema.len > 0 { body.append(",\"json_schema\":"); body.append(schema); }
 	body.push('}');
-	let resp = net::http_json("POST", llm_url, "", body, 45000);
+	let resp = net::http_json("POST", llm_url, "", body, 127000);
 	if resp.status != 200 { return false; }
 	var d = json::Doc{};
 	let root, err = json::parse(resp.body, d);
