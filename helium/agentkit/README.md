@@ -77,3 +77,11 @@ Backends share one interface, selectable per call: `local` (default), `docker:<c
 
 - `agentkit term run <backend> <command>`
 - `agentkit term confirm <token> once|session|always | cancel <token> | pending | grants`
+
+## Parallel subagents
+
+`spawn_subagents` and `agentkit subagents` run independent subtasks concurrently, each as its own `agentkit chat` process with a fresh disk-backed context id, the same tools, and a small budget (`AMNI_SUB_TOKENS` default 1777, `AMNI_SUB_STEPS` default 7), so RAM holds only one small window per worker. Each returns only its final answer as `{id, task, ok, answer}`.
+
+Concurrency defaults to the model server's `total_slots` (one in-flight request per slot keeps RAM flat), overridable with `AMNI_SUB_PARALLEL` and capped by `AMNI_SUB_MAX` (default 7); the fan-out uses `xargs -P`. Nested parallelism is disabled in each child. State lives in `$AMNI_SUB_DIR` (default `<context dir>/sub`) and task files are removed after each run.
+
+- `agentkit subagents <task> [<task> ...]` (or one task per line on stdin)

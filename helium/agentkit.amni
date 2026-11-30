@@ -5,6 +5,7 @@ import agentkit.sessions;
 import agentkit.cron;
 import agentkit.tools;
 import agentkit.terminal;
+import agentkit.subagents;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -87,6 +88,13 @@ fn cmd_term() int {
 	fail("term: run <backend> <command> | confirm <token> once|session|always | cancel <token> | pending | grants")
 }
 fn cmd_ctl() int { let id = arg_or(2, ""); let what = arg_or(3, ""); let line = if what == "redirect" { str("redirect ", arg_or(4, "")) } else { str(what) }; if (what != "stop" && what != "redirect") || !ctl_send(id, line) { return fail("ctl: <context-id> stop | redirect <text>"); } print("sent"); 0 }
+fn cmd_subagents() int {
+	var ts byte[>..][>..] = [];
+	if arg_count() > 2 { for i in 2..arg_count() { ts.push(str(args()[i])); } } else { var t byte[>..] = []; read_stdin(t); for ln in split(t, '\n') { if trim(ln).len > 0 { ts.push(str(trim(ln))); } } }
+	if ts.len == 0 { return fail("subagents: <task> [<task> ...]  (or one task per line on stdin)"); }
+	var o byte[>..] = [];
+	let ok = sub_run(ts, o); print(o); if ok { 0 } else { 2 }
+}
 fn cmd_chat() int {
 	var tr byte[>..] = []; let o = worker(arg_or(2, ""), tr);
 	if arg_or(3, "") == "trace" { write_stderr(tr); }
@@ -94,7 +102,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
