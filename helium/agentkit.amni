@@ -95,7 +95,12 @@ fn cmd_term() int {
 	if sub == "cancel" { return if term_cancel(arg_or(3, "")) { print("cancelled"); 0 } else { fail("no such pending command") }; }
 	if sub == "pending" { var t byte[>..] = []; read_file(pending_path(), t); for ln in split(t, '\n') { if ln.len > 0 { var dd = json::Doc{}; let rr, e = json::parse(ln, dd); if e.len == 0 { o.append(jstr(dd, json::member(dd, rr, "token"))); o.append("  ["); o.append(jstr(dd, json::member(dd, rr, "risk"))); o.append("]  "); o.append(jstr(dd, json::member(dd, rr, "cmd"))); o.push('\n'); } } }; print(o); return 0; }
 	if sub == "grants" { term_list(grants_path(), o); print(o); return 0; }
-	fail("term: run <backend> <command> | confirm <token> once|session|always | cancel <token> | pending | grants")
+	if sub == "start" { return if job_start(arg_or(3, ""), arg_or(4, ""), o) { print(o); 0 } else { fail(o) }; }
+	if sub == "poll" { return if job_poll(arg_or(3, ""), o) { print(o); 0 } else { fail(o) }; }
+	if sub == "tail" { let n, nok = parse_int(arg_or(4, "20")); return if job_tail(arg_or(3, ""), if nok { n } else { 20 }, o) { print(o); 0 } else { fail(o) }; }
+	if sub == "kill" { return if job_kill(arg_or(3, ""), o) { print(o); 0 } else { fail(o) }; }
+	if sub == "jobs" { job_list(o); print(o); return 0; }
+	fail("term: run <backend> <command> | confirm <token> once|session|always | cancel <token> | pending | grants | start <backend> <command> | poll <id> | tail <id> [n] | kill <id> | jobs")
 }
 fn cmd_ctl() int { let id = arg_or(2, ""); let what = arg_or(3, ""); let line = if what == "redirect" { str("redirect ", arg_or(4, "")) } else { str(what) }; if (what != "stop" && what != "redirect") || !ctl_send(id, line) { return fail("ctl: <context-id> stop | redirect <text>"); } print("sent"); 0 }
 fn cmd_subagents() int {

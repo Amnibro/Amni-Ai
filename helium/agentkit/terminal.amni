@@ -100,3 +100,67 @@ fn term_list(path const byte[:], out byte[>..]&) {
 	var t byte[>..] = []; if !read_file(path, t) { return; }
 	for ln in split(t, '\n') { if ln.len > 0 { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len == 0 { out.append(jstr(d, json::member(d, r, "prog"))); out.append(" on "); out.append(jstr(d, json::member(d, r, "backend"))); out.push('\n'); } } }
 }
+fn jobs_root() byte[>..] { let d = str(term_dir(), "/jobs"); make_dirs(d); d }
+fn job_dir(id const byte[:]) byte[>..] { str(jobs_root(), "/", id) }
+fn job_alive(id const byte[:]) bool {
+	var pid byte[>..] = []; if !read_file(str(job_dir(id), "/pid"), pid) { return false; }
+	run_command(str("kill -0 ", trim(pid), " 2>/dev/null")) == 0
+}
+fn job_start(backend const byte[:], cmd const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let risk = risk_of(cmd);
+	if risk == "refuse" { out.append("refused: this command matches a destructive pattern and will not run even in the background"); return false; }
+	if risk != "low" && !covered(word0(cmd), backend) { out.append("needs approval: run once via agentkit term run to grant "); out.append(word0(cmd)); out.append(" before backgrounding it"); return false; }
+	var wrapped byte[>..] = [];
+	if !term_wrap(backend, cmd, wrapped) { out.append(wrapped); return false; }
+	let id = str(time_ns());
+	let d = job_dir(id); make_dirs(d);
+	write_file(str(d, "/cmd"), wrapped);
+	var meta byte[>..] = []; meta.append("{\"id\":"); jq(meta, id); meta.append(",\"backend\":"); jq(meta, backend); meta.append(",\"cmd\":"); jq(meta, cmd); meta.append(",\"start\":"); meta.append(str(now_s())); meta.push('}');
+	write_file(str(d, "/meta"), meta);
+	let notify = getenv_or("AMNI_TERM_NOTIFY", "");
+	var run byte[>..] = [];
+	run.append("echo $$ > "); run.append(shq(str(d, "/pid"))); run.append("\n");
+	run.append("script -qfec \"$(cat "); run.append(shq(str(d, "/cmd"))); run.append(")\" "); run.append(shq(str(d, "/raw"))); run.append(" </dev/null\n");
+	run.append("ec=$?\n");
+	run.append("echo $ec > "); run.append(shq(str(d, "/rc"))); run.append("\n");
+	run.append("touch "); run.append(shq(str(d, "/done"))); run.append("\n");
+	if notify.len > 0 { run.append("JOB_ID="); run.append(shq(id)); run.append(" JOB_RC=$ec "); run.append(notify); run.append(" >/dev/null 2>&1\n"); }
+	write_file(str(d, "/run.sh"), run);
+	run_command(str("setsid sh ", shq(str(d, "/run.sh")), " >/dev/null 2>&1 &"));
+	var tries = 0; while tries < 50 && !file_exists(str(d, "/pid")) { sleep_ms(20); tries++; }
+	out.append("started job "); out.append(id); out.append(" on "); out.append(if backend.len > 0 { backend } else { "local" });
+	true
+}
+fn job_strip(raw const byte[:], out byte[>..]&) {
+	for ln in split(raw, '\n') { if !starts_with(ln, "Script started on ") && !starts_with(ln, "Script done on ") { out.append(ln); out.push('\n'); } }
+}
+fn job_rc(id const byte[:]) int { var r byte[>..] = []; if !read_file(str(job_dir(id), "/rc"), r) { return -1; } let v, ok = parse_int(trim(r)); if ok { v } else { -1 } }
+fn job_poll(id const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if !is_dir(job_dir(id)) { out.append("no such job "); out.append(id); return false; }
+	if file_exists(str(job_dir(id), "/done")) { out.append("exited rc "); out.append(str(job_rc(id))); return true; }
+	out.append(if job_alive(id) { "running" } else if file_exists(str(job_dir(id), "/pid")) { "stopped" } else { "starting" }); true
+}
+fn job_tail(id const byte[:], lines int, out byte[>..]&) bool {
+	out.clear();
+	var raw byte[>..] = []; if !read_file(str(job_dir(id), "/raw"), raw) { out.append(if is_dir(job_dir(id)) { "no output yet" } else { "no such job" }); return is_dir(job_dir(id)); }
+	var clean byte[>..] = []; job_strip(raw, clean);
+	var all byte[>..][>..] = []; for ln in split(clean, '\n') { all.push(copy(ln)); }
+	let n = if lines > 0 && lines < all.len { lines } else { all.len };
+	for i in all.len - n..all.len { out.append(all[i]); out.push('\n'); }
+	true
+}
+fn job_kill(id const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var pid byte[>..] = []; if !read_file(str(job_dir(id), "/pid"), pid) { out.append("no such job "); out.append(id); return false; }
+	let p = trim(pid);
+	run_command(str("kill -TERM -", p, " 2>/dev/null; kill -TERM ", p, " 2>/dev/null"));
+	sleep_ms(100);
+	run_command(str("kill -KILL -", p, " 2>/dev/null; kill -KILL ", p, " 2>/dev/null"));
+	out.append("killed job "); out.append(id); true
+}
+fn job_list(out byte[>..]&) {
+	var names byte[>..] = []; if !list_dir(jobs_root(), names) { return; }
+	for nm in split(names, '\n') { if nm.len > 0 && is_dir(job_dir(nm)) { out.append(nm); out.push(' '); var st byte[>..] = []; job_poll(nm, st); out.append(st); out.push('\n'); } }
+}
