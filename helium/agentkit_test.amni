@@ -20,6 +20,7 @@ import agentkit.inspect;
 import agentkit.acp;
 import agentkit.migrate;
 import agentkit.fleet;
+import agentkit.tui;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -519,6 +520,12 @@ fn test_fleet() {
 	var o byte[>..] = []; check("fleet run local via model", fleet_run("home", "say the answer", o) && o == "the answer is 4");
 	var o2 byte[>..] = []; check("fleet run unknown machine", !fleet_run("mars", "x", o2) && contains(o2[..], "unknown machine"));
 }
+fn test_tui() {
+	var c byte[>..] = []; tui_complete("/s", c);
+	check("tui autocomplete prefix", contains(c[..], "/steps") && contains(c[..], "/system") && !contains(c[..], "/help"));
+	var c2 byte[>..] = []; tui_complete("/q", c2); check("tui autocomplete quit", contains(c2[..], "/quit") && !contains(c2[..], "/reset"));
+	var c3 byte[>..] = []; tui_complete("/", c3); check("tui lists all on slash", contains(c3[..], "/help") && contains(c3[..], "/inspect") && contains(c3[..], "/trace"));
+}
 fn main() {
 	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -543,6 +550,7 @@ fn main() {
 	test_acp();
 	test_migrate();
 	test_fleet();
+	test_tui();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");

@@ -1,0 +1,37 @@
+import os;
+import agentkit.sys;
+import agentkit.mcp;
+import agentkit.tools;
+import agentkit.inspect;
+fn tui_cmds() const byte[:] { "/help /steps /system /reset /inspect /trace /quit" }
+fn tui_complete(prefix const byte[:], out byte[>..]&) { for c in split(tui_cmds(), ' ') { if starts_with(c, prefix) { out.append(c); out.push('\n'); } } }
+fn tui_run() {
+	var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms);
+	var steps = env_int("AMNI_TOOL_STEPS", 7);
+	var sys byte[>..] = []; sys.append(getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously."));
+	var cid byte[>..] = []; cid.append(str("tui-", time_ns() / 1000));
+	var showtrace = false;
+	print("amni tui ready; type /help"); flush_stdout();
+	var line byte[>..] = [];
+	while true {
+		line.clear(); write_stderr("> "); if !read_line(line) { break; }
+		let t = trim(line); if t.len == 0 { continue; }
+		if t[0] == '/' {
+			let sp = find(t, " ", 0); let cmd = if sp > 0 { t[..sp] } else { t[..] }; let arg = if sp > 0 { trim(t[sp + 1..]) } else { "" };
+			if cmd == "/quit" || cmd == "/exit" { break; }
+			else if cmd == "/help" { print(str("commands: ", tui_cmds())); }
+			else if cmd == "/steps" { let v, ok = parse_int(arg); if ok && v > 0 { steps = v; } print(str("steps = ", steps)); }
+			else if cmd == "/system" { if arg.len > 0 { sys.clear(); sys.append(arg); print("system set"); } else { print(sys); } }
+			else if cmd == "/reset" { cid.clear(); cid.append(str("tui-", time_ns() / 1000)); print("new session"); }
+			else if cmd == "/trace" { showtrace = !showtrace; print(str("trace ", if showtrace { "on" } else { "off" })); }
+			else if cmd == "/inspect" { var o byte[>..] = []; if insp_context(cid, o) { print(o); } else { print("no context yet"); } }
+			else { var c byte[>..] = []; tui_complete(cmd, c); print(if c.len > 0 { str("did you mean:\n", c) } else { str("unknown command; /help") }); }
+			flush_stdout(); continue;
+		}
+		var tr byte[>..] = []; var out byte[>..] = [];
+		let ok = agent_chat(llm_url(), sys, t, ms, steps, cid, tr, out);
+		if showtrace && tr.len > 0 { write_stderr(tr); }
+		print(if ok { out } else { str("error: ", out) }); flush_stdout();
+	}
+	mcp_close_all(ms);
+}
