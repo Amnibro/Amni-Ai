@@ -1,0 +1,21 @@
+import json;
+import net.http;
+import agentkit.sys;
+struct Prov { name byte[>..], url byte[>..], model byte[>..], handle byte[>..] }
+fn sec_file() byte[>..] { getenv_or("AMNI_SECRET_FILE", home_path(".local/share/ami-atex/secrets/secrets.tsv")) }
+fn sec_unesc(s const byte[:]) byte[>..] { var o byte[>..] = []; var i = 0; while i < s.len { if s[i] == '\\' && i + 1 < s.len { let n = s[i + 1]; o.push(if n == 'n' { '\n' } else if n == 't' { '\t' } else { n }); i += 2; } else { o.push(s[i]); i++; } } o }
+fn sec_esc(o byte[>..]&, s const byte[:]) { for i in 0..s.len { o.append(if s[i] == '\\' { "\\\\" } else if s[i] == '\t' { "\\t" } else if s[i] == '\n' { "\\n" } else { s[i..i + 1] }); } }
+fn sec_parent(f const byte[:]) byte[>..] { var li = -1; for i in 0..f.len { if f[i] == '/' { li = i; } } var o byte[>..] = []; if li > 0 { o.append(f[..li]); } o }
+fn sec_get(handle const byte[:], out byte[>..]&) bool { var t byte[>..] = []; if !read_file(sec_file(), t) { return false; } for ln in split(t, '\n') { let p = split(ln, '\t'); if p.len == 3 && p[0] == handle { out.append(sec_unesc(p[2])); return true; } } false }
+fn sec_put(handle const byte[:], host const byte[:], val const byte[:]) bool {
+	let f = sec_file(); let par = sec_parent(f); if par.len > 0 { make_dirs(par); }
+	var t byte[>..] = []; read_file(f, t); var o byte[>..] = []; var hit = false;
+	for ln in split(t, '\n') { if ln.len == 0 { continue; } let p = split(ln, '\t'); if p.len == 3 && p[0] == handle { o.append(str(handle, "\t", host, "\t")); sec_esc(o, val); o.push('\n'); hit = true; } else { o.append(ln); o.push('\n'); } }
+	if !hit { o.append(str(handle, "\t", host, "\t")); sec_esc(o, val); o.push('\n'); }
+	write_file_atomic(f, o) && run_command(str("chmod 600 '", f, "'")) == 0
+}
+fn sec_list() byte[>..] { var t byte[>..] = []; read_file(sec_file(), t); var o byte[>..] = []; for ln in split(t, '\n') { let p = split(ln, '\t'); if p.len == 3 { o.append(str(p[0], " host=", p[1], " len=", sec_unesc(p[2]).len, "\n")); } } o }
+fn prov_enabled() bool { getenv_or("AMNI_PROVIDERS_ENABLED", "0") == "1" }
+fn prov_file() byte[>..] { getenv_or("AMNI_PROVIDERS_FILE", home_path(".config/amni/providers.tsv")) }
+fn prov_list() Prov[>..] { var out Prov[>..] = []; var t byte[>..] = []; if !read_file(prov_file(), t) { return out; } for ln in split(t, '\n') { if ln.len == 0 || ln[0] == '#' { continue; } let p = split(ln, '\t'); if p.len == 4 { out.push(Prov { name: str(trim(p[0])), url: str(trim(p[1])), model: str(trim(p[2])), handle: str(trim(p[3])) }); } } out }
+fn prov_inject_model(body const byte[:], model const byte[:]) byte[>..] { if body.len == 0 || body[0] != '{' { return str(body); } var o byte[>..] = []; o.append("{\"model\":"); jq(o, model); o.push(','); o.append(body[1..]); o }
