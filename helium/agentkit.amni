@@ -22,6 +22,7 @@ import agentkit.gateway;
 import agentkit.hw;
 import agentkit.pkg;
 import agentkit.docs;
+import agentkit.cowork;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -126,10 +127,19 @@ fn br_action(b Browser&, a const byte[:], o byte[>..]&) bool {
 	if verb == "shot" { return br_screenshot(b, if rest.len > 0 { rest } else { "/tmp/agentkit-shot.png" }, o); }
 	if verb == "click" { return br_click(b, rest, o); }
 	if verb == "type" { let eq = find(rest, "=", 0); return br_type(b, if eq > 0 { rest[..eq] } else { rest[..] }, if eq > 0 { rest[eq + 1..] } else { "" }, o); }
-	o.clear(); o.append("actions: navigate:<url> | snapshot | eval:<expr> | click:<sel> | type:<sel>=<text> | shot:<path>"); false
+	if verb == "banner" { return cw_banner(b, rest, o); }
+	if verb == "drive" { return cw_drive(b, rest, o); }
+	if verb == "annotate" { let c1 = find(rest, ",", 0); let c2 = if c1 >= 0 { find(rest, ",", c1 + 1) } else { -1 }; if c2 < 0 { o.append("annotate:x,y,label"); return false; } let xv, xo = parse_int(rest[..c1]); let yv, yo = parse_int(rest[c1 + 1..c2]); if !xo || !yo { o.append("bad coords"); return false; } return cw_annotate(b, xv, yv, rest[c2 + 1..], o); }
+	o.clear(); o.append("actions: navigate:<url> | snapshot | eval:<expr> | click:<sel> | type:<sel>=<text> | shot:<path> | annotate:x,y,label | banner:<text> | drive:<sel>"); false
+}
+fn cmd_cowork() int {
+	let sub = arg_or(2, "status");
+	if sub == "status" { print(cw_mode()); return 0; }
+	if sub == "takeover" { let on = arg_or(3, "")[..] == "on"; if !cw_takeover(on) { return fail("could not set mode"); } print(if on { "user has control" } else { "agent has control" }); return 0; }
+	fail("cowork: status | takeover <on|off>")
 }
 fn cmd_browser() int {
-	if arg_count() < 3 { return fail("browser: <url> [navigate:<url>] [snapshot] [eval:<expr>] [click:<sel>] [type:<sel>=<text>] [shot:<path>]"); }
+	if arg_count() < 3 { return fail("browser: <url> [navigate:<url>] [snapshot] [eval:<expr>] [click:<sel>] [type:<sel>=<text>] [shot:<path>] [annotate:x,y,label] [banner:<text>] [drive:<sel>]"); }
 	var b, ok = br_launch();
 	if !ok { br_close(b); return fail(str("browser launch failed: ", b.err)); }
 	var rc = 0; var o byte[>..] = [];
@@ -244,7 +254,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else if cmd == "recipe" { cmd_recipe() } else if cmd == "inspect" { cmd_inspect() } else if cmd == "acp" { cmd_acp() } else if cmd == "migrate" { cmd_migrate() } else if cmd == "fleet" { cmd_fleet() } else if cmd == "tui" { cmd_tui() } else if cmd == "widget" { cmd_widget() } else if cmd == "voice" { cmd_voice() } else if cmd == "gateway" { cmd_gateway() } else if cmd == "hw" { cmd_hw() } else if cmd == "pkg" { cmd_pkg() } else if cmd == "docs" { cmd_docs() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator | recipe | inspect | acp | migrate | fleet | tui | widget | voice | gateway | hw | pkg | docs") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else if cmd == "recipe" { cmd_recipe() } else if cmd == "inspect" { cmd_inspect() } else if cmd == "acp" { cmd_acp() } else if cmd == "migrate" { cmd_migrate() } else if cmd == "fleet" { cmd_fleet() } else if cmd == "tui" { cmd_tui() } else if cmd == "widget" { cmd_widget() } else if cmd == "voice" { cmd_voice() } else if cmd == "gateway" { cmd_gateway() } else if cmd == "hw" { cmd_hw() } else if cmd == "pkg" { cmd_pkg() } else if cmd == "docs" { cmd_docs() } else if cmd == "cowork" { cmd_cowork() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator | recipe | inspect | acp | migrate | fleet | tui | widget | voice | gateway | hw | pkg | docs | cowork") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
