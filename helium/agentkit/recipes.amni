@@ -1,0 +1,29 @@
+import os;
+import json;
+import agentkit.sys;
+import agentkit.mcp;
+import agentkit.tools;
+fn rec_dir() byte[>..] { let d = getenv_or("AMNI_RECIPE_DIR", home_path(".config/amni/recipes")); make_dirs(d); d }
+fn rec_ok(name const byte[:]) bool { if name.len == 0 || name.len > 64 { return false; } for c in name { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false; } } true }
+fn rec_path(name const byte[:]) byte[>..] { str(rec_dir(), "/", name, ".json") }
+fn rec_list(out byte[>..]&) { var ls byte[>..] = []; let d = rec_dir(); if list_dir(d, ls) { for e in split(ls, '\n') { if ends_with(e, ".json") { out.append(e[..e.len - 5]); out.push('\n'); } } } }
+fn rec_read(name const byte[:], out byte[>..]&) bool { if !rec_ok(name) { return false; } read_file(rec_path(name), out) }
+fn rec_stamp(src const byte[:], dst const byte[:], out byte[>..]&) bool {
+	if !rec_ok(dst) { out.append("bad recipe name"); return false; }
+	var raw byte[>..] = []; if !rec_read(src, raw) { out.append("no such template"); return false; }
+	var d = json::Doc{}; let r, e = json::parse(raw, d); if e.len != 0 { out.append("bad template json"); return false; }
+	json::drop_member(d, r, "name"); json::put_member(d, r, "name", json::new_str(d, dst)); json::drop_member(d, r, "template"); json::put_member(d, r, "template", json::new_bool(d, false));
+	var o byte[>..] = []; json::format_node(o, d, r); let f = rec_path(dst); make_dirs(parent_dir(f)); if !write_file_atomic(f, o) { out.append("write failed"); return false; } out.append(str("stamped ", dst)); true
+}
+fn rec_run(name const byte[:], user_override const byte[:], out byte[>..]&) bool {
+	var raw byte[>..] = []; if !rec_read(name, raw) { out.append("no such recipe"); return false; }
+	var d = json::Doc{}; let r, e = json::parse(raw, d); if e.len != 0 { out.append("bad recipe json"); return false; }
+	let sys = jstr(d, json::member(d, r, "system"));
+	let usr = if user_override.len > 0 { user_override } else { jstr(d, json::member(d, r, "user")) };
+	let steps = jint(d, json::member(d, r, "steps"), 7);
+	let mcpcfg = jstr(d, json::member(d, r, "mcp"));
+	var ms Mcp[>..] = []; mcp_load(if mcpcfg.len > 0 { mcpcfg } else { mcp_config_path() }, ms);
+	var tr byte[>..] = [];
+	let ok = agent_chat(llm_url(), if sys.len > 0 { sys } else { "You are a capable assistant." }, usr, ms, if steps > 0 { steps } else { 7 }, str("recipe-", name), tr, out);
+	mcp_close_all(ms); ok
+}
