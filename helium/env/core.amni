@@ -1,21 +1,22 @@
 import os;
 import json;
 import net.sio;
+import net.http;
 import env.base;
 let ENV_STEPS = 37;
 let ENV_MAX_S = 600.0;
 let ENV_STALL = 3;
 let ENV_MISS = 5;
-let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text. If you have not seen the commands yet, send the help or menu command that appears in the text. Never build a command from a name, the goal or a game title: if it is not in the printed list, it does not exist. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try; a goal with no amount or count is met once your own replies show real progress on it. gives_away is true if next would give, send or transfer money or items to someone else.";
+let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text; commands the person asking wrote in the goal count too. If you have not seen the commands yet, send the help or menu command first and read it. Menus hide commands: before deciding the environment lacks what the goal needs, open each <Label> control you have not opened. A command that is not in the printed list probably does not exist; the harness lets a few plain one-word guesses through per run, so use one only for an action the goal or the printed text points to and the pages do not list, never for a name or a game title. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. Pages (help, status, shop, lists, info) only show things: read a page once, its text stays in your log, and open it again only after your state changed. Playing means sending the actions that earn, win or advance and reading their results; reading pages alone is not playing. RUN FACTS are computed by the harness from the game's own replies: trust them over your notes, and a meter that is still full (energy, turns, casts) means you have not used the actions it pays for. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try. A goal to play, earn or win with no amount is met only after you have kept sending earning or advancing actions until the game says you are out of energy, turns or things to do; a goal with an amount is met only when RUN FACTS or a reply shows that amount. gives_away is true if next would give, send or transfer money or items to someone else.";
 let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"}},\"required\":[\"state\",\"why\",\"done\",\"next\",\"gives_away\"]}";
-let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, using only numbers that appear in the replies, and what is next if the goal is not met. Say something did not answer only about an action whose reply below is empty. No JSON, no lists of commands, no quotes of the replies.";
-struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..] }
-struct Replay { name byte[..64], n int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
+let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, and what is next if the goal is not met. RUN FACTS are computed from the game's own replies: take numbers and what changed from them and from the replies, never from STATE NOTES when they disagree. Name only actions listed under ACTIONS, and never say you did something that is not listed there. Say something did not answer only about an action whose reply below is empty. No JSON, no lists of commands, no quotes of the replies.";
+struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..], mid int, typ real }
+struct Replay { name byte[..64], game byte[..64], n int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
 struct Browser { url byte[..256] }
 struct Screen { display byte[..32] }
 struct Input { device byte[..64] }
-struct Step { cmd byte[..128], sent bool, oc byte[..16], at real, obs byte[..1800] }
-struct Run { end byte[..64], secs real, sent int, state byte[..400], log byte[>..] }
+struct Step { cmd byte[..128], sent bool, oc byte[..16], at real, obs byte[..1800], dl byte[..128] }
+struct Run { end byte[..64], secs real, sent int, state byte[..400], log byte[>..], facts byte[>..] }
 var env_later byte[>..];
 var hb_chans byte[>..][>..];
 var hb_max int[>..];
@@ -69,7 +70,7 @@ fn env_cmds(t const byte[:], out byte[>..]&) {
 		let b = if i == 0 { ' ' } else { t[i - 1] };
 		var j = i; var g = i;
 		if t[i] == '<' && b <= 32 { j = i + 1; while j < t.len && j - i < 40 && t[j] != '>' && t[j] != '\n' { j++; } j = if j < t.len && t[j] == '>' && j > i + 1 { j + 1 } else { i }; }
-		else if env_edge(b) && env_sig(t[i]) { while g < t.len && g - i < 2 && env_sig(t[g]) { g++; } j = g; while j < t.len && is_tok(t[j]) { j++; } j = if g < t.len && ((t[g] >= 'a' && t[g] <= 'z') || (t[g] >= 'A' && t[g] <= 'Z')) && j - g >= 2 && (j == t.len || env_edge(t[j]) || t[j] == '.' || t[j] == ',') { j } else { i }; }
+		else if env_edge(b) && env_sig(t[i]) { while g < t.len && g - i < 2 && env_sig(t[g]) { g++; } j = g; while j < t.len && is_tok(t[j]) { j++; } j = if g < t.len && ((t[g] >= 'a' && t[g] <= 'z') || (t[g] >= 'A' && t[g] <= 'Z')) && j - g >= 2 && (j == t.len || env_edge(t[j]) || t[j] == '.' || t[j] == ',') && !(j + 1 < t.len && (t[j] == '/' || t[j] == '.') && is_tok(t[j + 1])) { j } else { i }; }
 		if j > i && out.len + j - i < 1977 && !env_has(out, t[i..j], ' ') { out.append(t[i..j]); out.push(' '); }
 		i = if j > i { j } else { i + 1 };
 	}
@@ -96,6 +97,8 @@ fn env_pump(a Replay&) { }
 fn env_live(a Replay&) bool { false }
 fn env_game(a Chat&, out byte[>..]&) { for c in a.users { if c == '\n' { break; } out.push(c); } }
 fn env_game(a Replay&, out byte[>..]&) { out.append(a.name); }
+fn env_name(a Chat&, out byte[>..]&) { env_game(a, out); }
+fn env_name(a Replay&, out byte[>..]&) { out.append(if a.game.len > 0 { a.game[..] } else { a.name[..] }); }
 fn gm_root(a, bot const byte[:], out byte[>..]&) {
 	if env("AMI_GAMES_DIR", out) && out.len > 0 { make_dir(out); return; }
 	out.clear();
@@ -243,7 +246,7 @@ fn gm_syn(pl const byte[:], c const byte[:], ar byte[>..]&, ds byte[>..]&) bool 
 	if c[0] == '<' { var ls = at; while ls > 0 && pl[ls - 1] != '\n' { ls--; } while ls < at && pl[ls] == ' ' { ls++; } return pl[ls] == '<' || pl[ls] == '('; }
 	var j = at + c.len;
 	while j < pl.len && j - at - c.len < 40 && pl[j] != '\n' && pl[j] != ',' && pl[j] != '/' && pl[j] != '(' && pl[j] != 0xC2 && !(pl[j] == '?' && pl[j - 1] == ' ') { j++; }
-	ar.append(trim(pl[at + c.len..j]));
+	let ag = trim(pl[at + c.len..j]); if ag.len > 0 && (ag[0] == '<' || ag[0] == '[' || is_tok(ag[0])) { ar.append(ag); }
 	var k = j;
 	while k + 1 < pl.len && pl[k] != '\n' && !(pl[k] == 0xC2 && pl[k + 1] == 0xB7) { k++; }
 	if k + 1 < pl.len && pl[k] == 0xC2 { var e = k + 2; while e < pl.len && pl[e] != '\n' { e++; } ds.append(cut(trim(pl[k + 2..e]), 90)); }
@@ -253,13 +256,13 @@ fn gm_page(pl const byte[:], out byte[>..]&) {
 	var n = 0;
 	gm_lines(pl) { l => { let t = trim(l); if t.len > 0 && n == 0 { out.append(cut(t, 60)); n++; } else if t.len > 0 && n < 3 { n++; if t[0] == '#' { out.append(" / "); out.append(cut(t, 40)); n = 3; } } } };
 }
-fn gm_catalog(pl const byte[:]) {
+fn gm_catalog(pl const byte[:], cmd const byte[:]) {
 	let now = time_ns() / 1000000000;
 	var found byte[>..] = []; env_cmds(pl, found);
 	var ok byte[>..] = []; var n = 0;
 	gm_toks(found) { c => { var a byte[>..] = []; var d byte[>..] = []; if gm_syn(pl, c, a, d) { ok.append(c); ok.push(30); n++; } } };
 	if n == 0 { return; }
-	var page byte[>..] = []; gm_page(pl, page);
+	var page byte[>..] = []; gm_page(pl, page); if at_of(page, " / ") < 0 && cmd.len > 0 { page.append(" | "); gm_clean(cut(cmd, 40), page); }
 	var nb byte[>..] = []; var done byte[>..] = [];
 	gm_lines(gm_cat) { l => {
 		let c = gm_f(l, 0);
@@ -298,18 +301,8 @@ fn gm_save() {
 	gm_p("lessons.tsv", p); write_file_atomic(p, gm_les); p.clear();
 	gm_p("rules.tsv", p); write_file_atomic(p, gm_rul);
 }
-fn gm_step(cmd0 const byte[:], prev const byte[:], obs const byte[:], who const byte[:], out byte[>..]&) {
-	if !gm_on { return; }
-	var cmd byte[>..] = []; gm_clean(cut(cmd0, 120), cmd);
-	var pl byte[>..] = []; gm_plain(obs, pl);
-	var sit byte[>..] = []; if prev.len > 0 { sit.append("after "); gm_clean(cut(prev, 120), sit); } else { sit.append("start"); }
-	var one byte[>..] = []; gm_clean(cut(trim(pl), 200), one);
-	var lp byte[>..] = []; gm_p("effects.tsv", lp);
-	if trim(who).len == 0 && trim(pl).len > 0 { out.append("unverified"); if gm_dir.len > 0 { append_file(lp, str(time_ns() / 1000000000, "\t", sit, "\t", cmd, "\tunverified\t\t\t", one, "\t\n")); } return; }
-	var fa byte[>..] = []; gm_facts(pl, fa);
-	out.append(gm_kind(pl, fa));
-	var before byte[>..] = []; gm_clean(gm_st, before);
-	var delta byte[>..] = []; var ns byte[>..] = []; ns.append(gm_st);
+fn gm_merge(fa const byte[:], delta byte[>..]&) {
+	var ns byte[>..] = []; ns.append(gm_st);
 	gm_lines(fa) { l => {
 		var q = 2; while q < l.len && l[q] != '=' { q++; }
 		if l.len >= 3 && l[0] == 's' && q < l.len {
@@ -322,6 +315,19 @@ fn gm_step(cmd0 const byte[:], prev const byte[:], obs const byte[:], who const 
 		}
 	} };
 	gm_st.clear(); gm_st.append(ns);
+}
+fn gm_step(cmd0 const byte[:], prev const byte[:], obs const byte[:], who const byte[:], out byte[>..]&, dl byte[>..]&) {
+	if !gm_on { return; }
+	var cmd byte[>..] = []; gm_clean(cut(cmd0, 120), cmd);
+	var pl byte[>..] = []; gm_plain(obs, pl);
+	var sit byte[>..] = []; if prev.len > 0 { sit.append("after "); gm_clean(cut(prev, 120), sit); } else { sit.append("start"); }
+	var one byte[>..] = []; gm_clean(cut(trim(pl), 200), one);
+	var lp byte[>..] = []; gm_p("effects.tsv", lp);
+	if trim(who).len == 0 && trim(pl).len > 0 { out.append("unverified"); if gm_dir.len > 0 { append_file(lp, str(time_ns() / 1000000000, "\t", sit, "\t", cmd, "\tunverified\t\t\t", one, "\t\n")); } return; }
+	var fa byte[>..] = []; gm_facts(pl, fa);
+	out.append(gm_kind(pl, fa));
+	var before byte[>..] = []; gm_clean(gm_st, before);
+	var delta byte[>..] = []; gm_merge(fa, delta); dl.append(cut(delta, 120));
 	var eff byte[>..] = [];
 	var w byte[>..] = []; let hw = gm_fact(fa, "e wait=", w);
 	if out == "need" { gm_line(pl, GM_NEED, eff); }
@@ -347,19 +353,19 @@ fn gm_step(cmd0 const byte[:], prev const byte[:], obs const byte[:], who const 
 		if prev.len > 0 && gm_rule(rk, nd) >= 0.0 && !eq_ci(prev, cmd) { rk.clear(); why.clear(); format(rk, "do ", prev, " before ", cmd); format(why, cmd, " failed (", cut(nd, 120), ") until ", prev, " was done"); gm_put(gm_rul, 1, rk, why, true); }
 	}
 	if gm_dir.len > 0 { append_file(lp, str(time_ns() / 1000000000, "\t", sit, "\t", cmd, "\t", out, "\t", ec, "\t", delta, "\t", one, "\t", before, "\n")); }
-	gm_catalog(pl);
+	gm_catalog(pl, cmd);
 	gm_cap(gm_les, 3, 377); gm_cap(gm_rul, 1, 77);
 	gm_save();
 }
-fn gm_prompt(known const byte[:], out byte[>..]&) {
+fn gm_prompt(known const byte[:], out byte[>..]&, cat bool) {
 	if !gm_on { return; }
 	var r byte[>..] = []; var l2 byte[>..] = []; var c byte[>..] = [];
-	gm_lines(gm_rul) { l => { if gm_conf(l, 1) >= 0.6 && r.len < 1777 { format(r, "- ", gm_f(l, 0), ": ", gm_f(l, 1), " (seen ", gm_f(l, 2), ", against ", gm_f(l, 3), ")\n"); } } };
-	gm_lines(gm_les) { l => { var t byte[>..] = []; for ch in gm_f(l, 1) { if ch == ' ' { break; } t.push(ch); } if (env_has(known, t, ' ') || starts_with(gm_f(l, 0), "goal:")) && l2.len < 1777 { format(l2, "- ", gm_f(l, 0), " | ", gm_f(l, 1), " | ", gm_f(l, 2), " | ", gm_f(l, 3), " | ", gm_f(l, 4), "x\n"); } } };
-	gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0)[0] != '<' && c.len < 977 { format(c, gm_f(l, 0), if gm_f(l, 1).len > 0 { " " } else { "" }, gm_f(l, 1), if gm_f(l, 4).len > 0 { " (" } else { "" }, gm_f(l, 4), if gm_f(l, 4).len > 0 { ")" } else { "" }, "; "); } } };
+	if !cat { gm_lines(gm_rul) { l => { if gm_conf(l, 1) >= 0.6 && r.len < 1777 { format(r, "- ", gm_f(l, 0), ": ", gm_f(l, 1), " (seen ", gm_f(l, 2), ", against ", gm_f(l, 3), ")\n"); } } }; }
+	if !cat { gm_lines(gm_les) { l => { var t byte[>..] = []; for ch in gm_f(l, 1) { if ch == ' ' { break; } t.push(ch); } if (env_has(known, t, ' ') || starts_with(gm_f(l, 0), "goal:")) && l2.len < 1777 { format(l2, "- ", gm_f(l, 0), " | ", gm_f(l, 1), " | ", gm_f(l, 2), " | ", gm_f(l, 3), " | ", gm_f(l, 4), "x\n"); } } }; }
+	if cat { gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0)[0] != '<' && c.len < 1777 { format(c, gm_f(l, 0), if gm_f(l, 1).len > 0 { " " } else { "" }, gm_f(l, 1), if gm_f(l, 4).len > 0 { " (" } else { "" }, gm_f(l, 4), if gm_f(l, 4).len > 0 { ")" } else { "" }, "; "); } } }; }
 	if r.len > 0 { out.append("\nRULES THIS GAME'S OWN REPLIES TAUGHT YOU IN EARLIER RUNS (follow them: get what a command needs before sending it, wait out cooldowns, skip dead ends):\n"); out.append(r); }
 	if l2.len > 0 { out.append("\nWHAT YOUR MOVES DID BEFORE (situation | move | outcome | effect | times):\n"); out.append(l2); }
-	if c.len > 0 { out.append("\nCOMMAND CATALOG THIS GAME PRINTED IN EARLIER RUNS (still listed, so you may send them): "); out.append(c); }
+	if c.len > 0 { out.append("\nCOMMAND CATALOG THE GAME HAS PRINTED (what each command does; you may send them): "); out.append(c); }
 }
 fn gm_listed(cmd const byte[:]) bool { var e = 0; while e < cmd.len && cmd[e] != ' ' { e++; } var h = false; gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0) == cmd[..e] { h = true; } } }; h }
 fn env_spk(l const byte[:]) int { var ce = 0; while ce < l.len && l[ce] != ':' { ce++; } ce }
@@ -515,7 +521,7 @@ fn env_selftest(path const byte[:]) bool {
 			for k in json::count(d, gs) {
 				let e = json::element(d, gs, k);
 				let c, okc = json::as_string(d, json::member(d, e, "cmd")); let o, oko = json::as_string(d, json::member(d, e, "obs")); let w, okw = json::as_string(d, json::member(d, e, "who"));
-				var oc byte[>..] = []; gm_step(c, pv, o, w, oc); pv.clear(); pv.append(c);
+				var oc byte[>..] = []; var dq byte[>..] = []; gm_step(c, pv, o, w, oc, dq); pv.clear(); pv.append(c);
 				if ocs.len > 0 { ocs.push(' '); } ocs.append(oc);
 			}
 			let wo, okwo = json::as_string(d, json::member(d, root, "outcomes"));
@@ -539,6 +545,72 @@ fn env_selftest(path const byte[:]) bool {
 	flush_stdout();
 	bad == 0 && n > 0
 }
+fn env_thin(obs const byte[:]) bool {
+	var wordy = false; var p = 0;
+	while p < obs.len {
+		var e = p; var sl = false; var n = 0;
+		while e < obs.len && obs[e] > 32 { if obs[e] == '/' { sl = true; } if is_tok(obs[e]) { n++; } e++; }
+		if !sl && n >= 2 { wordy = true; }
+		p = e + 1;
+	}
+	obs.len > 0 && !wordy
+}
+fn env_drain(a Chat&, strict bool, obs byte[>..]&, who byte[>..]&) bool {
+	var got = false; var en byte[>..] = []; var ea byte[>..] = [];
+	while net::sio_event(a.s, en, ea) != -2 {
+		env_keep(en, ea);
+		let edit = en == "message-bot-parts" || en == "message-edited";
+		if en != "new-message" && !edit { continue; }
+		var d = json::Doc{};
+		let root, err = json::parse(ea, d);
+		if err.len != 0 || root < 0 { continue; }
+		let p0 = json::element(d, root, 0);
+		let cc, okc = json::as_string(d, json::member(d, p0, "channelCode"));
+		let m = if edit { p0 } else { json::member(d, p0, "message") };
+		if !okc || cc != a.code || m < 0 { continue; }
+		let id, okid = json::as_i64(d, json::member(d, m, if edit { "messageId" } else { "id" }));
+		if !okid { continue; }
+		var txt byte[>..] = [];
+		if edit {
+			if !contains(a.watch[..], id) { continue; }
+			env_text(d, m, id, txt, a.btn);
+			if obs.len > 0 { obs.push('\n'); }
+			obs.append("(the message changed:)\n"); obs.append(cut(txt, 1777));
+			got = true;
+			continue;
+		}
+		let uid, oku = json::as_i64(d, json::member(d, m, "user_id"));
+		let un, okun = json::as_string(d, json::member(d, m, "username"));
+		let rto, okr = json::as_i64(d, json::member(d, m, "reply_to"));
+		if !oku { continue; }
+		if uid == a.me {
+			if a.mid < 0 { a.mid = id; if a.sent.len < 64 { a.sent.push(id); } }
+			continue;
+		}
+		let known = okun && env_has(a.users, un);
+		if a.mid < 0 || !((okr && (rto == a.mid || contains(a.watch[..], rto))) || (known && id > a.mid && !strict)) { continue; }
+		if okun && !known && a.users.len + un.len < 3990 { a.users.append(un); a.users.push('\n'); }
+		if okun && !env_has(who, un) { who.append(un); who.push('\n'); }
+		if a.watch.len < 64 { a.watch.push(id); }
+		env_text(d, m, id, txt, a.btn);
+		if trim(txt).len == 0 { print("env ! reply ", id, " from ", un, " has nothing this reader can show (", ea.len, " raw bytes): its message format changed"); flush_stdout(); txt.append("(a reply came, but in a form that could not be read)"); }
+		if obs.len > 0 { obs.push('\n'); }
+		obs.append(cut(txt, 1777));
+		got = true;
+	}
+	got
+}
+fn env_idle(a Chat&, late byte[>..]&, who byte[>..]&) bool {
+	let st = net::sio_pump(a.s);
+	if st == net::SIO_ERR || st == net::SIO_CLOSED { return false; }
+	hb_tick(a.s);
+	env_drain(a, true, late, who);
+	if clock() - a.typ > 3.7 { a.typ = clock(); var p byte[>..] = []; p.append("{\"code\":\""); esc_json(a.code, p); p.append("\"}"); net::sio_emit(a.s, "typing", p); }
+	true
+}
+fn env_idle(a Replay&, late byte[>..]&, who byte[>..]&) bool { true }
+fn env_allow(a Chat&, t const byte[:]) { }
+fn env_allow(a Replay&, t const byte[:]) { if a.corpus.len + t.len + 1 < 60000 { a.corpus.push(30); a.corpus.append(t); } }
 fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	sleep(1.0);
 	var cid byte[>..] = []; var val byte[>..] = [];
@@ -552,12 +624,12 @@ fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	} else { p.append("{\"code\":\""); esc_json(a.code, p); p.append("\",\"content\":\""); esc_json(cmd, p); p.append("\"}"); }
 	let ack = if click >= 0 { net::sio_call(a.s, "bot-interaction", p) } else if net::sio_emit(a.s, "send-message", p) { 0 } else { -1 };
 	if ack < 0 { obs.append("(could not send)"); return false; }
-	var mid = click; var acked = click < 0; var en byte[>..] = []; var ea byte[>..] = [];
+	a.mid = click; var acked = click < 0;
 	if click >= 0 && a.watch.len < 64 { a.watch.push(click); }
 	let t0 = clock(); var last = -1.0;
 	while true {
 		let now = clock();
-		if (last < 0.0 && now - t0 > 10.0) || (last >= 0.0 && now - last > 2.7) || now - t0 > 17.0 { break; }
+		if (last < 0.0 && now - t0 > 10.0) || (last >= 0.0 && now - last > (if env_thin(obs) { 7.7 } else { 2.7 })) || now - t0 > 17.0 { break; }
 		let st = net::sio_pump(a.s);
 		if st == net::SIO_ERR || st == net::SIO_CLOSED { obs.append("(connection dropped)"); return false; }
 		hb_tick(a.s);
@@ -569,47 +641,7 @@ fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 			let er, oker = json::as_string(dk, json::member(dk, json::element(dk, rk, 0), "error"));
 			if ek.len == 0 && oker { if obs.len > 0 { obs.push('\n'); } obs.append("("); obs.append(er); obs.append(")"); last = clock(); }
 		}
-		while net::sio_event(a.s, en, ea) != -2 {
-			env_keep(en, ea);
-			let edit = en == "message-bot-parts" || en == "message-edited";
-			if en != "new-message" && !edit { continue; }
-			var d = json::Doc{};
-			let root, err = json::parse(ea, d);
-			if err.len != 0 || root < 0 { continue; }
-			let p0 = json::element(d, root, 0);
-			let cc, okc = json::as_string(d, json::member(d, p0, "channelCode"));
-			let m = if edit { p0 } else { json::member(d, p0, "message") };
-			if !okc || cc != a.code || m < 0 { continue; }
-			let id, okid = json::as_i64(d, json::member(d, m, if edit { "messageId" } else { "id" }));
-			if !okid { continue; }
-			var txt byte[>..] = [];
-			if edit {
-				if !contains(a.watch[..], id) { continue; }
-				env_text(d, m, id, txt, a.btn);
-				if obs.len > 0 { obs.push('\n'); }
-				obs.append("(the message changed:)\n"); obs.append(cut(txt, 1777));
-				last = clock();
-				continue;
-			}
-			let uid, oku = json::as_i64(d, json::member(d, m, "user_id"));
-			let un, okun = json::as_string(d, json::member(d, m, "username"));
-			let rto, okr = json::as_i64(d, json::member(d, m, "reply_to"));
-			if !oku { continue; }
-			if uid == a.me {
-				if mid < 0 { mid = id; if a.sent.len < 64 { a.sent.push(id); } }
-				continue;
-			}
-			let known = okun && env_has(a.users, un);
-			if mid < 0 || !((okr && (rto == mid || contains(a.watch[..], rto))) || (known && id > mid)) { continue; }
-			if okun && !known && a.users.len + un.len < 3990 { a.users.append(un); a.users.push('\n'); }
-			if okun && !env_has(who, un) { who.append(un); who.push('\n'); }
-			if a.watch.len < 64 { a.watch.push(id); }
-			env_text(d, m, id, txt, a.btn);
-			if trim(txt).len == 0 { print("env ! reply ", id, " from ", un, " has nothing this reader can show (", ea.len, " raw bytes): its message format changed"); flush_stdout(); txt.append("(a reply came, but in a form that could not be read)"); }
-			if obs.len > 0 { obs.push('\n'); }
-			obs.append(cut(txt, 1777));
-			last = clock();
-		}
+		if env_drain(a, false, obs, who) { last = clock(); }
 		sleep(0.05);
 	}
 	true
@@ -657,9 +689,9 @@ fn env_act(a Replay&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 fn env_act(a Browser&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(browser adapter not wired)"); false }
 fn env_act(a Screen&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(screen adapter not wired)"); false }
 fn env_act(a Input&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(input adapter not wired)"); false }
-fn env_note(steps Step[>..]&, cmd const byte[:], obs const byte[:], sent bool, oc const byte[:] = "") {
-	var s = Step { cmd: "", sent: sent, oc: "", at: clock(), obs: "" };
-	s.cmd.append(cut(cmd, 127)); s.oc.append(cut(oc, 15)); s.obs.append(cut(obs, 1799));
+fn env_note(steps Step[>..]&, cmd const byte[:], obs const byte[:], sent bool, oc const byte[:] = "", dl const byte[:] = "") {
+	var s = Step { cmd: "", sent: sent, oc: "", at: clock(), obs: "", dl: "" };
+	s.cmd.append(cut(cmd, 127)); s.oc.append(cut(oc, 15)); s.obs.append(cut(obs, 1799)); s.dl.append(cut(dl, 127));
 	steps.push(s);
 }
 fn env_ref(c const byte[:], out byte[>..]&) {
@@ -673,6 +705,62 @@ fn env_ref(c const byte[:], out byte[>..]&) {
 	out.append(cut(c[b1..e1], 2777));
 	if e2 > b2 { out.append("\n---\n"); out.append(cut(c[b2..e2], 2777)); }
 }
+fn env_last(a, bot const byte[:], out byte[>..]&) {
+	var root byte[>..] = []; gm_root(a, bot, root);
+	var g byte[>..] = []; env_game(a, g);
+	if root.len == 0 || g.len == 0 { return; }
+	var p byte[>..] = []; p.append(root); p.push('/'); for c in g { if is_tok(c) || c == '-' { p.push(low(c)); } } p.append("/last.tsv");
+	var lj byte[>..] = [];
+	let now = time_ns() / 1000000000;
+	if !read_file(p, lj) || now - gm_int(gm_f(trim(lj), 0)) >= 25200 { return; }
+	let jl = trim(lj);
+	format(out, "YOUR LAST RUN IN THIS GAME (the harness's own record, ", (now - gm_int(gm_f(jl, 0))) / 60, " min ago; goal: ", gm_f(jl, 1), "; it ended: ", gm_f(jl, 2), "): the only commands you sent were ", gm_f(jl, 3), ". ", gm_f(jl, 4), "\n");
+}
+fn env_goal(goal const byte[:]) const byte[:] { var e = goal.len; for m in [" (your plan: ", " (from past tries: "] { let i = at_of(goal, m); if i >= 0 && i < e { e = i; } } goal[..e] }
+fn env_verb(c const byte[:]) const byte[:] { var e = 0; while e < c.len && c[e] != ' ' { e++; } c[..e] }
+fn env_raw(o const byte[:]) const byte[:] { if starts_with(o, "(nothing new: you saw all of this already) ") { o[43..] } else { o } }
+fn env_probe(nxt const byte[:], known const byte[:], steps Step[>..]&) int {
+	var g = 0; while g < nxt.len && g < 2 && env_sig(nxt[g]) { g++; }
+	if g == 0 || nxt.len < g + 3 { return 0; }
+	for c in nxt[g..] { if !is_tok(c) { return 0; } }
+	var same = false;
+	gm_toks(known) { t => { if t.len > g && t[0] != '<' && t[..g] == nxt[..g] && is_tok(t[g]) { same = true; } } };
+	for s in steps { if s.cmd == nxt { same = false; } }
+	var bad = false;
+	gm_lines(gm_les) { l => { if eq_ci(gm_f(l, 1), nxt) && gm_f(l, 2) != "ok" { bad = true; } } };
+	if !same { 0 } else if env_has("help|commands|menu|start|info", nxt[g..], '|') { 1 } else if bad { 0 } else { 2 }
+}
+fn env_first(st0 byte[>..]&) { gm_lines(gm_st) { l => { var q = 0; while q < l.len && l[q] != '=' { q++; } var o byte[>..] = []; if q < l.len && !gm_fact(st0, l[..q + 1], o) { st0.append(l); st0.push('\n'); } } }; }
+fn env_moved(st0 const byte[:]) bool { var mv = false; gm_lines(gm_st) { l => { var q = 0; while q < l.len && l[q] != '=' { q++; } var o byte[>..] = []; if q < l.len && gm_fact(st0, l[..q + 1], o) && gm_num(o) != gm_num(l[q + 1..]) { mv = true; } } }; mv }
+fn env_board(steps Step[>..]&, st0 const byte[:], out byte[>..]&) {
+	var n = 0; var cs byte[>..] = [];
+	for s in steps { if s.sent { n++; if cs.len < 777 { if cs.len > 0 { cs.append(", "); } cs.append(s.cmd); if s.dl.len > 0 { cs.append(" ["); cs.append(s.dl); cs.push(']'); } } } }
+	if n == 0 { return; }
+	format(out, "- you sent ", n, " commands so far: ", cs, "\n");
+	var ch byte[>..] = []; var un byte[>..] = []; var nu = 0;
+	gm_lines(gm_st) { l => {
+		var q = 0; while q < l.len && l[q] != '=' { q++; }
+		var o byte[>..] = [];
+		if q < l.len && gm_fact(st0, l[..q + 1], o) {
+			if gm_num(o) != gm_num(l[q + 1..]) { if ch.len < 577 { format(ch, if ch.len > 0 { "; " } else { "" }, l[..q], " ", o, " -> ", l[q + 1..]); } }
+			else if nu < 7 { nu++; format(un, if un.len > 0 { "; " } else { "" }, l[..q], " ", l[q + 1..]); }
+		}
+	} };
+	out.append(if ch.len > 0 { "- your numbers that changed this run (start -> now): " } else { "- none of your numbers has changed this run" }); out.append(ch); out.push('\n');
+	if un.len > 0 { out.append("- still the same as when you first saw them: "); out.append(un); out.push('\n'); }
+}
+fn env_think(a, url const byte[:], sys const byte[:], u const byte[:], out byte[>..]&, schema const byte[:], temp const byte[:], late byte[>..]&, who byte[>..]&) bool {
+	var body byte[>..] = []; llm_body(url, sys, u, schema, temp, body);
+	var h = net::http_start("POST", url, "Content-Type: application/json\r\nAccept: application/json\r\n", body);
+	let t0 = clock(); var st = net::http_pump(h);
+	while st == net::HTTP_PENDING && clock() - t0 < 127.0 {
+		env_idle(a, late, who);
+		if h.c.fd >= 0 { net::tcp_poll(h.c.fd, 1, 20); } else { sleep(0.02); }
+		st = net::http_pump(h);
+	}
+	if st == net::HTTP_PENDING { net::tls_close(h.c); }
+	st == net::HTTP_DONE && llm_take(h.status, h.body, out)
+}
 fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpus0 const byte[:], bot const byte[:], owner bool, url const byte[:], r Run&) {
 	let t0 = clock();
 	var steps Step[>..] = [];
@@ -681,28 +769,60 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 	var gname byte[>..] = []; env_game(a, gname);
 	gm_load(groot, gname);
 	gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0)[0] != '<' { corpus.push(30); corpus.append(gm_f(l, 0)); corpus.push(' '); corpus.append(gm_f(l, 1)); } } };
+	var extra byte[>..] = []; env_cmds(env_goal(goal), extra);
+	gm_lines(gm_les) { l => { let c = gm_f(l, 1); if gm_f(l, 2) == "ok" && c.len > 1 && env_sig(c[0]) && !starts_with(gm_f(l, 0), "goal:") && extra.len < 1777 { extra.append(c); extra.push(' '); } } };
+	if extra.len > 0 { corpus.push(30); corpus.append(extra); env_allow(a, extra); }
 	var ref byte[>..] = []; env_ref(corpus0, ref);
-	var stall = 0; var miss = 0; var sent = 0;
+	var head byte[>..] = [];
+	head.append("GOAL from "); head.append(asker); head.append(": "); head.append(goal);
+	var en byte[>..] = []; env_name(a, en);
+	if en.len > 0 { head.append("\nENVIRONMENT: the account that answers your commands here is named "); head.append(en); head.append(". When the goal names it (play it, use it, try it), that means this whole environment and not a command: do what it is for, with the commands it prints."); }
+	if ref.len > 0 { head.append("\nLONGEST OUTPUTS PRINTED IN THE CHANNEL (likely help or menus):\n"); head.append(ref); }
+	head.append("\nCHANNEL TEXT BEFORE YOU STARTED (newest last; output answering someone else describes their account, not yours):\n"); head.append(tail(hist, 2777));
+	var known0 byte[>..] = []; env_cmds(corpus, known0);
+	gm_prompt(known0, head, false);
+	var lr byte[>..] = []; env_last(a, bot, lr);
+	if lr.len > 0 { head.push('\n'); head.append(lr); }
+	var stall = 0; var miss = 0; var sent = 0; var guess = 0; var st0 byte[>..] = []; var again = false; var warned = false;
 	while true {
 		if steps.len >= ENV_STEPS { r.end.append("step cap"); break; }
 		if clock() - t0 >= ENV_MAX_S { r.end.append("time cap"); break; }
 		if stall >= ENV_STALL || miss >= ENV_MISS { r.end.append("dead end"); break; }
-		var u byte[>..] = [];
-		u.append("GOAL from "); u.append(asker); u.append(": "); u.append(goal);
-		format(u, "\nSTEPS ", steps.len, "/", ENV_STEPS);
-		if ref.len > 0 { u.append("\nLONGEST OUTPUTS PRINTED IN THE CHANNEL (likely help or menus):\n"); u.append(ref); }
-		u.append("\nCHANNEL TEXT BEFORE YOU STARTED (newest last; output answering someone else describes their account, not yours):\n"); u.append(tail(hist, 2777));
-		if steps.len > 0 {
-			var lg byte[>..] = [];
-			for s, i in steps { lg.append("> "); lg.append(s.cmd); lg.push('\n'); lg.append(cut(s.obs, if i + 3 >= steps.len { 1799 } else { 177 })); lg.push('\n'); }
-			u.append("\nYOUR ACTIONS AND WHAT CAME BACK:\n"); u.append(tail(lg, 7777));
-		}
+		var ls = -1; var ls2 = -1;
+		for s, i in steps { if s.sent { ls2 = ls; ls = i; } }
+		var u byte[>..] = []; u.append(head);
+		var lg byte[>..] = []; var nw byte[>..] = [];
+		for s, i in steps { if i < ls2 { lg.append("> "); lg.append(s.cmd); lg.push('\n'); lg.append(cut(s.obs, 277)); lg.push('\n'); } else { nw.append("> "); nw.append(s.cmd); nw.push('\n'); nw.append(s.obs); nw.push('\n'); } }
+		if lg.len > 0 { u.append("\nYOUR EARLIER ACTIONS AND WHAT CAME BACK (oldest first, long replies shortened):\n"); u.append(lg); }
+		if nw.len > 0 { u.append("\nYOUR LATEST ACTIONS AND WHAT CAME BACK:\n"); u.append(nw); }
 		var known byte[>..] = []; env_cmds(corpus, known);
-		gm_prompt(known, u);
+		gm_prompt(known, u, true);
 		u.append("\nCOMMANDS AND CONTROLS PRINTED SO FAR (the only things you may send): "); u.append(if known.len > 0 { known[..] } else { "none yet" });
+		var shut byte[>..] = [];
+		gm_toks(known) { t => { if t[0] == '<' && shut.len < 377 { var op = false; for s in steps { if s.sent && eq_ci(s.cmd[..], t) { op = true; } } if !op { shut.append(t); shut.push(' '); } } } };
+		if shut.len > 0 { u.append("\nMENU CONTROLS NOT OPENED IN THIS RUN (they may hold commands you have not seen): "); u.append(shut); }
+		var board byte[>..] = []; env_board(steps, st0, board);
+		if board.len > 0 { u.append("\nRUN FACTS:\n"); u.append(board); }
 		if r.state.len > 0 { u.append("\nYOUR STATE NOTES: "); u.append(r.state); }
-		var raw byte[>..] = [];
-		if !llm_step(url, ENV_SYS, u, raw, ENV_SCHEMA, "0.4") { r.end.append("model error"); break; }
+		var no byte[>..] = [];
+		for s, i in steps { if i > ls && !s.sent && starts_with(s.obs[..], "(not sent") && !env_has(no, s.cmd[..], 31) { no.append(s.cmd); no.push(31); } }
+		if no.len > 0 { u.append("\nREFUSED SINCE YOUR LAST ACTION (choosing these again now is refused again, so pick something else): "); for c in no { if c == 31 { u.append("  "); } else { u.push(c); } } }
+		format(u, "\nSTEPS ", steps.len, "/", ENV_STEPS);
+		var raw byte[>..] = []; var late byte[>..] = []; var lw byte[>..] = [];
+		let tq = clock();
+		if !env_think(a, url, ENV_SYS, u, raw, ENV_SCHEMA, "0.4", late, lw) { r.end.append("model error"); break; }
+		print("env think ", u.len, " chars ", clock() - tq, " s"); flush_stdout();
+		if late.len > 0 && ls >= 0 {
+			var ad byte[>..] = []; ad.append("\n(arrived a moment later:)\n"); ad.append(cut(late, 1200));
+			steps[ls].obs.append(cut(ad, 1799 - steps[ls].obs.len));
+			corpus.push(30); corpus.append(late);
+			var lp byte[>..] = []; gm_plain(late, lp);
+			var lf byte[>..] = []; gm_facts(lp, lf);
+			var ld byte[>..] = []; gm_merge(lf, ld); env_first(st0);
+			if ld.len > 0 && steps[ls].dl.len == 0 { steps[ls].dl.append(cut(ld, 127)); }
+			print("env + late reply to ", steps[ls].cmd, " -> ", late.len, " bytes"); flush_stdout();
+			if !again { again = true; continue; }
+		}
 		var dbg byte[>..] = [];
 		if env("AMI_ENV_DEBUG", dbg) { print("ENV STEP ", cut(raw, 600)); }
 		var a0 = 0;
@@ -719,19 +839,28 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		if okn { for c in nx { if c > 32 { nxt.push(c); } else if nxt.len > 0 && nxt[nxt.len - 1] != ' ' { nxt.push(' '); } } }
 		while nxt.len > 0 && nxt[nxt.len - 1] == ' ' { nxt.pop(); }
 		if okd && dn && sent == 0 { env_note(steps, "(done)", "(not accepted: you have not acted yet, so your own state is unknown; nothing printed for other people is yours)", false); miss++; continue; }
+		if okd && dn && sent >= 3 && !warned && !env_moved(st0) { warned = true; env_note(steps, "(done)", "(not accepted yet: none of the numbers the game shows about you has changed in this run, so nothing you sent has had an effect yet. If the goal is to play, earn or win, send an action that earns or advances and read its result; if the goal only needed information, set done again)", false); miss++; continue; }
 		if okd && dn { r.end.append("done"); break; }
 		if nxt.len == 0 { env_note(steps, "(nothing)", "(you chose no action but the goal is not done: send a command from the printed text, or set done if nothing useful is left)", false); miss++; continue; }
 		if okg && gv && !owner { env_note(steps, nxt, "(not sent: giving money or items away needs the owner to ask)", false); miss++; continue; }
 		if nxt[0] == '{' || nxt[0] == '[' { env_note(steps, nxt, "(not sent: next must be the plain command text, not JSON)", false); miss++; continue; }
-		if !env_seen(nxt, corpus) { var why byte[>..] = []; why.append("(not sent: it is not a command or control printed here; send one of: "); why.append(if known.len > 0 { known[..] } else { "nothing printed yet" }); why.push(')'); env_note(steps, nxt, why, false); miss++; continue; }
-		var menu = false;
-		for s in steps { if s.sent && s.cmd == nxt && contains_ci(s.obs[..], " <") { menu = true; } }
-		if menu { env_note(steps, nxt, "(not sent: you already opened that menu; press one of its <Label> controls to change page)", false); miss++; continue; }
-		var p1 = -1; var p2 = -1;
-		for s, i in steps { if s.sent { p2 = p1; p1 = i; } }
-		if p2 >= 0 && steps[p1].cmd == nxt && steps[p2].cmd == nxt && steps[p1].obs == steps[p2].obs { env_note(steps, nxt, "(not sent: same action, same result twice; change approach)", false); miss++; continue; }
+		let seen = env_seen(nxt, corpus);
+		let pb = if seen { 0 } else { env_probe(nxt, known, steps) };
+		if pb == 1 || (pb == 2 && sent > 0 && guess < 3) { guess = if pb == 2 { guess + 1 } else { guess }; env_allow(a, nxt); print("env probe: ", nxt); flush_stdout(); }
+		else if !seen { env_note(steps, nxt, "(not sent: it is not a command or control printed here; pick one from COMMANDS AND CONTROLS PRINTED SO FAR, or open a menu control you have not opened yet)", false); miss++; continue; }
+		var mute = 0;
+		for s in steps { if s.sent && s.cmd == nxt && starts_with(s.obs[..], "(nothing came back") { mute++; } }
+		if mute >= 2 { env_note(steps, nxt, "(not sent: it answered nothing twice in this run, so it does not work here; use something else)", false); miss++; continue; }
+		if ls >= 0 && steps[ls].cmd == nxt && steps[ls].dl.len == 0 && contains_ci(steps[ls].obs[..], " <") { env_note(steps, nxt, "(not sent: you just opened that; press one of its <Label> controls or send a different command)", false); miss++; continue; }
+		var q1 = -1; var q2 = -1; var mv = false;
+		for s, i in steps { if s.sent && s.cmd == nxt { q2 = q1; q1 = i; mv = false; } else if s.sent && s.dl.len > 0 { mv = true; } }
+		var nl = 0; if q1 >= 0 { for c in steps[q1].obs { if c == '\n' { nl++; } } }
+		if q2 >= 0 && !mv && nl > 3 && env_raw(steps[q1].obs[..]) == env_raw(steps[q2].obs[..]) { env_note(steps, nxt, "(not sent: you opened that page twice and it said exactly the same, and nothing about you has changed since; its text is in your log, so do something else)", false); miss++; continue; }
+		var p1 = -1; var p2 = -1; var p3 = -1;
+		for s, i in steps { if s.sent { p3 = p2; p2 = p1; p1 = i; } }
+		if p3 >= 0 && env_verb(steps[p1].cmd[..]) == env_verb(nxt) && env_verb(steps[p2].cmd[..]) == env_verb(nxt) && env_verb(steps[p3].cmd[..]) == env_verb(nxt) && env_raw(steps[p1].obs[..]) == env_raw(steps[p2].obs[..]) && env_raw(steps[p2].obs[..]) == env_raw(steps[p3].obs[..]) { env_note(steps, nxt, "(not sent: that command gave exactly the same reply three times in a row, so sending it again changes nothing; do something else)", false); miss++; continue; }
 		var stale = false;
-		for s in steps { if s.sent { let dull = starts_with(s.obs[..], "(nothing"); stale = if s.cmd == nxt { dull } else { stale && dull }; } }
+		for s in steps { if s.sent { var sn = 0; for c in s.obs { if c == '\n' { sn++; } } let dull = starts_with(s.obs[..], "(nothing came back") || (starts_with(s.obs[..], "(nothing new") && s.dl.len == 0 && sn > 3); stale = if s.cmd == nxt { dull } else { stale && dull }; } }
 		if stale { env_note(steps, nxt, "(not sent: last time it brought nothing new; try a different command from the printed text)", false); miss++; continue; }
 		var gw byte[>..] = []; var gs byte[>..] = [];
 		if gm_guard(nxt, steps, gw, gs) { if gs.len > 0 && env_seen(gs, corpus) { print("env plan: ", gs, " before ", nxt, " (learned)"); flush_stdout(); nxt.clear(); nxt.append(gs); } else { env_note(steps, nxt, gw, false); miss++; continue; } }
@@ -739,37 +868,42 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		var prev byte[>..] = []; for s in steps { if s.sent { prev.clear(); prev.append(s.cmd); } }
 		var obs byte[>..] = []; var who byte[>..] = [];
 		if !env_act(a, nxt, obs, who) { r.end.append("adapter "); r.end.append(cut(obs, 50)); break; }
-		sent++; miss = 0;
+		sent++; miss = 0; again = false;
 		let fresh = env_fresh(obs, corpus);
-		stall = if fresh { 0 } else { stall + 1 };
-		var view byte[>..] = [];
-		view.append(if obs.len == 0 { "(nothing came back within 10 s)" } else if fresh { "" } else { "(nothing new: you saw all of this already) " });
-		view.append(obs);
+		stall = if obs.len == 0 { stall + 1 } else { 0 };
 		if gm_dir.len == 0 && groot.len > 0 && who.len > 0 { var wn byte[>..] = []; for c in who { if c == '\n' { break; } wn.push(c); } gm_load(groot, wn); }
-		var oc byte[>..] = []; gm_step(nxt, prev, obs, who, oc); gm_used(nxt);
-		env_note(steps, nxt, view, true, oc);
+		var oc byte[>..] = []; var dl byte[>..] = []; gm_step(nxt, prev, obs, who, oc, dl); gm_used(nxt); env_first(st0);
+		var on = 0; for c in obs { if c == '\n' { on++; } }
+		var view byte[>..] = [];
+		view.append(if obs.len == 0 { "(nothing came back within 10 s)" } else if fresh || dl.len > 0 || on <= 3 { "" } else { "(nothing new: you saw all of this already) " });
+		view.append(obs);
+		env_note(steps, nxt, view, true, oc, dl);
 		corpus.push(30); corpus.append(obs);
-		print("env > ", nxt, " -> ", obs.len, " bytes");
+		if pb > 0 && obs.len > 0 && oc != "fail" { corpus.push(30); corpus.append(nxt); }
+		print("env > ", nxt, " -> ", obs.len, " bytes", if dl.len > 0 { " [" } else { "" }, dl, if dl.len > 0 { "]" } else { "" });
 		flush_stdout();
 	}
 	r.secs = clock() - t0; r.sent = sent;
+	env_board(steps, st0, r.facts);
 	var lastc byte[>..] = []; var lasto byte[>..] = []; var path byte[>..] = [];
 	for s in steps { if s.sent { lastc.clear(); lastc.append(s.cmd); lasto.clear(); lasto.append(s.oc); if !contains_ci(path, s.cmd[..]) && path.len < 160 { if path.len > 0 { path.append(" > "); } path.append(s.cmd); } } }
 	if gm_on && sent > 0 && (lasto == "ok" || r.end != "done") { var gk byte[>..] = []; gk.append("goal: "); gm_clean(cut(goal, 60), gk); gk.push('\t'); gm_clean(if r.end == "done" { path[..] } else { lastc[..] }, gk); gk.append(if r.end == "done" { "\tdone" } else { "\tstuck" }); gm_put(gm_les, 3, gk, r.end, true); gm_save(); }
+	var sl byte[>..] = [];
+	for s in steps { if s.sent && !env_has(sl, s.cmd[..], 31) && sl.len < 377 { sl.append(s.cmd); sl.push(31); } }
+	if gm_dir.len > 0 && sent > 0 { var jn byte[>..] = []; var jp byte[>..] = []; var fc byte[>..] = []; var gc byte[>..] = []; var sc byte[>..] = []; gm_clean(trim(r.facts), fc); gm_clean(cut(env_goal(goal), 120), gc); for c in sl { if c == 31 { sc.append(", "); } else { sc.push(c); } } gm_p("last.tsv", jp); format(jn, time_ns() / 1000000000, "\t", gc, "\t", r.end, "\t", sc, "\t", fc, "\n"); write_file(jp, jn); }
 	var shown = 0;
 	for s in steps { if s.sent || sent == 0 { shown++; } }
 	var k = 0;
 	for s in steps {
 		if !(s.sent || sent == 0) { continue; }
 		k++;
-		if k + 7 <= shown { continue; }
-		r.log.append("> "); r.log.append(s.cmd); r.log.push('\n'); r.log.append(cut(s.obs, 477)); r.log.push('\n');
+		r.log.append("> "); r.log.append(s.cmd); r.log.push('\n'); r.log.append(cut(s.obs, if k + 7 <= shown { 97 } else { 477 })); r.log.push('\n');
 	}
 }
 fn env_report(r Run&, goal const byte[:], url const byte[:], out byte[>..]&) {
 	if r.log.len == 0 { return; }
 	var u byte[>..] = [];
-	u.append("GOAL: "); u.append(goal); u.append("\nENDED: "); u.append(r.end); u.append("\nSTATE NOTES: "); u.append(r.state); u.append("\nACTIONS AND REPLIES:\n"); u.append(r.log);
+	u.append("GOAL: "); u.append(goal); u.append("\nENDED: "); u.append(r.end); u.append("\nRUN FACTS:\n"); u.append(r.facts); u.append("STATE NOTES: "); u.append(r.state); u.append("\nACTIONS AND REPLIES:\n"); u.append(r.log);
 	var raw byte[>..] = [];
 	if llm_step(url, ENV_REPORT, u, raw, "", "0.5") { unjson(raw, out); }
 }

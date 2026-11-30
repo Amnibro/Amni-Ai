@@ -1,0 +1,15 @@
+# Haven game loop v1
+
+Goal: Adam and Ami play a channel game the way a person would: read help, open the menus, spend their energy on earning actions, and report what really happened.
+
+- [x] Reproduce from the live transcript: no help read, no earning actions, a false "used both free spins" report, a run cut short by a dropped connection.
+- [x] `helium/env/base.amni`: `llm_step` split into `llm_body` and `llm_take` so the game loop can run the same request without blocking.
+- [x] `helium/env/core.amni`: non-blocking step thinking that services the socket; cache-ordered step prompt; asker-named, past-success and probe commands allowed; path tokens rejected; late replies and edits attached to their action; RUN FACTS board; last-run record per game; done guard; page, repeat, stale and mute guards; refused list and unopened-menu list in each step; guess budget of three.
+- [x] `helium/haven_angel.amni`: command-only replies routed through the game loop; RUN FACTS and the latest actions in the tool result; last-run record in the chat prompt; sharper "should have played" check; sent commands passed to the grader.
+- [x] `helium/env/critic.gold`: grader reads `GAME COMMANDS SENT BY act`; `critic_test` 19/19.
+- [x] `--selftest`: 27 fixtures, 0 unreadable, 9 pressable controls.
+- [x] Replay `helium/env/replay_game.jsonl` against `helium/env/havoc_sim.jsonl` (three scenarios from the transcript).
+- [x] Regression replay `helium/env/replay_target.jsonl`.
+- [x] Repair Adam's live Havoc memory (upload path stored as a command, garbled `?stats` arguments).
+- [x] Deploy to adam-angel and ami-angel.
+- [ ] Watch the next live game run in the journal: `env think` times, `env + late reply`, no "connection dropped".
