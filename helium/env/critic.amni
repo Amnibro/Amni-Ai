@@ -1,5 +1,6 @@
 import os;
 import env.base;
+import env.tools;
 import amem.store;
 namespace critic;
 fn norm(t const byte[:]) byte[>..] {
@@ -145,13 +146,35 @@ fn prose(text const byte[:]) byte[>..] {
 	}
 	return out;
 }
+fn split(text const byte[:], talk byte[>..]&, moves byte[>..]&) {
+	var from = 0;
+	for i in text.len + 1 {
+		if (i < text.len && text[i] == '\n') || (i == text.len && from < i) {
+			let line = text[from..i];
+			from = i + 1;
+			if is_command(line) {
+				moves.append(line);
+				moves.push('\n');
+			} else {
+				talk.append(line);
+				talk.push('\n');
+			}
+		}
+	}
+}
 fn ungrounded(reply const byte[:], sources const byte[:], out byte[>..]&) int {
-	let body = prose(reply);
-	let found = figures(body[..]);
-	let src = figures(sources);
+	var talk byte[>..] = [];
+	var moves byte[>..] = [];
+	split(reply, talk, moves);
+	var backing byte[>..] = [];
+	backing.append(sources);
+	backing.append(moves[..]);
+	let bare = prose(talk[..]);
+	let said = figures(bare[..]);
+	let known = figures(backing[..]);
 	var n = 0;
-	for f in found {
-		if grounded(f[..], src) { continue; }
+	for f in said {
+		if grounded(f[..], known) { continue; }
 		if n > 0 { out.append(", "); }
 		out.append(f[..]);
 		n++;
@@ -264,13 +287,30 @@ fn word(res const byte[:], words const byte[:]) const byte[:] {
 	}
 	return "";
 }
-fn grade(url const byte[:], speaker const byte[:], question const byte[:], tools const byte[:], reply const byte[:], out byte[>..]&) {
-	var user byte[>..] = [];
-	user.append("SPEAKER: ");
-	user.append(speaker);
-	user.append("\nQUESTION:\n");
-	user.append(question);
-	user.append("\nTOOLS USED: ");
+fn grade(url const byte[:], speaker const byte[:], question const byte[:], tools const byte[:], reply const byte[:], game bool, out byte[>..]&) {
+	var answer byte[>..] = [];
+	if game {
+		var talk byte[>..] = [];
+		var moves byte[>..] = [];
+		split(reply, talk, moves);
+		let spoken = trim(talk[..]);
+		if spoken.len == 0 {
+			out.append("move");
+			return;
+		}
+		answer.append(spoken);
+		let sent = trim(moves[..]);
+		if sent.len > 0 {
+			answer.append("\nMOVES SENT: ");
+			let rows = split(sent, '\n');
+			for row, i in rows {
+				if i > 0 { answer.append("; "); }
+				answer.append(trim(row));
+			}
+		}
+	} else {
+		answer.append(reply);
+	}
 	let lines = split(tools, '\n');
 	var names const byte[:][>..] = [];
 	for line in lines {
@@ -280,24 +320,34 @@ fn grade(url const byte[:], speaker const byte[:], question const byte[:], tools
 		if end == line.len { continue; }
 		let name = line[2..end];
 		var seen = false;
-		for n in names {
-			if n == name {
+		for g in names {
+			if g == name {
 				seen = true;
 				break;
 			}
 		}
-		if seen { continue; }
-		if names.len > 0 { user.append(", "); }
-		user.append(name);
-		names.push(name);
+		if !seen { names.push(name); }
 	}
+	var user byte[>..] = [];
+	user.append("SPEAKER: ");
+	user.append(speaker);
+	user.append("\nQUESTION:\n");
+	user.append(question);
+	user.append("\nTOOLS USED: ");
 	if names.len == 0 { user.append("none"); }
+	for used, i in names {
+		if i > 0 { user.append(", "); }
+		user.append(used);
+	}
 	user.append("\nREPLY:\n");
-	user.append(reply);
+	user.append(answer[..]);
 	var res byte[>..] = [];
-	if llm_step(url, "You grade one group-chat reply. Reply with one word only: done, partial or none. Judge only delivery, never truth: facts may be newer than you know and code may be in a language you do not know, so never mark a reply down because you doubt it. TOOLS USED lists what the bot ran before replying: web_search and web_fetch look things up on the web, act carries out commands in the game or app in this channel, self_info reads the bot's own setup, none means it ran nothing. done = the reply directly answers the question or gives what was asked (a fact, a name, a number, code, text, or the result of a task it carried out with a tool that does that task), even when it covers a narrower case than asked; a reply that plainly says what it could not get or do and why is also done when it tried with the right tool, or when what was asked is private or something no tool could get. partial = the question asked for several things and the reply gives only some, or it stays vague without the specific thing asked for. none = the reply gives nothing that was asked for: it promises to do it or look it up later, tells them to look it up or run a command themselves, says only that it does not know, says it cannot get something a tool could get without having tried, is only a command or fragment with no answer in it, or the person asked it to do something and it only gives advice or looked things up instead of doing it.", user[..], res, "", "0.0") {
+	if llm_step(url, "You grade one group-chat reply. Reply with one word only: done, partial or none. Judge only delivery, never truth: facts may be newer than you know and code may be in a language you do not know, so never mark a reply down because you doubt it. TOOLS USED lists what the bot ran before replying: web_search and web_fetch look things up on the web, act carries out commands in the game or app in this channel, self_info reads the bot's own setup, none means it ran nothing. MOVES SENT, when present, lists game commands the reply itself sends to a game in this channel; the game carries them out, so they count as doing what they do, never as a fragment. done = the reply directly answers the question or gives what was asked (a fact, a name, a number, code, text, or the result of a task it carried out with a tool that does that task), even when it covers a narrower case than asked; a reply that plainly says what it could not get or do and why is also done when it tried with the right tool, or when what was asked is private or something no tool could get. partial = the question asked for several things and the reply gives only some, or it stays vague without the specific thing asked for. none = the reply gives nothing that was asked for: it promises to do it or look it up later, tells them to look it up or run a command themselves, says only that it does not know, says it cannot get something a tool could get without having tried, is only a command or fragment with no answer in it, or the person asked it to do something and it only gives advice or looked things up instead of doing it.", user[..], res, "", "0.0") {
 		out.append(word(res[..], "done partial none"));
 	}
+}
+fn delivered(g const byte[:]) bool {
+	g.len == 0 || eq_ci(g, "done") || eq_ci(g, "move")
 }
 fn followup(url const byte[:], q const byte[:], reply const byte[:], msg const byte[:]) bool {
 	var user byte[>..] = [];

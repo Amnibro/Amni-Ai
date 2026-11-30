@@ -1,6 +1,7 @@
 # Haven angels: self-graded turns that learn from wins and losses (v1)
 - [x] `helium/env/critic.gold` -> `env/critic.amni`: figures and rounding-aware grounding (code spans skipped), last turn per person (`hold`/`held`), delivery grade, follow-up check, reflection with a veto.
-- [x] `helium/critic_test.gold` -> `critic_test.amni`: 12/12.
+- [x] `helium/critic_test.gold` -> `critic_test.amni`: 18/18.
+- [x] Game commands stay playable: command lines in a game channel are moves (`split`, `delivered`). A move-only reply grades `move` with no judge call and no rewrite, and command figures are never checked as claims.
 - [x] `helium/amem/skills.gold` v2: pitfall kind, wins/losses, `credit`, retirement, recalled keys. `skills_test` 22/22.
 - [x] Grade prompt picked on an 18-case eval against the 27B judge (14/18), seeing tool names but not results. Honest "could not get it" replies pass after trying the right tool or for private things. Lazy no-lookup refusals, bare commands and advice-instead-of-doing fail.
 - [x] Reflection prompt eval: real misses give general lessons; private requests veto or teach "decline plainly". A second check drops lessons that would seek a person's location, identity or contact details, and a vetoed loss costs no skill a loss.

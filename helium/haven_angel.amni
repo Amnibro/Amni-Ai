@@ -551,12 +551,12 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var seen0 byte[>..] = []; seen0.append(sys); seen0.append(convo);
 			keep_links(late, seen0, out);
 			if trim(out).len == 0 { return false; }
-			grade.clear(); critic::grade(env_url, speaker, q, tools_log, out, grade); print(bot_name, " [grade=", grade, "]"); flush_stdout();
-			if grade.len > 0 && !eq_ci(grade, "done") {
+			grade.clear(); critic::grade(env_url, speaker, q, tools_log, out, game, grade); print(bot_name, " [grade=", grade, "]"); flush_stdout();
+			if !critic::delivered(grade) {
 				convo.append(str("\n\n[HARNESS]: That reply does not yet give ", speaker, " what they asked for. The time is up, so call no tools and promise nothing: say in plain sentences what you did, what you found and what is left."));
 				var late2 byte[>..] = []; answer_now(tx, llm_url, sys, convo, convo[sent..], speaker, late2); sent = convo.len;
 				var o2 byte[>..] = []; keep_links(late2, seen0, o2);
-				if trim(o2).len > 0 { out.clear(); out.append(o2); grade.clear(); critic::grade(env_url, speaker, q, tools_log, out, grade); print(bot_name, " [regrade=", grade, "]"); flush_stdout(); }
+				if trim(o2).len > 0 { out.clear(); out.append(o2); grade.clear(); critic::grade(env_url, speaker, q, tools_log, out, game, grade); print(bot_name, " [regrade=", grade, "]"); flush_stdout(); }
 			}
 			fin = true; break;
 		}
@@ -688,8 +688,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			gp = convo.len; convo.append(if tools_log.len > 0 { "\n\n[HARNESS]: These figures in your reply are not in any tool result or message above: " } else { "\n\n[HARNESS]: These figures in your reply are not in any message above, so they come from memory: " }); convo.append(bad); convo.append(if tools_log.len > 0 { ". Use each figure exactly as a result gives it, or leave it out. Reply in plain sentences." } else { ". Look them up before you state them, or leave them out." }); ge = convo.len;
 			continue;
 		}
-		grade.clear(); critic::grade(env_url, speaker, q, tools_log, clean, grade); print(bot_name, " [grade=", grade, "]"); flush_stdout();
-		if grades == 0 && grade.len > 0 && !eq_ci(grade, "done") && !acted && step < 10 {
+		grade.clear(); critic::grade(env_url, speaker, q, tools_log, clean, game, grade); print(bot_name, " [grade=", grade, "]"); flush_stdout();
+		if grades == 0 && !critic::delivered(grade) && !acted && step < 10 {
 			grades = 1;
 			convo.append("\n\n[HARNESS]: That reply does not yet give "); convo.append(speaker); convo.append(" what they asked for. ");
 			convo.append(if ncalls >= 3 && !game { "The tool budget is used, so give your most complete answer from the results above, and do not promise to check anything later." } else if game { "If a tool can get it, call it now (act for anything in this channel); otherwise give your most complete answer from what you already have, in plain sentences." } else { "If a tool can get it, call it now; otherwise give your most complete answer from what you already have, in plain sentences." });
@@ -703,7 +703,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if !fin { return false; }
 	var wrong byte[>..] = []; var bad2 byte[>..] = []; var srcs byte[>..] = []; srcs.append(sys); srcs.append(convo[..gp]); srcs.append(convo[ge..]);
 	if critic::ungrounded(out, srcs, bad2) > 0 { wrong.append("used figures that were not in any result"); }
-	if grade.len > 0 && !eq_ci(grade, "done") { format(wrong, if wrong.len > 0 { "; " } else { "" }, if eq_ci(grade, "partial") { "gave only part of what was asked" } else { "did not give what was asked" }); }
+	if !critic::delivered(grade) { format(wrong, if wrong.len > 0 { "; " } else { "" }, if eq_ci(grade, "partial") { "gave only part of what was asked" } else { "did not give what was asked" }); }
 	if aend.len > 0 && !eq_ci(aend, "done") { format(wrong, if wrong.len > 0 { "; " } else { "" }, "the game run ended with ", aend); }
 	let won = wrong.len == 0;
 	var trail byte[>..] = []; trail.append(tools_log); if alog.len > 0 { format(trail, "game log tail:\n", alog); }

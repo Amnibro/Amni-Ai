@@ -1,4 +1,4 @@
-=== 65ac59fe0a8e9df5
+=== 0ca0758263d05c32
 import env.critic;
 import amem.check;
 fn main() {
@@ -26,6 +26,21 @@ fn main() {
 	var out5 byte[>..] = [];
 	let n5 = critic::ungrounded("Use `for i in 0..10` then ``` x = 42 ``` and 17 more.", "nothing", out5);
 	check::ok("code skipped", n5 == 1 && out5[..] == "17");
+	var out6 byte[>..] = [];
+	let n6 = critic::ungrounded("Buying 12 seeds now.\n?buy seeds 12\n?sell fish 340", "nothing", out6);
+	check::ok("move figures skipped", n6 == 0);
+	var out7 byte[>..] = [];
+	let n7 = critic::ungrounded("You have 5000 coins.\n?shop 2", "nothing", out7);
+	check::ok("talk figure checked", n7 == 1 && out7[..] == "5000");
+	var talk byte[>..] = [];
+	var moves byte[>..] = [];
+	critic::split("Checking.\n?shop 2\n!daily", talk, moves);
+	check::ok("split", talk[..] == "Checking.\n" && moves[..] == "?shop 2\n!daily\n");
+	var verdict byte[>..] = [];
+	critic::grade("http://127.0.0.1:1", "Anthony", "daily", "", "?shop 2\n!daily", true, verdict);
+	check::ok("grade move", verdict[..] == "move");
+	check::ok("delivered", critic::delivered("move") && critic::delivered("Done") && critic::delivered(""));
+	check::ok("not delivered", !critic::delivered("partial") && !critic::delivered("none"));
 	let dir = check::fresh("critic");
 	critic::hold(dir[..], "Anthony", "chat", "who holds the record", "One athlete with 7715.", "skill.a\nskill.b\n");
 	var ctx1 byte[>..] = [];
