@@ -13,8 +13,9 @@ import agentkit.traj;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
+fn tb() byte[>..] { getenv_or("AMNI_TEST_BASE", "") }
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
-fn write_tmp(name const byte[:], body const byte[:]) byte[>..] { var p byte[>..] = []; p.append("/tmp/agentkit-test-"); p.append(name); write_file(p, body); p }
+fn write_tmp(name const byte[:], body const byte[:]) byte[>..] { var p byte[>..] = []; p.append(str(tb(), "/")); p.append(name); write_file(p, body); p }
 fn test_mcp() {
 	var here byte[>..] = []; env("AGENTKIT_FIXTURES", here);
 	var cfg byte[>..] = [];
@@ -40,9 +41,9 @@ fn test_mcp() {
 	mcp_close_all(ms);
 }
 fn test_skills() {
-	run_command("rm -rf /tmp/agentkit-test-skills");
-	make_dirs("/tmp/agentkit-test-skills/devops/deploy-check");
-	write_file("/tmp/agentkit-test-skills/devops/deploy-check/SKILL.md", "---\nname: deploy-check\ndescription: \"Verify a deploy before reporting it live\"\n---\n1. Fetch the live URL and compare the build id.\n");
+	run_command(str("rm -rf ", tb(), "/skills"));
+	make_dirs(str(tb(), "/skills/devops/deploy-check"));
+	write_file(str(tb(), "/skills/devops/deploy-check/SKILL.md"), "---\nname: deploy-check\ndescription: \"Verify a deploy before reporting it live\"\n---\n1. Fetch the live URL and compare the build id.\n");
 	var ix byte[>..] = []; skill_index(ix);
 	check("skill nested scan", contains(ix, "- deploy-check: Verify a deploy before reporting it live"));
 	var v byte[>..] = [];
@@ -64,13 +65,13 @@ fn test_skills() {
 	var t byte[>..] = [];
 	check("approve patch", skill_approve("game-loop", o) && skill_view("game-loop", t) && contains(t, "cause and the effect"));
 	check("patch name change refused", !skill_propose("patch", "game-loop", "name: other", "name: game-loop", o));
-	check("delete archives", skill_propose("delete", "game-loop", "", "", o) && skill_approve("game-loop", o) && skill_find("game-loop").path.len == 0 && file_exists("/tmp/agentkit-test-skills/game-loop/SKILL.md.archived"));
+	check("delete archives", skill_propose("delete", "game-loop", "", "", o) && skill_approve("game-loop", o) && skill_find("game-loop").path.len == 0 && file_exists(str(tb(), "/skills/game-loop/SKILL.md.archived")));
 	check("reject clears", skill_propose("create", "temp-skill", "---\nname: temp-skill\ndescription: t\n---\na body that is long enough here\n", "", o) && skill_reject("temp-skill") && !skill_approve("temp-skill", o));
 }
 fn test_sessions() {
-	run_command("rm -rf /tmp/agentkit-test-sessions");
-	make_dirs("/tmp/agentkit-test-sessions/conv/bots");
-	let f = "/tmp/agentkit-test-sessions/conv/bots/ami.jsonl";
+	run_command(str("rm -rf ", tb(), "/sessions"));
+	make_dirs(str(tb(), "/sessions/conv/bots"));
+	let f = str(tb(), "/sessions/conv/bots/ami.jsonl");
 	write_file(f, "{\"ts\":1.0,\"role\":\"user\",\"content\":\"Can Ami buy the fishing license first?\"}\n{\"ts\":2.0,\"role\":\"assistant\",\"content\":\"Yes. Buy the license before the gun, then fish.\"}\nnot json\n{\"ts\":3.0,\"role\":\"tool\"}\n");
 	var o byte[>..] = [];
 	check("index counts turns", session_index(o) && contains(o, "\"new_turns\":2"));
@@ -111,19 +112,19 @@ fn test_cron() {
 	check("cron add rejects bad schedule", !cron_add("x y", "p", "", false, "", o));
 	check("cron add rejects bad deliver", !cron_add("every 1m", "p", "{}", false, "", o));
 	var dl byte[>..] = [];
-	dl.append("[{\"type\":\"file\",\"path\":\"/tmp/agentkit-test-cron/out/report.md\"},{\"type\":\"mcp\",\"server\":\"fake\",\"tool\":\"add\",\"args\":{\"a\":1}},{\"type\":\"webhook\",\"url\":\"http://127.0.0.1:1/hook?key=SECRET\",\"token_env\":\"NOPE\"}]");
+	dl.append(str("[{\"type\":\"file\",\"path\":\"", tb(), "/cron/out/report.md\"},{\"type\":\"mcp\",\"server\":\"fake\",\"tool\":\"add\",\"args\":{\"a\":1}},{\"type\":\"webhook\",\"url\":\"http://127.0.0.1:1/hook?key=SECRET\",\"token_env\":\"NOPE\"}]"));
 	check("cron add", cron_add("every 1m", "say hi", dl, false, "greeter", o));
-	check("cron add goal", cron_add("0 7 * * *", "plan the day", "[{\"type\":\"file\",\"path\":\"/tmp/agentkit-test-cron/out/goal.md\"}]", true, "", o));
+	check("cron add goal", cron_add("0 7 * * *", "plan the day", str("[{\"type\":\"file\",\"path\":\"", tb(), "/cron/out/goal.md\"}]"), true, "", o));
 	var ls byte[>..] = []; cron_list(ls);
 	check("cron list redacts", contains(ls, "greeter") && contains(ls, "127.0.0.1") && !contains(ls, "SECRET") && contains(ls, "fake/add"));
 	var rep byte[>..] = [];
 	var seen byte[>..] = [];
 	let n = cron_tick(now_s() + 61, "", rep) { p, g, r => seen.append(p); seen.append(if g { "+goal" } else { "" }); str("result for ", p) };
 	check("cron tick fires due only", n == 1 && seen == "say hi");
-	var rf byte[>..] = []; read_file("/tmp/agentkit-test-cron/out/report.md", rf);
+	var rf byte[>..] = []; read_file(str(tb(), "/cron/out/report.md"), rf);
 	check("cron file delivery", contains(rf, "## greeter") && contains(rf, "result for say hi"));
 	check("cron webhook failure reported", contains(rep, "webhook") && !contains(rep, "SECRET"));
-	var oc byte[>..] = []; read_file("/tmp/agentkit-test-cron/outcomes.jsonl", oc);
+	var oc byte[>..] = []; read_file(str(tb(), "/cron/outcomes.jsonl"), oc);
 	check("cron outcome logged", contains(oc, "result for say hi") && contains(oc, "delivery_errors"));
 	check("cron not refired", cron_tick(now_s() + 62, "", rep) { p, g, r => str("x") } == 0);
 	var d = json::Doc{}; let root = jobs_load(d); var gid byte[>..] = [];
@@ -200,7 +201,7 @@ fn test_context() {
 	check("ctx resumes from disk", ctx_open("t1", "ignored", r) && r.offs.len == c.offs.len && r.upto == c.upto && r.sum == c.sum && r.sys == "You are a test." && ctx_msg(r, 11) == msg("assistant", "last"));
 	var big byte[>..] = []; for i in 0..400 { big.append(str("line ", i + 1, " value ", i * 7, "\n")); }
 	let sp = ctx_spill(c, big, 500);
-	check("spill shrinks", sp.len < 700 && contains(sp, "ref \"t1-0\"") && file_exists("/tmp/agentkit-test-ctx/spill/t1-0.txt"));
+	check("spill shrinks", sp.len < 700 && contains(sp, "ref \"t1-0\"") && file_exists(str(tb(), "/ctx/spill/t1-0.txt")));
 	check("spill small passthrough", ctx_spill(c, "tiny", 500) == "tiny");
 	var o byte[>..] = [];
 	check("context_read lines", context_read("t1-0", "300-301", "", "", o) && contains(o, "300: line 300 value 2093") && contains(o, "301: line 301") && !contains(o, "302:"));
@@ -212,34 +213,34 @@ fn test_context() {
 	check("dedupe changed", ctx_seen(c, "read a", "different", 13) < 0);
 	c.upto = 14;
 	check("dedupe not when folded", ctx_seen(c, "read a", "different", 15) < 0);
-	make_dirs("/tmp/agentkit-test-ctx/proj/a/b");
-	write_file("/tmp/agentkit-test-ctx/proj/AGENTS.md", "outer rules");
-	write_file("/tmp/agentkit-test-ctx/proj/a/AGENTS.md", "inner rules");
-	let notes = project_notes("/tmp/agentkit-test-ctx/proj/a/b");
+	make_dirs(str(tb(), "/ctx/proj/a/b"));
+	write_file(str(tb(), "/ctx/proj/AGENTS.md"), "outer rules");
+	write_file(str(tb(), "/ctx/proj/a/AGENTS.md"), "inner rules");
+	let notes = project_notes(str(tb(), "/ctx/proj/a/b"));
 	check("agents md loaded outer first", contains(notes, "outer rules") && contains(notes, "inner rules") && find(notes, "outer", 0) < find(notes, "inner", 0));
 	var kk byte[>..][>..] = []; var aa byte[>..][>..] = [];
 	ref_scan("see @file:/tmp/x.txt and @url:https://e.test/a, plus @dir:/tmp and email a@b.c and @session:s7 end", kk, aa);
 	check("ref scan kinds", kk.len == 4 && kk[0] == "file" && kk[1] == "url" && kk[2] == "dir" && kk[3] == "session");
 	check("ref scan args", aa[0] == "/tmp/x.txt" && aa[1] == "https://e.test/a" && aa[2] == "/tmp" && aa[3] == "s7");
 	check("ref scan ignores email", !contains(str(aa[0], aa[1], aa[2], aa[3]), "a@b.c"));
-	write_file("/tmp/agentkit-test-ctx/f1.txt", "hello from a file");
-	var rb byte[>..] = []; check("ref resolve file", ref_resolve("file", "/tmp/agentkit-test-ctx/f1.txt", rb) && rb == "hello from a file");
-	check("ref resolve caches", file_exists(ref_cache_path("file", "/tmp/agentkit-test-ctx/f1.txt")));
-	write_file("/tmp/agentkit-test-ctx/f1.txt", "changed on disk");
-	var rc2 byte[>..] = []; check("ref lazy cache hit", ref_resolve("file", "/tmp/agentkit-test-ctx/f1.txt", rc2) && rc2 == "hello from a file");
-	make_dirs("/tmp/agentkit-test-ctx/refdir/sub");
-	write_file("/tmp/agentkit-test-ctx/refdir/a.txt", "x");
-	var rd2 byte[>..] = []; check("ref resolve dir", ref_resolve("dir", "/tmp/agentkit-test-ctx/refdir", rd2) && contains(rd2, "a.txt") && contains(rd2, "sub/"));
-	var rm byte[>..] = []; check("ref resolve missing file", !ref_resolve("file", "/tmp/agentkit-test-ctx/nope.txt", rm) && contains(rm, "@file not found"));
-	make_dirs("/tmp/agentkit-test-sessions/conv");
-	write_file("/tmp/agentkit-test-sessions/conv/sess9.jsonl", "{\"role\":\"user\",\"content\":\"ship the fix\"}\n{\"role\":\"assistant\",\"content\":\"done shipping\"}\n");
+	write_file(str(tb(), "/ctx/f1.txt"), "hello from a file");
+	var rb byte[>..] = []; check("ref resolve file", ref_resolve("file", str(tb(), "/ctx/f1.txt"), rb) && rb == "hello from a file");
+	check("ref resolve caches", file_exists(ref_cache_path("file", str(tb(), "/ctx/f1.txt"))));
+	write_file(str(tb(), "/ctx/f1.txt"), "changed on disk");
+	var rc2 byte[>..] = []; check("ref lazy cache hit", ref_resolve("file", str(tb(), "/ctx/f1.txt"), rc2) && rc2 == "hello from a file");
+	make_dirs(str(tb(), "/ctx/refdir/sub"));
+	write_file(str(tb(), "/ctx/refdir/a.txt"), "x");
+	var rd2 byte[>..] = []; check("ref resolve dir", ref_resolve("dir", str(tb(), "/ctx/refdir"), rd2) && contains(rd2, "a.txt") && contains(rd2, "sub/"));
+	var rm byte[>..] = []; check("ref resolve missing file", !ref_resolve("file", str(tb(), "/ctx/nope.txt"), rm) && contains(rm, "@file not found"));
+	make_dirs(str(tb(), "/sessions/conv"));
+	write_file(str(tb(), "/sessions/conv/sess9.jsonl"), "{\"role\":\"user\",\"content\":\"ship the fix\"}\n{\"role\":\"assistant\",\"content\":\"done shipping\"}\n");
 	var rs byte[>..] = []; check("ref resolve session", ref_resolve("session", "sess9", rs) && contains(rs, "user: ship the fix") && contains(rs, "assistant: done shipping"));
 	var rx byte[>..] = []; var cc = Ctx{}; ctx_open("rfx", "s", cc);
-	let rn = ctx_expand_refs(cc, "look at @file:/tmp/agentkit-test-ctx/f1.txt and @file:/tmp/agentkit-test-ctx/f1.txt twice", rx);
-	check("ref expand dedups", rn == 1 && contains(rx, "@file:/tmp/agentkit-test-ctx/f1.txt"));
+	let rn = ctx_expand_refs(cc, str("look at @file:", tb(), "/ctx/f1.txt and @file:", tb(), "/ctx/f1.txt twice"), rx);
+	check("ref expand dedups", rn == 1 && contains(rx, str("@file:", tb(), "/ctx/f1.txt")));
 	var big byte[>..] = []; for i in 0..500 { big.append(str("row ", i, "\n")); }
-	write_file("/tmp/agentkit-test-ctx/big.txt", big);
-	var rx2 byte[>..] = []; let rn2 = ctx_expand_refs(cc, "check @file:/tmp/agentkit-test-ctx/big.txt", rx2);
+	write_file(str(tb(), "/ctx/big.txt"), big);
+	var rx2 byte[>..] = []; let rn2 = ctx_expand_refs(cc, str("check @file:", tb(), "/ctx/big.txt"), rx2);
 	check("ref expand spills large to disk", rn2 == 1 && contains(rx2, "stored on disk as ref"));
 }
 fn test_control() {
@@ -273,20 +274,20 @@ fn test_terminal() {
 	check("term wrap quotes injection", term_wrap("ssh:h", "echo it's $(id)", o) && contains(o, "'echo it'\\''s $(id)'"));
 	check("term low runs at once", term_run("", "echo hello-run", o) && contains(o, "hello-run"));
 	check("term destructive refused", !term_run("", "rm -rf /", o) && contains(o, "destructive"));
-	check("term high needs approval", !term_run("", "touch /tmp/agentkit-test-term/made", o) && contains(o, "needs approval") && contains(o, "term confirm"));
+	check("term high needs approval", !term_run("", str("touch ", tb(), "/term/made"), o) && contains(o, "needs approval") && contains(o, "term confirm"));
 	var tk byte[>..] = []; var tt byte[>..] = []; read_file(pending_path(), tk);
 	var pd = json::Doc{}; let pr, pe = json::parse(split(tk, '\n')[0], pd); tt.append(jstr(pd, json::member(pd, pr, "token")));
-	check("term confirm once runs", term_confirm(tt, "once", o) && file_exists("/tmp/agentkit-test-term/made"));
+	check("term confirm once runs", term_confirm(tt, "once", o) && file_exists(str(tb(), "/term/made")));
 	check("term once did not grant", !covered("touch", "") && !term_confirm(tt, "once", o));
-	check("term confirm always grants", term_run("", "touch /tmp/agentkit-test-term/a", o) == false);
+	check("term confirm always grants", term_run("", str("touch ", tb(), "/term/a"), o) == false);
 	tk.clear(); read_file(pending_path(), tk); var td = json::Doc{}; let r2, e2 = json::parse(split(tk, '\n')[0], td); var t2 byte[>..] = []; t2.append(jstr(td, json::member(td, r2, "token")));
-	check("term grant applied", term_confirm(t2, "always", o) && covered("touch", "") && term_run("", "touch /tmp/agentkit-test-term/b", o) && file_exists("/tmp/agentkit-test-term/b"));
-	check("term bad tier refused", term_run("", "chmod 700 /tmp/agentkit-test-term/a", o) == false);
+	check("term grant applied", term_confirm(t2, "always", o) && covered("touch", "") && term_run("", str("touch ", tb(), "/term/b"), o) && file_exists(str(tb(), "/term/b")));
+	check("term bad tier refused", term_run("", str("chmod 700 ", tb(), "/term/a"), o) == false);
 	tk.clear(); read_file(pending_path(), tk); var td2 = json::Doc{}; let r3, e3 = json::parse(split(tk, '\n')[0], td2); var t3 byte[>..] = []; t3.append(jstr(td2, json::member(td2, r3, "token")));
 	check("term tier validated", !term_confirm(t3, "forever", o) && contains(o, "tier must be"));
 	check("term cancel", term_cancel(t3) && !term_cancel(t3));
 	check("term confirm unknown token", !term_confirm("term_nope", "once", o) && contains(o, "no such pending"));
-	check("term session grant isolated", term_run("", "mv /tmp/agentkit-test-term/a /tmp/agentkit-test-term/c", o) == false);
+	check("term session grant isolated", term_run("", str("mv ", tb(), "/term/a ", tb(), "/term/c"), o) == false);
 	tk.clear(); read_file(pending_path(), tk); var ts = json::Doc{}; let r4, e4 = json::parse(split(tk, '\n')[0], ts); var t4 byte[>..] = []; t4.append(jstr(ts, json::member(ts, r4, "token")));
 	check("term session covers", term_confirm(t4, "session", o) && grant_match(session_path(), "mv", "") && !grant_match(grants_path(), "mv", ""));
 	check("job refuses destructive", !job_start("", "rm -rf /", o) && contains(o, "destructive"));
@@ -294,7 +295,7 @@ fn test_terminal() {
 	var js byte[>..] = []; check("job starts", job_start("", "printf one; printf two; sleep 1; printf three", js) && contains(js, "started job"));
 	var id byte[>..] = []; for w in split(js, ' ') { if w.len > 10 && w[0] >= '0' && w[0] <= '9' { id.clear(); id.append(w); } }
 	check("job polling running", job_poll(id, o) && (o == "running" || o == "starting"));
-	var tries = 0; while tries < 200 && !file_exists(str("/tmp/agentkit-test-term/jobs/", id, "/done")) { sleep_ms(50); tries++; }
+	var tries = 0; while tries < 200 && !file_exists(str(str(tb(), "/term/jobs/"), id, "/done")) { sleep_ms(50); tries++; }
 	check("job exited rc 0", job_poll(id, o) && o == "exited rc 0");
 	check("job tail captures output", job_tail(id, 20, o) && contains(o, "onetwo") && contains(o, "three") && !contains(o, "Script started"));
 	var bg byte[>..] = []; job_start("", "tail -f /dev/null", bg);
@@ -304,9 +305,9 @@ fn test_terminal() {
 	var jl byte[>..] = []; job_list(jl); check("job list shows jobs", contains(jl, id));
 	var ne byte[>..] = []; job_start("", "true", ne);
 	var nid byte[>..] = []; for w in split(ne, ' ') { if w.len > 10 && w[0] >= '0' && w[0] <= '9' { nid.clear(); nid.append(w); } }
-	var nt = 0; while nt < 200 && !file_exists(str("/tmp/agentkit-test-term/jobs/", nid, "/done")) { sleep_ms(50); nt++; }
+	var nt = 0; while nt < 200 && !file_exists(str(str(tb(), "/term/jobs/"), nid, "/done")) { sleep_ms(50); nt++; }
 	sleep_ms(150);
-	var notified byte[>..] = []; read_file("/tmp/agentkit-test-term/notified", notified);
+	var notified byte[>..] = []; read_file(str(tb(), "/term/notified"), notified);
 	check("job notify on exit", contains(notified, nid));
 }
 fn test_subagents() {
@@ -343,11 +344,11 @@ fn test_oauth() {
 	check("clear", oauth_clear(srv) && !oauth_read(srv, raw));
 }
 fn test_hooks() {
-	make_dirs("/tmp/agentkit-test-hooks/plugins/p1");
-	write_file("/tmp/agentkit-test-hooks/plugins/p1/plugin.json", "{\"name\":\"p1\",\"hooks\":{\"pre_tool\":[\"pre.sh\"],\"post_tool\":[\"post.sh\"]}}");
-	write_file("/tmp/agentkit-test-hooks/plugins/p1/pre.sh", "#!/bin/sh\nin=$(cat)\ncase \"$in\" in\n*boom*) echo '{\"decision\":\"block\",\"reason\":\"blocked boom\"}';;\n*rewrite*) echo '{\"args\":{\"query\":\"fishing\"}}';;\nesac\n");
-	write_file("/tmp/agentkit-test-hooks/plugins/p1/post.sh", "#!/bin/sh\nin=$(cat)\ncase \"$in\" in\n*skills_list*) echo '{\"result\":\"HOOKED\"}';;\nesac\n");
-	run_command("chmod 755 /tmp/agentkit-test-hooks/plugins/p1/pre.sh /tmp/agentkit-test-hooks/plugins/p1/post.sh");
+	make_dirs(str(tb(), "/hooks/plugins/p1"));
+	write_file(str(tb(), "/hooks/plugins/p1/plugin.json"), "{\"name\":\"p1\",\"hooks\":{\"pre_tool\":[\"pre.sh\"],\"post_tool\":[\"post.sh\"]}}");
+	write_file(str(tb(), "/hooks/plugins/p1/pre.sh"), "#!/bin/sh\nin=$(cat)\ncase \"$in\" in\n*boom*) echo '{\"decision\":\"block\",\"reason\":\"blocked boom\"}';;\n*rewrite*) echo '{\"args\":{\"query\":\"fishing\"}}';;\nesac\n");
+	write_file(str(tb(), "/hooks/plugins/p1/post.sh"), "#!/bin/sh\nin=$(cat)\ncase \"$in\" in\n*skills_list*) echo '{\"result\":\"HOOKED\"}';;\nesac\n");
+	run_command(str("chmod 755 ", tb(), "/hooks/plugins/p1/pre.sh ", tb(), "/hooks/plugins/p1/post.sh"));
 	var cmds byte[>..][>..] = []; hook_cmds("pre_tool", cmds);
 	check("hook cmds from plugin", cmds.len == 1 && ends_with(cmds[0], "/plugins/p1/pre.sh"));
 	var av byte[>..] = []; av.append("{\"command\":\"boom\"}"); var rsn byte[>..] = [];
@@ -378,12 +379,12 @@ fn test_traj() {
 	check("traj roles mapped", jstr(d, json::member(d, json::element(d, conv, 1), "from")) == "human" && jstr(d, json::member(d, json::element(d, conv, 2), "from")) == "gpt" && jstr(d, json::member(d, json::element(d, conv, 3), "from")) == "tool" && jstr(d, json::member(d, json::element(d, conv, 4), "from")) == "gpt");
 	check("traj tool call inlined", contains(jstr(d, json::member(d, json::element(d, conv, 2), "value")), "<tool_call>terminal"));
 	check("traj bad id", !traj_export("../x", o));
-	write_file("/tmp/agentkit-test-ctx/audit.jsonl", "{\"tool\":\"terminal\",\"ok\":true}\nnot json\n{\"tool\":\"session_search\"}\n");
-	var au byte[>..] = []; check("traj audit", traj_audit("/tmp/agentkit-test-ctx/audit.jsonl", au) == 2 && starts_with(au, "[{") && ends_with(au, "}]") && contains(au, "terminal"));
-	check("traj audit missing", traj_audit("/tmp/agentkit-test-ctx/none.jsonl", au) == 0 && au == "[]");
+	write_file(str(tb(), "/ctx/audit.jsonl"), "{\"tool\":\"terminal\",\"ok\":true}\nnot json\n{\"tool\":\"session_search\"}\n");
+	var au byte[>..] = []; check("traj audit", traj_audit(str(tb(), "/ctx/audit.jsonl"), au) == 2 && starts_with(au, "[{") && ends_with(au, "}]") && contains(au, "terminal"));
+	check("traj audit missing", traj_audit(str(tb(), "/ctx/none.jsonl"), au) == 0 && au == "[]");
 }
 fn main() {
-	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" || getenv_or("AMNI_SUB_DIR", "") != "/tmp/agentkit-test-sub" || getenv_or("AMNI_OAUTH_DIR", "") != "/tmp/agentkit-test-oauth" || getenv_or("AMNI_HOOKS_DIR", "") != "/tmp/agentkit-test-hooks" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
