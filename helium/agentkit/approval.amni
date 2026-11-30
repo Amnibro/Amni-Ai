@@ -1,0 +1,4 @@
+import os;
+import agentkit.sys;
+fn appr_mode() byte[>..] { var o byte[>..] = []; o.append(getenv_or("AMNI_APPROVAL", "on-request")); o }
+fn appr_decide(risk const byte[:]) byte[>..] { let m = appr_mode(); var o byte[>..] = []; if risk == "refuse" { o.append("deny"); return o; } if risk == "low" || m[..] == "auto" { o.append("allow"); return o; } if m[..] == "never" { o.append("deny"); return o; } o.append("ask"); o }

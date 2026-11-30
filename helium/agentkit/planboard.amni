@@ -1,0 +1,7 @@
+import os;
+import agentkit.sys;
+fn pb_file() byte[>..] { var o byte[>..] = []; o.append(getenv_or("AMNI_PLAN_FILE", "")); if o.len == 0 { o.clear(); o.append(home_path(".local/share/amni/plan.tsv")); } o }
+fn pb_add(text const byte[:]) { let p = pb_file(); make_dirs(parent_dir(p[..])); var l byte[>..] = []; l.append("todo\t"); for c in text { l.push(if c == '\n' || c == '\t' { ' ' } else { c }); } l.push('\n'); append_file(p[..], l[..]); }
+fn pb_list(out byte[>..]&) { let p = pb_file(); var t byte[>..] = []; if !read_file(p[..], t) { return; } var i = 1; for ln in split(t, '\n') { if ln.len == 0 { continue; } let tab = find(ln, "\t", 0); if tab < 0 { continue; } let st = ln[..tab]; out.append(str(i, ". [", if st == "done" { "x" } else { " " }, "] ", ln[tab + 1..], "\n")); i++; } }
+fn pb_done(n int, out byte[>..]&) bool { let p = pb_file(); var t byte[>..] = []; if !read_file(p[..], t) { out.append("no plan"); return false; } var nw byte[>..] = []; var i = 1; var hit = false; for ln in split(t, '\n') { if ln.len == 0 { continue; } let tab = find(ln, "\t", 0); let tx = if tab >= 0 { ln[tab + 1..] } else { ln[..] }; if i == n { nw.append("done\t"); nw.append(tx); hit = true; } else { nw.append(ln); } nw.push('\n'); i++; } write_file_atomic(p[..], nw[..]); if !hit { out.append("no such step"); } hit }
+fn pb_clear() { let p = pb_file(); delete_file(p[..]); }
