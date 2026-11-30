@@ -1,0 +1,22 @@
+import os;
+import agentkit.sys;
+fn ci_isid0(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+fn ci_isid(c byte) bool { ci_isid0(c) || (c >= '0' && c <= '9') }
+fn ci_defkw(s const byte[:]) bool { s == "fn" || s == "def" || s == "class" || s == "struct" || s == "func" || s == "function" || s == "type" || s == "interface" || s == "enum" || s == "trait" || s == "impl" || s == "const" || s == "let" || s == "var" }
+fn ci_mod(s const byte[:]) bool { s == "pub" || s == "static" || s == "async" || s == "export" || s == "public" || s == "private" || s == "final" || s == "mut" }
+fn ci_push(list byte[>..][>..]&, w const byte[:]) { var t byte[>..] = []; t.append(w); list.push(copy(t)); }
+fn ci_scan(src const byte[:], defs byte[>..][>..]&, refs byte[>..][>..]&) {
+	var i = 0; let n = src.len; var pending = false;
+	while i < n {
+		let c = src[i];
+		if c == '/' && i + 1 < n && src[i + 1] == '/' { while i < n && src[i] != '\n' { i++; } continue; }
+		if c == '#' { while i < n && src[i] != '\n' { i++; } continue; }
+		if c == '/' && i + 1 < n && src[i + 1] == '*' { i += 2; while i + 1 < n && !(src[i] == '*' && src[i + 1] == '/') { i++; } i += 2; continue; }
+		if c == '"' || c == '\'' || c == '`' { let q = c; i++; while i < n && src[i] != q { if src[i] == '\\' { i++; } i++; } i++; continue; }
+		if ci_isid0(c) { let st = i; while i < n && ci_isid(src[i]) { i++; } let w = src[st..i]; if ci_defkw(w) { pending = true; continue; } if ci_mod(w) { continue; } if pending { ci_push(defs, w); pending = false; } else { ci_push(refs, w); } continue; }
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' { i++; continue; }
+		pending = false; i++;
+	}
+}
+fn ci_has(list byte[>..][>..]&, name const byte[:]) bool { for e in list { if e[..] == name { return true; } } false }
+fn ci_count(list byte[>..][>..]&, name const byte[:]) int { var k = 0; for e in list { if e[..] == name { k++; } } k }
