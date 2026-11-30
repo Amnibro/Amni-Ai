@@ -36,10 +36,12 @@ fn main() {
 	critic::split("Checking.\n?shop 2\n!daily", talk, moves);
 	check::ok("split", talk[..] == "Checking.\n" && moves[..] == "?shop 2\n!daily\n");
 	var verdict byte[>..] = [];
-	critic::grade("http://127.0.0.1:1", "Anthony", "daily", "", "?shop 2\n!daily", true, verdict);
-	check::ok("grade move", verdict[..] == "move");
+	var why byte[>..] = [];
+	critic::grade("http://127.0.0.1:1", "Anthony", "Adam", "daily", "", "?shop 2\n!daily", true, verdict, why);
+	check::ok("grade move", verdict[..] == "move" && why.len == 0);
 	check::ok("delivered", critic::delivered("move") && critic::delivered("Done") && critic::delivered(""));
 	check::ok("not delivered", !critic::delivered("partial") && !critic::delivered("none"));
+	check::ok("rank", critic::rank("done") == 2 && critic::rank("Partial") == 1 && critic::rank("none") == 0);
 	let dir = check::fresh("critic");
 	critic::hold(dir[..], "Anthony", "chat", "who holds the record", "One athlete with 7715.", "skill.a\nskill.b\n");
 	var ctx1 byte[>..] = [];
