@@ -37,7 +37,7 @@ Delivery is a JSON array of targets, so any channel with an MCP server works wit
 - `{"type":"mcp","server":"...","tool":"...","args":{...},"text_arg":"text"}` calls an MCP tool with the result
 - `{"type":"stdout"}`
 
-Listings show target types and hosts only. A goal job loops worker then judge: the judge answers JSON `{done, reason, next}` under a schema, and the worker gets the reason and next step until done or `max_rounds` (default 7).
+Listings show target types and hosts only. Cron jobs and goals run through the tool loop below, so they can use MCP, skills and session search. A goal job loops worker then judge, and the judge sees the tool calls and results as evidence: the judge answers JSON `{done, reason, next}` under a schema, and the worker gets the reason and next step until done or `max_rounds` (default 7).
 
 - `agentkit cron add <schedule> <prompt> [deliver-json] [goal] [label]`
 - `agentkit cron list | next <schedule> | remove|enable|disable <id> | run <id> | tick`

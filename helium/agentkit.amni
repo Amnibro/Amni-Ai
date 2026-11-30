@@ -52,8 +52,8 @@ fn cmd_sessions() int {
 	if arg_or(5, "") == "summary" { var sm byte[>..] = []; if session_summary(llm_url(), arg_or(3, ""), o, sm) { print(sm); return 0; } return fail(sm); }
 	print(o); 0
 }
-fn worker(task const byte[:]) byte[>..] { var o byte[>..] = []; if !llm_chat(llm_url(), "You are a capable assistant working autonomously. Do the task completely and give the result.", task, "", o) { return str("error: ", o); } o }
-fn run_job(prompt const byte[:], goal bool, rounds int) byte[>..] { if !goal { return worker(prompt); } var o byte[>..] = []; goal_run(llm_url(), prompt, rounds, o) { t => worker(t) }; o }
+fn worker(task const byte[:], tr byte[>..]&) byte[>..] { var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); let st, sok = parse_int(getenv_or("AMNI_TOOL_STEPS", "7")); var o byte[>..] = []; let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously. Use tools when they help, do the task completely and give the result."), task, ms, if sok && st > 0 { st } else { 7 }, tr, o); mcp_close_all(ms); if ok { o } else { str("error: ", o) } }
+fn run_job(prompt const byte[:], goal bool, rounds int) byte[>..] { var tr byte[>..] = []; if !goal { return worker(prompt, tr); } var o byte[>..] = []; goal_run(llm_url(), prompt, rounds, o) { t, ev => worker(t, ev) }; o }
 fn cmd_cron() int {
 	let sub = arg_or(2, "list");
 	var o byte[>..] = [];
@@ -72,17 +72,13 @@ fn cmd_cron() int {
 fn cmd_goal() int {
 	let r, rok = parse_int(arg_or(3, "7"));
 	var o byte[>..] = [];
-	let done = goal_run(llm_url(), arg_or(2, ""), if rok && r > 0 { r } else { 7 }, o) { t => worker(t) };
+	let done = goal_run(llm_url(), arg_or(2, ""), if rok && r > 0 { r } else { 7 }, o) { t, ev => worker(t, ev) };
 	print(o); if done { 0 } else { 2 }
 }
 fn cmd_chat() int {
-	var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms);
-	let st, sok = parse_int(getenv_or("AMNI_TOOL_STEPS", "7"));
-	var tr byte[>..] = []; var o byte[>..] = [];
-	let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a capable assistant. Use tools when they help, then answer plainly."), arg_or(2, ""), ms, if sok && st > 0 { st } else { 7 }, tr, o);
-	mcp_close_all(ms);
+	var tr byte[>..] = []; let o = worker(arg_or(2, ""), tr);
 	if arg_or(3, "") == "trace" { write_stderr(tr); }
-	if ok { print(o); 0 } else { fail(o) }
+	if starts_with(o, "error: ") { fail(o[7..]) } else { print(o); 0 }
 }
 fn main() {
 	let cmd = arg_or(1, "");

@@ -175,10 +175,11 @@ fn goal_run<F>(url const byte[:], goal const byte[:], max_rounds int, out byte[>
 	var done = false; var rounds = 0;
 	while !done && rounds < max_rounds {
 		rounds++;
-		answer = F(task);
-		var ju byte[>..] = []; ju.append("GOAL:\n"); ju.append(goal); ju.append("\n\nLATEST RESPONSE:\n"); ju.append(cut_utf8(answer, 6000));
+		var ev byte[>..] = [];
+		answer = F(task, ev);
+		var ju byte[>..] = []; ju.append("GOAL:\n"); ju.append(goal); ju.append("\n\nLATEST RESPONSE:\n"); ju.append(cut_utf8(answer, 6000)); if ev.len > 0 { ju.append("\n\nEVIDENCE (tool calls the worker made, with results):\n"); ju.append(cut_utf8(ev, 4000)); }
 		var jv byte[>..] = [];
-		if !llm_chat(url, "You judge whether the latest response fully achieves the goal. Reply only JSON {\"done\":bool,\"reason\":\"one line\",\"next\":\"the single most useful next step, empty when done\"}. Be strict: claims without evidence are not done.", ju, judge_schema(), jv) { reason.clear(); reason.append(jv); break; }
+		if !llm_chat(url, "You judge whether the latest response fully achieves the goal. Reply only JSON {\"done\":bool,\"reason\":\"one line\",\"next\":\"the single most useful next step, empty when done\"}. Be strict: claims without evidence are not done, and tool results in EVIDENCE count as evidence.", ju, judge_schema(), jv) { reason.clear(); reason.append(jv); break; }
 		done = judge_parse(jv, reason, next);
 		task.clear(); task.append(goal); task.append("\n\nYour previous attempt:\n"); task.append(cut_utf8(answer, 3000)); task.append("\n\nA reviewer says it is not done yet: "); task.append(reason); task.append("\nNext step: "); task.append(next); task.append("\nContinue and give the complete updated result.");
 	}
