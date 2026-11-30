@@ -1,0 +1,33 @@
+import os;
+import agentkit.sys;
+import agentkit.mcp;
+import agentkit.terminal;
+import agentkit.tools;
+fn voice_tmp(tag const byte[:], ext const byte[:]) byte[>..] { str(getenv_or("TMPDIR", "/tmp"), "/amni-", tag, "-", time_ns(), ext) }
+fn voice_fill(tmpl const byte[:], infile const byte[:], outfile const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < tmpl.len { if i + 4 <= tmpl.len && tmpl[i..i + 4] == "{in}" { o.append(infile); i += 4; } else if i + 5 <= tmpl.len && tmpl[i..i + 5] == "{out}" { o.append(outfile); i += 5; } else { o.push(tmpl[i]); i++; } }
+	o
+}
+fn voice_stt(audio const byte[:], out byte[>..]&) bool {
+	let tmpl = getenv_or("AMNI_STT_CMD", ""); if tmpl.len == 0 { out.append("no AMNI_STT_CMD configured"); return false; }
+	if !file_exists(audio) { out.append("no such audio file"); return false; }
+	let of = voice_tmp("stt", ".txt"); let cmd = voice_fill(tmpl, audio, of);
+	let rc = run_command(str("sh -c ", shq(cmd), " > ", shq(of), " 2>/dev/null"));
+	if rc != 0 { delete_file(of); out.append("stt command failed"); return false; }
+	read_file(of, out); delete_file(of); var tr byte[>..] = []; tr.append(trim(out[..])); out.clear(); out.append(tr); true
+}
+fn voice_tts(text const byte[:], outpath const byte[:], out byte[>..]&) bool {
+	let tmpl = getenv_or("AMNI_TTS_CMD", ""); if tmpl.len == 0 { out.append("no AMNI_TTS_CMD configured"); return false; }
+	let tf = voice_tmp("tts", ".txt"); write_file(tf, text); let cmd = voice_fill(tmpl, tf, outpath);
+	let rc = run_command(str("sh -c ", shq(cmd), " < ", shq(tf), " 2>/dev/null")); delete_file(tf);
+	if rc != 0 || !file_exists(outpath) { out.append("tts command failed"); return false; } out.append(str("spoke to ", outpath)); true
+}
+fn voice_turn(audio const byte[:], reply const byte[:], out byte[>..]&) bool {
+	var txt byte[>..] = []; if !voice_stt(audio, txt) { out.append(txt); return false; }
+	var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); var tr byte[>..] = []; var ans byte[>..] = [];
+	let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a concise voice assistant."), txt[..], ms, 7, str("voice-", time_ns() / 1000), tr, ans); mcp_close_all(ms);
+	if !ok { out.append(str("error: ", ans)); return false; }
+	var so byte[>..] = []; if !voice_tts(ans[..], reply, so) { out.append(so); return false; }
+	out.append(str("heard: ", txt, "\nsaid: ", ans)); true
+}
