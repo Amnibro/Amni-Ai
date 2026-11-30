@@ -205,6 +205,17 @@ fn test_tools() {
 	var pd byte[>..] = []; skill_pending(pd);
 	check("proposal listed pending", contains(pd, "tool-made"));
 	skill_reject("tool-made");
+	check("knowledge and research in tool spec", contains(spec, "\"knowledge\"") && contains(spec, "\"research\""));
+	check("run knowledge add", tool_run(ms, "knowledge", "{\"op\":\"add\",\"entity\":\"Rikku\",\"note\":\"Al Bhed chief of operations\"}", o) && contains(o, "recorded"));
+	check("run knowledge get", tool_run(ms, "knowledge", "{\"op\":\"get\",\"entity\":\"Rikku\"}", o) && contains(o, "Al Bhed chief of operations") && contains(o, "[agent]"));
+	check("run knowledge search", tool_run(ms, "knowledge", "{\"op\":\"search\",\"query\":\"AL BHED\"}", o) && contains(o, "Rikku"));
+	write_file(str(tb(), "/tool-src.txt"), "Amni-AI ships as a single Helium binary.");
+	check("run research cites sources", tool_run(ms, "research", str("{\"question\":\"how is it shipped\",\"sources\":[\"", tb(), "/tool-src.txt\"]}"), o) && contains(o, "Sources:") && contains(o, "the answer is 4"));
+	make_dirs(str(tb(), "/skills/kb/trig-demo"));
+	write_file(str(tb(), "/skills/kb/trig-demo/SKILL.md"), "---\nname: trig-demo\ndescription: \"Trigger demo skill\"\ntriggers: kubernetes, kubectl\n---\nbody long enough here.\n");
+	var sh1 byte[>..] = []; sh1.append(skill_hint("restart my KUBERNETES pod")[..]);
+	check("trigger hint surfaces matching skill", contains(sh1[..], "trig-demo"));
+	check("trigger hint empty on no match", skill_hint("totally unrelated banana").len == 0);
 	mcp_close_all(ms);
 	var oc = Call{}; oc.id.append("call_1"); oc.name.append("mcp_search"); let ob = observation(oc, "result");
 	check("observation format", starts_with(ob, "OBSERVATION (tool_call_id=") && contains(ob, " tool=mcp_search):\nresult"));
