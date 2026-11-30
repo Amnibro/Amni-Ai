@@ -6,6 +6,7 @@ import agentkit.cron;
 import agentkit.tools;
 import agentkit.terminal;
 import agentkit.subagents;
+import agentkit.oauth;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -77,6 +78,15 @@ fn cmd_goal() int {
 	let done = goal_run(llm_url(), arg_or(2, ""), if rok && r > 0 { r } else { 7 }, o) { t, ev => worker(t, ev) };
 	print(o); if done { 0 } else { 2 }
 }
+fn cmd_oauth() int {
+	let sub = arg_or(2, "status"); let server = arg_or(3, ""); var o byte[>..] = [];
+	if server.len == 0 { return fail("oauth: login <server> | status <server> | refresh <server> | logout <server>"); }
+	if sub == "login" { return if oauth_login(server, o) { print("authorized; token stored"); 0 } else { fail(str("login failed: ", o)) }; }
+	if sub == "refresh" { return if oauth_refresh(server, o) { print("refreshed; token stored"); 0 } else { fail(str("refresh failed: ", o)) }; }
+	if sub == "logout" { return if oauth_clear(server) { print("cleared"); 0 } else { fail("nothing stored") }; }
+	if sub == "status" { oauth_status(server, o); print(o); return 0; }
+	fail("oauth: login <server> | status <server> | refresh <server> | logout <server>")
+}
 fn cmd_term() int {
 	let sub = arg_or(2, "run");
 	var o byte[>..] = [];
@@ -102,7 +112,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }

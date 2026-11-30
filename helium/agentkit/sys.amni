@@ -14,6 +14,12 @@ extern "libc.so.6" {
 	fn c_kill(p i32, s i32) i32 = "kill";
 	fn c_poll(p uint, n uint, ms i32) i32 = "poll";
 	fn c_open(p uint, f i32, m i32) i32 = "open";
+	fn c_socket(dom i32, typ i32, proto i32) i32 = "socket";
+	fn c_bind(fd i32, addr uint, len i32) i32 = "bind";
+	fn c_listen(fd i32, backlog i32) i32 = "listen";
+	fn c_accept(fd i32, addr uint, len uint) i32 = "accept";
+	fn c_setsockopt(fd i32, lvl i32, opt i32, val uint, len i32) i32 = "setsockopt";
+	fn c_getsockname(fd i32, addr uint, len uint) i32 = "getsockname";
 }
 struct Proc { pid int = -1, wfd int = -1, rfd int = -1, buf byte[>..] = [] }
 fn le32(b const byte[:], o int) int { (b[o] as int) | (b[o + 1] as int) << 8 | (b[o + 2] as int) << 16 | (b[o + 3] as int) << 24 }
@@ -102,3 +108,49 @@ fn words_of(s const byte[:]) byte[>..][>..] {
 }
 fn now_s() int { time_ns() / 1000000000 }
 fn cut_utf8(s const byte[:], n int) const byte[:] { if s.len <= n { return s; } var k = n; while k > 0 && (s[k] & 0xC0) == 0x80 { k--; } s[..k] }
+fn loopback_listen() int, int {
+	let fd = c_socket(2, 1, 0);
+	if fd < 0 { return -1, 0; }
+	var one byte[>..] = []; for i in 0..4 { one.push(1); }
+	c_setsockopt(fd, 1, 2, ffi::ptr(one[..]), 4);
+	var a byte[>..] = []; a.push(2); a.push(0); a.push(0); a.push(0); a.push(127); a.push(0); a.push(0); a.push(1); for i in 0..8 { a.push(0); }
+	if c_bind(fd, ffi::ptr(a[..]), 16) != 0 { c_close(fd); return -1, 0; }
+	if c_listen(fd, 1) != 0 { c_close(fd); return -1, 0; }
+	var n byte[>..] = []; for i in 0..16 { n.push(0); } var l byte[>..] = []; l.push(16); l.push(0); l.push(0); l.push(0);
+	c_getsockname(fd, ffi::ptr(n[..]), ffi::ptr(l[..]));
+	let port = (n[2] as int) << 8 | (n[3] as int);
+	return fd, port;
+}
+fn loopback_accept(fd int, ms int, query byte[>..]&) bool {
+	query.clear();
+	if !fd_ready(fd, ms) { return false; }
+	var aa byte[>..] = []; for i in 0..16 { aa.push(0); } var al byte[>..] = []; al.push(16); al.push(0); al.push(0); al.push(0);
+	let cfd = c_accept(fd as i32, ffi::ptr(aa[..]), ffi::ptr(al[..]));
+	if cfd < 0 { return false; }
+	var buf byte[>..] = []; for i in 0..4096 { buf.push(0); }
+	let got = c_read(cfd, ffi::ptr(buf[..]), 4096);
+	var line byte[>..] = []; if got > 0 { line.append(buf[..got]); }
+	let sp = find(line, " ", 0); let sp2 = find(line, " ", sp + 1);
+	let path = if sp >= 0 && sp2 > sp { line[sp + 1..sp2] } else { "" };
+	let q = find(path, "?", 0); if q >= 0 { query.append(path[q + 1..]); }
+	let body = "<html><body>You can close this tab and return to the terminal.</body></html>";
+	var resp byte[>..] = []; resp.append("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "); resp.append(str(body.len)); resp.append("\r\nConnection: close\r\n\r\n"); resp.append(body);
+	c_write(cfd, ffi::ptr(resp[..]), resp.len as uint);
+	c_close(cfd);
+	query.len > 0
+}
+fn url_decode(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < s.len { let c = s[i]; if c == '%' && i + 2 < s.len { let h = hexval(s[i + 1]) * 16 + hexval(s[i + 2]); o.push(h as! byte); i += 3; } else if c == '+' { o.push(' '); i++; } else { o.push(c); i++; } }
+	o
+}
+fn hexval(c byte) int { if c >= '0' && c <= '9' { c as int - '0' as int } else if c >= 'a' && c <= 'f' { c as int - 'a' as int + 10 } else if c >= 'A' && c <= 'F' { c as int - 'A' as int + 10 } else { 0 } }
+fn query_get(q const byte[:], key const byte[:]) byte[>..] {
+	for kv in split(q, '&') { let e = find(kv, "=", 0); if e > 0 && kv[..e] == key { return url_decode(kv[e + 1..]); } }
+	str("")
+}
+fn url_encode(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; let hex = "0123456789ABCDEF";
+	for c in s { if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' { o.push(c); } else { let v = c as int; o.push('%'); o.push(hex[(v >> 4) & 15]); o.push(hex[v & 15]); } }
+	o
+}

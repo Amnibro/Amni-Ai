@@ -2,7 +2,8 @@ import os;
 import json;
 import net.http;
 import agentkit.sys;
-struct Mcp { name byte[>..] = [], url byte[>..] = [], headers byte[>..] = [], argv byte[>..][>..] = [], envv byte[>..][>..] = [], inc byte[>..][>..] = [], exc byte[>..][>..] = [], eager bool = false, timeout int = 30000, p Proc = Proc{}, sid byte[>..] = [], nid int = 0, up bool = false, tools byte[>..] = [], err byte[>..] = [] }
+import agentkit.oauth;
+struct Mcp { name byte[>..] = [], url byte[>..] = [], headers byte[>..] = [], argv byte[>..][>..] = [], envv byte[>..][>..] = [], inc byte[>..][>..] = [], exc byte[>..][>..] = [], eager bool = false, oauth bool = false, timeout int = 30000, p Proc = Proc{}, sid byte[>..] = [], nid int = 0, up bool = false, tools byte[>..] = [], err byte[>..] = [] }
 fn mcp_config_path() byte[>..] { var o byte[>..] = []; if !env("AMNI_MCP_CONFIG", o) || o.len == 0 { o = home_path(".config/amni/mcp.json"); } o }
 fn mcp_load(path const byte[:], out Mcp[>..]&) bool {
 	var raw byte[>..] = [];
@@ -27,10 +28,19 @@ fn mcp_load(path const byte[:], out Mcp[>..]&) bool {
 		m.exc = jlist(d, json::member(d, c, "exclude"));
 		let eg, eok = json::as_bool(d, json::member(d, c, "eager"));
 		m.eager = eok && eg;
+		let oa, ook = json::as_bool(d, json::member(d, c, "oauth"));
+		m.oauth = ook && oa;
 		m.timeout = jint(d, json::member(d, c, "timeout_ms"), 30000);
 		if (m.url.len > 0 || m.argv.len > 0) && !(dok && dis) { out.push(copy(m)); }
 	};
 	true
+}
+fn mcp_headers(m Mcp&) byte[>..] {
+	var hd byte[>..] = [];
+	hd.append("Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-06-18\r\n"); hd.append(m.headers);
+	if m.sid.len > 0 { hd.append("Mcp-Session-Id: "); hd.append(m.sid); hd.append("\r\n"); }
+	if m.oauth { var tok byte[>..] = []; if oauth_bearer(m.url, tok) { hd.append("Authorization: Bearer "); hd.append(tok); hd.append("\r\n"); } }
+	hd
 }
 fn mcp_pick(d json::Doc&, body const byte[:], id int, out byte[>..]&) bool {
 	var start = 0;
@@ -55,10 +65,9 @@ fn mcp_rpc(m Mcp&, method const byte[:], params const byte[:], notify bool, out 
 	req.append("\"method\":"); jq(req, method); if params.len > 0 { req.append(",\"params\":"); req.append(params); } req.push('}');
 	var msg byte[>..] = [];
 	if m.url.len > 0 {
-		var hd byte[>..] = [];
-		hd.append("Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-06-18\r\n"); hd.append(m.headers);
-		if m.sid.len > 0 { hd.append("Mcp-Session-Id: "); hd.append(m.sid); hd.append("\r\n"); }
-		let h = net::http_fetch("POST", m.url, hd, req, m.timeout);
+		var tries = 0;
+		var h = net::http_fetch("POST", m.url, mcp_headers(m), req, m.timeout);
+		while h.status == 401 && m.oauth && tries < 2 { tries++; var oe byte[>..] = []; if !(oauth_refresh(m.url, oe) || oauth_login(m.url, oe)) { m.err.append("OAuth failed: "); m.err.append(oe); return false; } h = net::http_fetch("POST", m.url, mcp_headers(m), req, m.timeout); }
 		let sid = net::http_header(h.head, "Mcp-Session-Id");
 		if sid.len > 0 { m.sid.clear(); m.sid.append(sid); }
 		if h.status < 200 || h.status >= 300 { m.err.append("HTTP "); m.err.append(str(h.status)); m.err.push(' '); m.err.append(h.err); return false; }
