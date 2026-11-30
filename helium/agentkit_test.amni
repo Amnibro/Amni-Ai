@@ -9,6 +9,7 @@ import agentkit.terminal;
 import agentkit.subagents;
 import agentkit.oauth;
 import agentkit.hooks;
+import agentkit.traj;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -362,6 +363,25 @@ fn test_hooks() {
 	check("tool_run result rewritten by post hook", tool_run(ms, "skills_list", "{}", o) && o == "HOOKED");
 	check("tool_run args rewritten by pre hook", tool_run(ms, "session_search", "{\"rewrite\":1}", o) && starts_with(o, "["));
 }
+fn test_traj() {
+	var c = Ctx{}; ctx_open("tj", "You are a test agent.", c);
+	ctx_add(c, msg("user", "read the file"));
+	ctx_add(c, "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"a1\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]}");
+	ctx_add(c, "{\"role\":\"tool\",\"tool_call_id\":\"a1\",\"content\":\"file.txt\"}");
+	ctx_add(c, msg("assistant", "there is one file"));
+	var o byte[>..] = [];
+	check("traj exports", traj_export("tj", o));
+	var d = json::Doc{}; let r, e = json::parse(o, d);
+	check("traj valid json", e.len == 0);
+	let conv = json::member(d, r, "conversations");
+	check("traj system first", json::count(d, conv) == 5 && jstr(d, json::member(d, json::element(d, conv, 0), "from")) == "system");
+	check("traj roles mapped", jstr(d, json::member(d, json::element(d, conv, 1), "from")) == "human" && jstr(d, json::member(d, json::element(d, conv, 2), "from")) == "gpt" && jstr(d, json::member(d, json::element(d, conv, 3), "from")) == "tool" && jstr(d, json::member(d, json::element(d, conv, 4), "from")) == "gpt");
+	check("traj tool call inlined", contains(jstr(d, json::member(d, json::element(d, conv, 2), "value")), "<tool_call>terminal"));
+	check("traj bad id", !traj_export("../x", o));
+	write_file("/tmp/agentkit-test-ctx/audit.jsonl", "{\"tool\":\"terminal\",\"ok\":true}\nnot json\n{\"tool\":\"session_search\"}\n");
+	var au byte[>..] = []; check("traj audit", traj_audit("/tmp/agentkit-test-ctx/audit.jsonl", au) == 2 && starts_with(au, "[{") && ends_with(au, "}]") && contains(au, "terminal"));
+	check("traj audit missing", traj_audit("/tmp/agentkit-test-ctx/none.jsonl", au) == 0 && au == "[]");
+}
 fn main() {
 	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" || getenv_or("AMNI_SUB_DIR", "") != "/tmp/agentkit-test-sub" || getenv_or("AMNI_OAUTH_DIR", "") != "/tmp/agentkit-test-oauth" || getenv_or("AMNI_HOOKS_DIR", "") != "/tmp/agentkit-test-hooks" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -375,6 +395,7 @@ fn main() {
 	test_subagents();
 	test_oauth();
 	test_hooks();
+	test_traj();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }
