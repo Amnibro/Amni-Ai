@@ -620,6 +620,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			tools_log.append("- act("); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(r.end); var sn byte[>..] = []; gm_lines(r.log) { l => { if starts_with(l, "> ") && sn.len < 377 && !env_has(sn, trim(l[2..]), 31) { sn.append(trim(l[2..])); sn.push(31); } } }; if sn.len > 0 { tools_log.append("; sent: "); for c, i in sn { if c != 31 { tools_log.push(c); } else if i + 1 < sn.len { tools_log.append(", "); } } } tools_log.push('\n');
 			convo.append("\n\n<tool_response>\nact ended: "); convo.append(r.end); convo.push('\n'); fit(rpt, 777, convo); convo.push('\n'); if r.facts.len > 0 { convo.append("RUN FACTS (computed from the game's own replies; they outrank the note above):\n"); convo.append(r.facts); } convo.append(if r.log.len > 1777 { "LAST ACTIONS AND REPLIES:\n" } else { "ACTIONS AND REPLIES:\n" }); convo.append(if r.log.len > 0 { tail(r.log, 1777) } else { "(nothing was sent)" });
 			convo.append("\n</tool_response>\n\nNow write your reply to "); convo.append(speaker); convo.append(" in plain sentences from this result.");
+			print(bot_name, " [act report: ", cut(trim(rpt), 400), "]"); flush_stdout();
+			if trim(rpt).len > 0 { out.clear(); out.append(trim(rpt)); grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, tail(chan_hist, 1200), q, tools_log, out, game, grade, gw); print(bot_name, " [the act report is the reply, grade=", grade, "]"); flush_stdout(); fin = true; break; }
 			continue;
 		} else if call {
 			var sig byte[>..] = []; sig.append(tname); sig.push('|');

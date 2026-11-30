@@ -12,4 +12,6 @@ Goal: Adam and Ami play a channel game the way a person would: read help, open t
 - [x] Regression replay `helium/env/replay_target.jsonl`.
 - [x] Repair Adam's live Havoc memory (upload path stored as a command, garbled `?stats` arguments).
 - [x] Deploy to adam-angel and ami-angel.
-- [ ] Watch the next live game run in the journal: `env think` times, `env + late reply`, no "connection dropped".
+- [x] Watch the next live game run in the journal: `env think` times, `env + late reply`, no "connection dropped". Live 2026-11-30: 22 commands, socket stayed up through 62 s thinks, net worth $10,528 to $29,234.
+- [x] Post the run report as the reply (the chat model's rewrite lost the result).
+- [x] Retry a command once when it answered earlier and then went silent; skip chat timestamp markup in game facts.
