@@ -1,0 +1,30 @@
+import os;
+import json;
+import agentkit.sys;
+import agentkit.mcp;
+import agentkit.tools;
+fn acp_result(id int, result const byte[:], out byte[>..]&) { out.append(str("{\"jsonrpc\":\"2.0\",\"id\":", id, ",\"result\":", result, "}\n")); }
+fn acp_error(id int, message const byte[:], out byte[>..]&) { var e byte[>..] = []; e.append("{\"jsonrpc\":\"2.0\",\"id\":"); e.append(str(id)); e.append(",\"error\":{\"message\":"); jq(e, message); e.append("}}\n"); out.append(e); }
+fn acp_handle(line const byte[:], ms Mcp[>..]&, out byte[>..]&) {
+	var d = json::Doc{}; let r, e = json::parse(line, d); if e.len != 0 { return; }
+	let id = jint(d, json::member(d, r, "id"), 0);
+	let method = jstr(d, json::member(d, r, "method"));
+	if method == "initialize" { acp_result(id, "{\"protocolVersion\":1,\"agentName\":\"amni\",\"capabilities\":{\"prompt\":true,\"tools\":true}}", out); }
+	else if method == "session/new" { acp_result(id, str("{\"sessionId\":\"acp-", time_ns(), "\"}"), out); }
+	else if method == "session/prompt" {
+		let params = json::member(d, r, "params");
+		let sid = jstr(d, json::member(d, params, "sessionId"));
+		let prompt = jstr(d, json::member(d, params, "prompt"));
+		var tr byte[>..] = []; var ans byte[>..] = [];
+		let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously."), prompt, ms, 7, if sid.len > 0 { sid } else { str("acp-", time_ns()) }, tr, ans);
+		var payload byte[>..] = []; payload.append("{\"stopReason\":"); jq(payload, if ok { "end_turn" } else { "error" }); payload.append(",\"text\":"); jq(payload, ans); payload.push('}');
+		acp_result(id, payload, out);
+	} else { acp_error(id, str("unknown method ", method), out); }
+}
+fn acp_serve() {
+	var inp byte[>..] = []; read_stdin(inp);
+	var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms);
+	var out byte[>..] = [];
+	for ln in split(inp, '\n') { let t = trim(ln); if t.len == 0 { continue; } acp_handle(t, ms, out); }
+	mcp_close_all(ms); print(out);
+}

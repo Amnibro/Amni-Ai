@@ -17,6 +17,8 @@ import agentkit.providers;
 import agentkit.curator;
 import agentkit.recipes;
 import agentkit.inspect;
+import agentkit.acp;
+import agentkit.migrate;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -484,8 +486,29 @@ fn test_inspect() {
 	var so byte[>..] = []; let n = insp_steps("native terminal {\"command\":\"ls\"} ok: file1\nfenced skill_view {\"name\":\"x\"} error: no such skill\ncompressed 4 messages into the summary\n", so);
 	check("insp steps parse", n == 2 && contains(so[..], "step 1\tterminal\tok\tnative") && contains(so[..], "step 2\tskill_view\terror\tfenced") && contains(so[..], "note\tcompressed"));
 }
+fn test_acp() {
+	var ms Mcp[>..] = []; var o byte[>..] = [];
+	acp_handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}", ms, o);
+	check("acp initialize", contains(o[..], "\"id\":1") && contains(o[..], "agentName") && contains(o[..], "amni"));
+	var o2 byte[>..] = []; acp_handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\"}", ms, o2);
+	check("acp session/new", contains(o2[..], "sessionId") && contains(o2[..], "acp-"));
+	var o3 byte[>..] = []; acp_handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"bogus\"}", ms, o3);
+	check("acp unknown method error", contains(o3[..], "\"error\"") && contains(o3[..], "unknown method"));
+	let url = getenv_or("AMNI_LLM_URL", ""); if url.len == 0 { return; }
+	var o4 byte[>..] = []; acp_handle("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s1\",\"prompt\":\"hi\"}}", ms, o4);
+	check("acp prompt returns model text", contains(o4[..], "the answer is 4") && contains(o4[..], "end_turn"));
+}
+fn test_migrate() {
+	make_dirs(str(tb(), "/src/skills/foo"));
+	write_file(str(tb(), "/src/skills/foo/SKILL.md"), "---\nname: foo\ndescription: imported skill\n---\nbody\n");
+	write_file(str(tb(), "/src/MEMORY.md"), "an imported remembered fact\n");
+	var o byte[>..] = []; let n = mig_import(str(tb(), "/src"), o);
+	check("migrate imported count", n == 2);
+	check("migrate skill copied", file_exists(str(tb(), "/skills/foo/SKILL.md")));
+	var nt byte[>..] = []; check("migrate notes saved", read_file(getenv_or("AMNI_IMPORT_NOTES", ""), nt) && contains(nt[..], "an imported remembered fact"));
+}
 fn main() {
-	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -505,6 +528,8 @@ fn main() {
 	test_curator();
 	test_recipes();
 	test_inspect();
+	test_acp();
+	test_migrate();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
