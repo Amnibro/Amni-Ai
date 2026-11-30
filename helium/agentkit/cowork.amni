@@ -1,0 +1,14 @@
+import os;
+import agentkit.sys;
+import agentkit.browser;
+fn cw_file() byte[>..] { getenv_or("AMNI_COWORK_FILE", home_path(".config/amni/cowork")) }
+fn cw_mode() byte[>..] { var t byte[>..] = []; var m byte[>..] = []; if read_file(cw_file(), t) && trim(t[..]) == "user" { m.append("user"); } else { m.append("agent"); } m }
+fn cw_set(who const byte[:]) bool { let f = cw_file(); make_dirs(parent_dir(f)); write_file_atomic(f, if who == "user" { "user" } else { "agent" }) }
+fn cw_takeover(on bool) bool { cw_set(if on { "user" } else { "agent" }) }
+fn cw_driver_allowed() bool { cw_mode()[..] == "agent" }
+fn cw_jesc(s const byte[:]) byte[>..] { var o byte[>..] = []; for c in s { if c == '"' || c == '\\' { o.push('\\'); o.push(c); } else if c == '\n' { o.append("\\n"); } else { o.push(c); } } o }
+fn cw_annotate_js(x int, y int, label const byte[:]) byte[>..] { str("(function(){var e=document.createElement('div');e.style.cssText='position:absolute;z-index:2147483647;left:", x, "px;top:", y, "px;background:#ffeb3b;border:2px solid #f00;border-radius:4px;padding:2px 6px;font:12px sans-serif;pointer-events:none';e.textContent=\"", cw_jesc(label), "\";document.body.appendChild(e);return 'annotated';})()") }
+fn cw_banner_js(text const byte[:]) byte[>..] { str("(function(){var b=document.getElementById('amni-cowork')||document.createElement('div');b.id='amni-cowork';b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#222;color:#fff;font:13px sans-serif;padding:4px 8px;text-align:center';b.textContent=\"", cw_jesc(text), "\";document.body.appendChild(b);return 'banner';})()") }
+fn cw_annotate(b Browser&, x int, y int, label const byte[:], out byte[>..]&) bool { br_eval(b, cw_annotate_js(x, y, label)[..], out) }
+fn cw_banner(b Browser&, text const byte[:], out byte[>..]&) bool { br_eval(b, cw_banner_js(text)[..], out) }
+fn cw_drive(b Browser&, selector const byte[:], out byte[>..]&) bool { if !cw_driver_allowed() { out.append("user has control; take-over active"); return false; } br_click(b, selector, out) }
