@@ -5,8 +5,10 @@ import agentkit.llm;
 import agentkit.mcp;
 import agentkit.skills;
 import agentkit.sessions;
+import agentkit.context;
+import net.http;
 struct Call { id byte[>..] = [], name byte[>..] = [], args byte[>..] = [] }
-fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk. Returns ranked snippets with session and role.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills, one line each with name and when to use it.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read the full SKILL.md of one skill before following it.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill. It is checked and waits for the owner's approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Find tools on the configured MCP servers by keywords. Returns server, name, description and input schema.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call a tool found with mcp_search.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}}]" }
+fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk. Returns ranked snippets with session and role.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills, one line each with name and when to use it.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read the full SKILL.md of one skill before following it.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill. It is checked and waits for the owner's approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"context_read\",\"description\":\"Read a large tool output that was stored on disk, by its ref, as a line range like 120-180, or the lines that contain query and do not contain exclude. Both are plain case-insensitive text; separate alternatives with |.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"exclude\":{\"type\":\"string\"}},\"required\":[\"ref\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Find tools on the configured MCP servers by keywords. Returns server, name, description and input schema.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call a tool found with mcp_search.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}}]" }
 fn tool_spec(ms Mcp[>..]&) byte[>..] {
 	let b = builtin_tools(); var o byte[>..] = []; o.append(b[..b.len - 1]);
 	for i in 0..ms.len {
@@ -30,6 +32,7 @@ fn tool_run(ms Mcp[>..]&, name const byte[:], args const byte[:], out byte[>..]&
 	if name == "skills_list" { skill_index(out); if out.len == 0 { out.append("no skills"); } return true; }
 	if name == "skill_view" { let ok = skill_view(arg_s(d, r, "name"), out); if !ok { out.append("no such skill"); } return ok; }
 	if name == "skill_propose" { return skill_propose(arg_s(d, r, "op"), arg_s(d, r, "name"), arg_s(d, r, "content"), arg_s(d, r, "old_string"), out); }
+	if name == "context_read" { return context_read(arg_s(d, r, "ref"), arg_s(d, r, "lines"), arg_s(d, r, "query"), arg_s(d, r, "exclude"), out); }
 	if name == "mcp_search" { mcp_search(ms, arg_s(d, r, "query"), 7, out); return true; }
 	let direct = starts_with(name, "mcp__");
 	let rest = if direct { name[5..] } else { "" };
@@ -102,20 +105,43 @@ fn chat_body(msgs byte[>..][>..]&, tools const byte[:], native bool) byte[>..] {
 	if native { b.append(",\"tools\":"); b.append(tools); b.append(",\"tool_choice\":\"auto\""); }
 	b.push('}'); b
 }
-fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>..]&, max_steps int, trace byte[>..]&, out byte[>..]&) bool {
+fn env_int(name const byte[:], dflt int) int { let v, ok = parse_int(getenv_or(name, "")); if ok && v > 0 { v } else { dflt } }
+fn server_ctx(url const byte[:]) int {
+	let v = find(url, "/v1/", 0);
+	if v < 0 { return 0; }
+	let r = net::http_fetch("GET", str(url[..v], "/props"), "", "", 5000);
+	if r.status != 200 { return 0; }
+	var d = json::Doc{}; let root, e = json::parse(r.body, d);
+	jint(d, json::member(d, json::member(d, root, "default_generation_settings"), "n_ctx"), 0)
+}
+fn ctx_budget(url const byte[:], overhead int) int { let n = env_int("AMNI_CTX_TOKENS", 0); if n > 0 { return n - overhead; } let sc = server_ctx(url); (if sc > 0 { (sc - env_int("AMNI_LLM_MAX_TOKENS", 1200)) * 7 / 10 } else { 4777 }) - overhead }
+fn summarize(url const byte[:], prev const byte[:], txt const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	let ok = llm_chat(url, "You keep the running summary of an agent's task. Merge the new messages into the previous summary. Keep the goal, decisions, facts learned, file paths, tool refs, errors and what is left to do. Under 300 words, plain text.", str("PREVIOUS SUMMARY:\n", prev, "\n\nNEW MESSAGES:\n", cut_utf8(txt, 12000)), "", o);
+	if ok { o } else { str("") }
+}
+fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>..]&, max_steps int, cid const byte[:], trace byte[>..]&, out byte[>..]&) bool {
 	out.clear();
 	let tools = tool_spec(ms);
 	var native = getenv_or("AMNI_TOOL_MODE", "native") != "fenced";
+	var cwd byte[>..] = []; if !env("AMNI_WORKDIR", cwd) || cwd.len == 0 { cwd.clear(); env("PWD", cwd); }
+	var c = Ctx{};
+	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, project_notes(cwd)), c) { out.append("bad context id"); return false; }
+	ctx_add(c, msg("user", user));
+	let spill = env_int("AMNI_SPILL_BYTES", 2777);
 	var msgs byte[>..][>..] = [];
-	msgs.push(msg("system", if native { sys } else { str(sys, "\n\n", fence_prompt(tools)) }));
-	msgs.push(msg("user", user));
 	var step = 0;
 	while step < max_steps {
 		step++;
+		let fp = fence_prompt(tools);
+		let folded = ctx_compress(c, ctx_budget(url, tok_est(if native { tools.len } else { fp.len })), 4) { p, t => summarize(url, p, t) };
+		if folded > 0 { trace.append(str("compressed ", folded, " messages into the summary; ", ctx_tokens(c), " tokens in context\n")); }
+		ctx_window(c, msgs);
+		if !native { var s byte[>..] = []; s.append("{\"role\":\"system\",\"content\":"); jq(s, str(ctx_sys_text(c), "\n\n", fp)); s.push('}'); msgs[0] = copy(s); }
 		var d = json::Doc{}; var m = -1; var err byte[>..] = [];
 		if !llm_post(url, chat_body(msgs, tools, native), d, m, err) {
 			if !native || !(starts_with(err, "model server HTTP 4") || starts_with(err, "model server HTTP 5")) { out.append(err); return false; }
-			native = false; msgs[0] = msg("system", str(sys, "\n\n", fence_prompt(tools))); trace.append("native tools rejected, using fenced format\n"); step--; continue;
+			native = false; trace.append("native tools rejected, using fenced format\n"); step--; continue;
 		}
 		let content = jstr(d, json::member(d, m, "content"));
 		let tc = json::member(d, m, "tool_calls");
@@ -123,18 +149,21 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		json::each(d, tc) { t => let f = json::member(d, t, "function"); add_call(d, f, calls.len, calls); let id = jstr(d, json::member(d, t, "id")); if id.len > 0 { calls[calls.len - 1].id.clear(); calls[calls.len - 1].id.append(id); } };
 		let via_native = calls.len > 0;
 		if !via_native { fenced_calls(content, calls); }
-		if calls.len == 0 { out.append(content); return true; }
-		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); msgs.push(copy(a)); }
-		else { msgs.push(msg("assistant", content)); }
+		if calls.len == 0 { ctx_add(c, msg("assistant", content)); out.append(content); return true; }
+		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); ctx_add(c, a); }
+		else { ctx_add(c, msg("assistant", content)); }
 		var obs byte[>..] = [];
-		for c in calls {
+		for k in 0..calls.len {
 			var res byte[>..] = [];
-			let ok = tool_run(ms, c.name, c.args, res);
-			trace.append(str(if via_native { "native " } else { "fenced " }, c.name, " ", cut_utf8(c.args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
-			if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, c.id); t.append(",\"content\":"); jq(t, cut_utf8(res, 4000)); t.push('}'); msgs.push(copy(t)); }
-			else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(c, res)); }
+			let ok = tool_run(ms, calls[k].name, calls[k].args, res);
+			trace.append(str(if via_native { "native " } else { "fenced " }, calls[k].name, " ", cut_utf8(calls[k].args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
+			let prior = ctx_seen(c, str(calls[k].name, " ", calls[k].args), res, c.offs.len);
+			let body = if prior >= 0 { str("[unchanged: identical to the earlier result of this same call, still in context above]") } else { ctx_spill(c, res, spill) };
+			if prior >= 0 { trace.append("deduped repeat result\n"); }
+			if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, calls[k].id); t.append(",\"content\":"); jq(t, body); t.push('}'); ctx_add(c, t); }
+			else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(calls[k], body)); }
 		}
-		if obs.len > 0 { msgs.push(msg("user", obs)); }
+		if obs.len > 0 { ctx_add(c, msg("user", obs)); }
 	}
 	out.append("stopped after "); out.append(str(max_steps)); out.append(" steps without a final answer");
 	false

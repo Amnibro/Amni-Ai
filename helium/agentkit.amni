@@ -52,7 +52,7 @@ fn cmd_sessions() int {
 	if arg_or(5, "") == "summary" { var sm byte[>..] = []; if session_summary(llm_url(), arg_or(3, ""), o, sm) { print(sm); return 0; } return fail(sm); }
 	print(o); 0
 }
-fn worker(task const byte[:], tr byte[>..]&) byte[>..] { var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); let st, sok = parse_int(getenv_or("AMNI_TOOL_STEPS", "7")); var o byte[>..] = []; let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously. Use tools when they help, do the task completely and give the result."), task, ms, if sok && st > 0 { st } else { 7 }, tr, o); mcp_close_all(ms); if ok { o } else { str("error: ", o) } }
+fn worker(task const byte[:], tr byte[>..]&) byte[>..] { var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); let st, sok = parse_int(getenv_or("AMNI_TOOL_STEPS", "7")); var o byte[>..] = []; let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously. Use tools when they help, do the task completely and give the result."), task, ms, if sok && st > 0 { st } else { 7 }, getenv_or("AMNI_CTX_ID", ""), tr, o); mcp_close_all(ms); if ok { o } else { str("error: ", o) } }
 fn run_job(prompt const byte[:], goal bool, rounds int) byte[>..] { var tr byte[>..] = []; if !goal { return worker(prompt, tr); } var o byte[>..] = []; goal_run(llm_url(), prompt, rounds, o) { t, ev => worker(t, ev) }; o }
 fn cmd_cron() int {
 	let sub = arg_or(2, "list");
