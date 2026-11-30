@@ -10,7 +10,7 @@ let ENV_MISS = 5;
 let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text; commands the person asking wrote in the goal count too. If you have not seen the commands yet, send the help or menu command first and read it. Menus hide commands: before deciding the environment lacks what the goal needs, open each <Label> control you have not opened. A command that is not in the printed list probably does not exist; the harness lets a few plain one-word guesses through per run, so use one only for an action the goal or the printed text points to and the pages do not list, never for a name or a game title. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. Pages (help, status, shop, lists, info) only show things: read a page once, its text stays in your log, and open it again only after your state changed. Playing means sending the actions that earn, win or advance and reading their results; reading pages alone is not playing. RUN FACTS are computed by the harness from the game's own replies: trust them over your notes, and a meter that is still full (energy, turns, casts) means you have not used the actions it pays for. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try. A goal to play, earn or win with no amount is met only after you have kept sending earning or advancing actions until the game says you are out of energy, turns or things to do; a goal with an amount is met only when RUN FACTS or a reply shows that amount. gives_away is true if next would give, send or transfer money or items to someone else.";
 let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"}},\"required\":[\"state\",\"why\",\"done\",\"next\",\"gives_away\"]}";
 let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, and what is next if the goal is not met. RUN FACTS are computed from the game's own replies: take numbers and what changed from them and from the replies, never from STATE NOTES when they disagree. Name only actions listed under ACTIONS, and never say you did something that is not listed there. Say something did not answer only about an action whose reply below is empty. ENDED says why the run stopped: when it is not done, say in everyday words that you ran out of turns for now or got stuck, and never use the word in ENDED itself. No JSON, no lists of commands, no quotes of the replies.";
-struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..], mid int, typ real }
+struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..], mid int, typ real, oth int }
 struct Replay { name byte[..64], game byte[..64], n int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
 struct Browser { url byte[..256] }
 struct Screen { display byte[..32] }
@@ -136,14 +136,14 @@ fn gm_clean(s const byte[:], out byte[>..]&) { for c in s { if c == '\n' { out.a
 fn gm_p(name const byte[:], out byte[>..]&) { out.append(gm_dir); out.push('/'); out.append(name); }
 fn gm_arch(why const byte[:], l const byte[:]) { if gm_dir.len == 0 { return; } var p byte[>..] = []; gm_p("archive.tsv", p); append_file(p, str(time_ns() / 1000000000, "\t", why, "\t", l, "\n")); }
 fn gm_hex(s const byte[:]) bool { var ok = s.len == 6; for c in s { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { ok = false; } } ok }
-fn gm_plain(t const byte[:], out byte[>..]&) {
+fn gm_plain(t const byte[:], out byte[>..]&, soft bool = false) {
 	var i = 0;
 	while i < t.len {
 		if i + 8 <= t.len && t[i] == 'c' && t[i + 1] == '#' && (i == 0 || !is_tok(t[i - 1])) && gm_hex(t[i + 2..i + 8]) { i += 8; continue; }
 		if i + 2 <= t.len && t[i] == '#' && t[i + 1] == 'c' && (i + 2 == t.len || !is_tok(t[i + 2])) { i += 2; continue; }
 		if i + 4 < t.len && t[i] == '<' && t[i + 1] == 't' && t[i + 2] == ':' && t[i + 3] >= '0' && t[i + 3] <= '9' { while i < t.len && t[i] != '>' { i++; } i++; continue; }
-		if t[i] == '*' || t[i] == '`' || t[i] == '\r' { i++; continue; }
-		out.push(if t[i] == '\t' { ' ' } else { t[i] });
+		if !soft && (t[i] == '*' || t[i] == '`' || t[i] == '\r') { i++; continue; }
+		out.push(if t[i] == '\t' && !soft { ' ' } else { t[i] });
 		i++;
 	}
 }
@@ -312,7 +312,7 @@ fn gm_merge(fa const byte[:], delta byte[>..]&) {
 		gm_lines(ns) { m => { if m.len >= k.len && m[..k.len] == k { old.append(m[k.len..]); } else { nb.append(m); nb.push('\n'); } } };
 		nb.append(l[2..]); nb.push('\n');
 		ns.clear(); ns.append(nb);
-		if old.len > 0 && gm_num(old) != gm_num(l[q + 1..]) { var d = 0.0; d = gm_num(l[q + 1..]) - gm_num(old); format(delta, if delta.len > 0 { ", " } else { "" }, l[2..q], " ", if d > 0.0 { "+" } else { "" }, str(d)); }
+		if old.len > 0 && gm_num(old) != gm_num(l[q + 1..]) { var d = 0.0; d = floor((gm_num(l[q + 1..]) - gm_num(old)) * 100.0 + 0.5) / 100.0; format(delta, if delta.len > 0 { ", " } else { "" }, l[2..q], " ", if d > 0.0 { "+" } else { "" }, str(d)); }
 		}
 	} };
 	gm_st.clear(); gm_st.append(ns);
@@ -542,6 +542,11 @@ fn env_selftest(path const byte[:]) bool {
 		if trim(t).len == 0 || (json::count(d, json::member(d, root, "components")) > 0 && b.len == 0) { bad++; }
 		for c in b { if c == '\n' { ctl++; } }
 	}
+	var se int[..64] = []; se.push(10); se.push(20); var wa int[..64] = []; wa.push(21);
+	let at = [env_mine(20, se[..], wa[..], true, 20, false, 22, -1, true), env_mine(20, se[..], wa[..], true, 10, true, 22, -1, false), env_mine(20, se[..], wa[..], true, 21, true, 23, -1, true), !env_mine(20, se[..], wa[..], true, 19, true, 22, -1, false), env_mine(20, se[..], wa[..], false, 0, true, 22, 15, false), !env_mine(20, se[..], wa[..], false, 0, true, 23, 22, false), !env_mine(20, se[..], wa[..], false, 0, true, 22, -1, true), !env_mine(-1, se[..], wa[..], true, 20, true, 22, -1, false)];
+	for ok, k in at { if !ok { bad++; print("env selftest: reply attribution case ", k, " is wrong"); } }
+	var tn byte[>..] = []; gm_plain("Sold for c#22c55e$63.50#c with `?sell`", tn, true);
+	if tn != "Sold for $63.50 with `?sell`" { bad++; print("env selftest: color markup not removed: ", tn); }
 	print("env selftest: ", n, " fixtures, ", bad, " unreadable, ", ctl, " pressable controls", if bad > 0 || n == 0 { " FAIL" } else { " ok" });
 	flush_stdout();
 	bad == 0 && n > 0
@@ -555,6 +560,10 @@ fn env_thin(obs const byte[:]) bool {
 		p = e + 1;
 	}
 	obs.len > 0 && !wordy
+}
+fn env_mine(mid int, sent const int[:], watch const int[:], okr bool, rto int, known bool, id int, oth int, strict bool) bool {
+	let ours = okr && (rto == mid || contains(sent, rto) || contains(watch, rto));
+	mid >= 0 && (ours || (!(okr && rto > 0) && known && id > mid && oth < mid && !strict))
 }
 fn env_drain(a Chat&, strict bool, obs byte[>..]&, who byte[>..]&) bool {
 	var got = false; var en byte[>..] = []; var ea byte[>..] = [];
@@ -576,7 +585,8 @@ fn env_drain(a Chat&, strict bool, obs byte[>..]&, who byte[>..]&) bool {
 			if !contains(a.watch[..], id) { continue; }
 			env_text(d, m, id, txt, a.btn);
 			if obs.len > 0 { obs.push('\n'); }
-			obs.append("(the message changed:)\n"); obs.append(cut(txt, 1777));
+			var tc byte[>..] = []; gm_plain(txt, tc, true);
+			obs.append("(the message changed:)\n"); obs.append(cut(tc, 1777));
 			got = true;
 			continue;
 		}
@@ -589,14 +599,17 @@ fn env_drain(a Chat&, strict bool, obs byte[>..]&, who byte[>..]&) bool {
 			continue;
 		}
 		let known = okun && env_has(a.users, un);
-		if a.mid < 0 || !((okr && (rto == a.mid || contains(a.watch[..], rto))) || (known && id > a.mid && !strict)) { continue; }
+		let ct, okct = json::as_string(d, json::member(d, m, "content"));
+		if !known && okct && ct.len > 1 && env_sig(ct[0]) { a.oth = id; }
+		if !env_mine(a.mid, a.sent[..], a.watch[..], okr, rto, known, id, a.oth, strict) { continue; }
 		if okun && !known && a.users.len + un.len < 3990 { a.users.append(un); a.users.push('\n'); }
 		if okun && !env_has(who, un) { who.append(un); who.push('\n'); }
 		if a.watch.len < 64 { a.watch.push(id); }
 		env_text(d, m, id, txt, a.btn);
 		if trim(txt).len == 0 { print("env ! reply ", id, " from ", un, " has nothing this reader can show (", ea.len, " raw bytes): its message format changed"); flush_stdout(); txt.append("(a reply came, but in a form that could not be read)"); }
 		if obs.len > 0 { obs.push('\n'); }
-		obs.append(cut(txt, 1777));
+		var tc byte[>..] = []; gm_plain(txt, tc, true);
+		obs.append(cut(tc, 1777));
 		got = true;
 	}
 	got
@@ -898,7 +911,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 	env_board(steps, st0, r.facts);
 	var lastc byte[>..] = []; var lasto byte[>..] = []; var path byte[>..] = [];
 	for s in steps { if s.sent { lastc.clear(); lastc.append(s.cmd); lasto.clear(); lasto.append(s.oc); if !contains_ci(path, s.cmd[..]) && path.len < 160 { if path.len > 0 { path.append(" > "); } path.append(s.cmd); } } }
-	if gm_on && sent > 0 && (lasto == "ok" || r.end != "done") { var gk byte[>..] = []; gk.append("goal: "); gm_clean(cut(goal, 60), gk); gk.push('\t'); gm_clean(if r.end == "done" { path[..] } else { lastc[..] }, gk); gk.append(if r.end == "done" { "\tdone" } else { "\tstuck" }); gm_put(gm_les, 3, gk, r.end, true); gm_save(); }
+	if gm_on && sent > 0 && (lasto == "ok" || r.end != "done") && !contains_ci(r.end, " cap") { var gk byte[>..] = []; gk.append("goal: "); gm_clean(cut(goal, 60), gk); gk.push('\t'); gm_clean(if r.end == "done" { path[..] } else { lastc[..] }, gk); gk.append(if r.end == "done" { "\tdone" } else { "\tstuck" }); gm_put(gm_les, 3, gk, r.end, true); gm_save(); }
 	var sl byte[>..] = [];
 	for s in steps { if s.sent && !env_has(sl, s.cmd[..], 31) && sl.len < 377 { sl.append(s.cmd); sl.push(31); } }
 	if gm_dir.len > 0 && sent > 0 { var jn byte[>..] = []; var jp byte[>..] = []; var fc byte[>..] = []; var gc byte[>..] = []; var sc byte[>..] = []; gm_clean(trim(r.facts), fc); gm_clean(cut(env_goal(goal), 120), gc); for c in sl { if c == 31 { sc.append(", "); } else { sc.push(c); } } gm_p("last.tsv", jp); format(jn, time_ns() / 1000000000, "\t", gc, "\t", r.end, "\t", sc, "\t", fc, "\n"); write_file(jp, jn); }
