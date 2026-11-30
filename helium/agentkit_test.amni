@@ -263,6 +263,25 @@ fn test_terminal() {
 	check("term session grant isolated", term_run("", "mv /tmp/agentkit-test-term/a /tmp/agentkit-test-term/c", o) == false);
 	tk.clear(); read_file(pending_path(), tk); var ts = json::Doc{}; let r4, e4 = json::parse(split(tk, '\n')[0], ts); var t4 byte[>..] = []; t4.append(jstr(ts, json::member(ts, r4, "token")));
 	check("term session covers", term_confirm(t4, "session", o) && grant_match(session_path(), "mv", "") && !grant_match(grants_path(), "mv", ""));
+	check("job refuses destructive", !job_start("", "rm -rf /", o) && contains(o, "destructive"));
+	check("job gates uncovered", !job_start("", "python loop.py", o) && contains(o, "needs approval"));
+	var js byte[>..] = []; check("job starts", job_start("", "printf one; printf two; sleep 1; printf three", js) && contains(js, "started job"));
+	var id byte[>..] = []; for w in split(js, ' ') { if w.len > 10 && w[0] >= '0' && w[0] <= '9' { id.clear(); id.append(w); } }
+	check("job polling running", job_poll(id, o) && (o == "running" || o == "starting"));
+	var tries = 0; while tries < 200 && !file_exists(str("/tmp/agentkit-test-term/jobs/", id, "/done")) { sleep_ms(50); tries++; }
+	check("job exited rc 0", job_poll(id, o) && o == "exited rc 0");
+	check("job tail captures output", job_tail(id, 20, o) && contains(o, "onetwo") && contains(o, "three") && !contains(o, "Script started"));
+	var bg byte[>..] = []; job_start("", "tail -f /dev/null", bg);
+	var bid byte[>..] = []; for w in split(bg, ' ') { if w.len > 10 && w[0] >= '0' && w[0] <= '9' { bid.clear(); bid.append(w); } }
+	check("job kill stops it", job_kill(bid, o) && contains(o, "killed"));
+	sleep_ms(200); check("job killed not alive", !job_alive(bid));
+	var jl byte[>..] = []; job_list(jl); check("job list shows jobs", contains(jl, id));
+	var ne byte[>..] = []; job_start("", "true", ne);
+	var nid byte[>..] = []; for w in split(ne, ' ') { if w.len > 10 && w[0] >= '0' && w[0] <= '9' { nid.clear(); nid.append(w); } }
+	var nt = 0; while nt < 200 && !file_exists(str("/tmp/agentkit-test-term/jobs/", nid, "/done")) { sleep_ms(50); nt++; }
+	sleep_ms(150);
+	var notified byte[>..] = []; read_file("/tmp/agentkit-test-term/notified", notified);
+	check("job notify on exit", contains(notified, nid));
 }
 fn test_subagents() {
 	var ts byte[>..][>..] = []; ts.push(str("first task")); ts.push(str("second's task")); ts.push(str("third task"));
