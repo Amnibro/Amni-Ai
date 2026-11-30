@@ -1,0 +1,8 @@
+import os;
+namespace check;
+var PASS = 0;
+var FAIL = 0;
+var DIRS byte[>..] = [];
+fn ok(name const byte[:], c bool) { if c { PASS++; } else { FAIL++; write_stdout(str("FAIL ", name, "\n")); } }
+fn fresh(d const byte[:]) byte[>..] { let p = str("/tmp/amem-test-", d, "-", time_ns()); make_dir(p); DIRS.append(str(" '", p, "'")); p }
+fn done(suite const byte[:]) { run_command(str("rm -rf", DIRS)); write_stdout(str(suite, ": ", PASS, " passed, ", FAIL, " failed\n")); if FAIL > 0 { exit(1); } }
