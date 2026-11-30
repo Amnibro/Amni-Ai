@@ -1,0 +1,91 @@
+import os;
+namespace store;
+struct Fact { id int, ts int, key byte[>..], src byte[>..], trust byte[>..], state byte[>..], val byte[>..] }
+fn at(d const byte[:], f const byte[:]) byte[>..] { str(d, "/", f) }
+fn now() int { time_ns() / 1000000000 }
+fn esc(o byte[>..]&, s const byte[:]) { for i in s.len { o.append(if s[i] == '\\' { "\\\\" } else if s[i] == '\t' { "\\t" } else if s[i] == '\n' { "\\n" } else { s[i..i + 1] }); } }
+fn unesc(s const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	var i = 0;
+	while i < s.len { let e = s[i] == '\\' && i + 1 < s.len; o.push(if !e { s[i] } else if s[i + 1] == 't' { '\t' } else if s[i + 1] == 'n' { '\n' } else { s[i + 1] }); i += if e { 2 } else { 1 }; }
+	o
+}
+fn load(d const byte[:]) Fact[>..] {
+	var fs Fact[>..] = [];
+	var t byte[>..] = [];
+	if !read_file(at(d, "facts.tsv"), t) { return fs; }
+	for ln in split(t, '\n') {
+		let p = split(ln, '\t');
+		if p.len == 7 { fs.push(Fact { id: to_int(p[0]), ts: to_int(p[1]), key: unesc(p[2]), src: unesc(p[3]), trust: unesc(p[4]), state: unesc(p[5]), val: unesc(p[6]) }); }
+	}
+	fs
+}
+fn save(d const byte[:], fs Fact[>..]&) bool {
+	var o byte[>..] = [];
+	for i in fs.len { o.append(str(fs[i].id, "\t", fs[i].ts, "\t")); esc(o, fs[i].key); o.push('\t'); esc(o, fs[i].src); o.push('\t'); esc(o, fs[i].trust); o.push('\t'); esc(o, fs[i].state); o.push('\t'); esc(o, fs[i].val); o.push('\n'); }
+	write_file_atomic(at(d, "facts.tsv"), o)
+}
+fn trust_of(d const byte[:], src const byte[:]) byte[>..] {
+	var t byte[>..] = [];
+	var out = str("untrusted");
+	var best = 0;
+	if !read_file(at(d, "policy.tsv"), t) { return out; }
+	for ln in split(t, '\n') {
+		let p = split(ln, '\t');
+		if p.len >= 2 && p[0].len > best && src.len >= p[0].len && src[..p[0].len] == p[0] { best = p[0].len; out = str(trim_end(p[1])); }
+	}
+	out
+}
+fn proves(trust const byte[:]) bool { trust == "trusted" || trust == "observed" }
+fn tok(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '?' || c == '!' || c == '/' || c == '-' }
+fn low(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn shown(t const byte[:], corpus const byte[:]) bool {
+	if t.len == 0 || corpus.len < t.len { return false; }
+	for i in corpus.len - t.len + 1 {
+		var m = true;
+		for j in t.len { if low(corpus[i + j]) != low(t[j]) { m = false; break; } }
+		if m && (i == 0 || !tok(corpus[i - 1]) || !tok(t[0])) && (i + t.len == corpus.len || !tok(corpus[i + t.len]) || !tok(t[t.len - 1])) { return true; }
+	}
+	false
+}
+fn put(d const byte[:], key const byte[:], val const byte[:], src const byte[:]) Fact {
+	var fs = load(d);
+	let tr = trust_of(d, src);
+	let f = Fact { id: if fs.len == 0 { 1 } else { fs[fs.len - 1].id + 1 }, ts: now(), key: str(key), src: str(src), trust: tr, state: str(if proves(tr) { "live" } else { "quarantine" }), val: str(val) };
+	fs.push(copy(f));
+	save(d, fs);
+	f
+}
+fn verify(d const byte[:], by const byte[:], evidence const byte[:]) int {
+	if !proves(trust_of(d, by)) { return -1; }
+	var fs = load(d);
+	var n = 0;
+	for i in fs.len { if fs[i].state == "quarantine" && shown(fs[i].val, evidence) { fs[i].state = str("live"); fs[i].trust = str("verified:", by); n++; } }
+	if n > 0 { save(d, fs); }
+	n
+}
+fn mark(d const byte[:], id int, state const byte[:], by const byte[:]) bool {
+	if by.len > 0 && trust_of(d, by) != "trusted" { return false; }
+	var fs = load(d);
+	var hit = false;
+	for i in fs.len { if fs[i].id == id { fs[i].state = str(state); fs[i].trust = if by.len > 0 { str("verified:", by) } else { fs[i].trust }; hit = true; } }
+	hit && save(d, fs)
+}
+fn context(d const byte[:], prefix const byte[:]) byte[>..] {
+	let fs = load(d);
+	var o byte[>..] = [];
+	var seen = str("\n");
+	var i = fs.len;
+	while i > 0 {
+		i--;
+		let k = str("\n", fs[i].key, "\n");
+		if fs[i].state == "live" && fs[i].key.len >= prefix.len && fs[i].key[..prefix.len] == prefix && find(seen, k, 0) < 0 { seen.append(k[1..]); o.append(str(fs[i].key, ": ", fs[i].val, "\n")); }
+	}
+	o
+}
+fn listing(d const byte[:], state const byte[:]) byte[>..] {
+	let fs = load(d);
+	var o byte[>..] = [];
+	for i in fs.len { if state.len == 0 || fs[i].state == state { o.append(str("#", fs[i].id, " ", fs[i].state, " ", fs[i].key, " = ", fs[i].val, "  [", fs[i].src, ", ", fs[i].trust, "]\n")); } }
+	o
+}

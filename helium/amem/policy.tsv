@@ -1,0 +1,9 @@
+user:	trusted
+game:	observed
+env:	observed
+tool:	observed
+self:	untrusted
+model:	untrusted
+web:	untrusted
+inbound:	untrusted
+federated:	untrusted
