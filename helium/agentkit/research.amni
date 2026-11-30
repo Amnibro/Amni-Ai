@@ -1,0 +1,7 @@
+import os;
+import net.http;
+import agentkit.sys;
+import agentkit.llm;
+fn rs_fetch(src const byte[:], out byte[>..]&) bool { if starts_with(src, "http://") || starts_with(src, "https://") { let r = net::http_json("GET", src, "", "", 15000); if r.status != 200 { return false; } out.append(r.body[..]); return true; } read_file(src, out) }
+fn rs_context(sources byte[>..][>..]&, ctx byte[>..]&, cited byte[>..]&) int { var n = 0; for s in sources { var body byte[>..] = []; if !rs_fetch(s[..], body) { continue; } n = n + 1; ctx.append("["); ctx.append(str(n)); ctx.append("] source: "); ctx.append(s[..]); ctx.push('\n'); ctx.append(cut_utf8(body[..], 4000)); ctx.push('\n'); ctx.push('\n'); cited.append("["); cited.append(str(n)); cited.append("] "); cited.append(s[..]); cited.push('\n'); } n }
+fn rs_run(question const byte[:], sources byte[>..][>..]&, out byte[>..]&) bool { var ctx byte[>..] = []; var cited byte[>..] = []; let n = rs_context(sources, ctx, cited); if n == 0 { out.append("no sources fetched"); return false; } let sys = "You are a research assistant. Using only the numbered sources, answer the question. Cite every claim with [n]. Surface any conflicts or gaps between sources explicitly."; var user byte[>..] = []; user.append("Question: "); user.append(question); user.append("\n\nSources:\n"); user.append(ctx[..]); var ans byte[>..] = []; if !llm_chat(llm_url(), sys, user[..], "", ans) { return false; } out.append(ans[..]); out.append("\n\nSources:\n"); out.append(cited[..]); true }
