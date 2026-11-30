@@ -13,7 +13,7 @@ fn mcp_load(path const byte[:], out Mcp[>..]&) bool {
 	if err.len != 0 { return false; }
 	let ss = json::member(d, root, "mcpServers");
 	var safe byte[>..][>..] = [];
-	for k in split("PATH HOME LANG LC_ALL TMPDIR USER NODE_PATH XDG_RUNTIME_DIR", ' ') { safe.push(copy(k)); }
+	for k in split("PATH HOME LANG LC_ALL TMPDIR USER NODE_PATH XDG_RUNTIME_DIR SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT TEMP TMP USERPROFILE APPDATA LOCALAPPDATA", ' ') { safe.push(copy(k)); }
 	json::each(d, ss) { c =>
 		let dis, dok = json::as_bool(d, json::member(d, c, "disabled"));
 		var m = Mcp{};

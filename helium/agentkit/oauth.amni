@@ -81,8 +81,8 @@ fn oauth_login(server const byte[:], err byte[>..]&) bool {
 	flush_stdout();
 	var query byte[>..] = [];
 	let wait, wok = parse_int(getenv_or("AMNI_OAUTH_WAIT_MS", "180000"));
-	if !loopback_accept(fd, if wok { wait } else { 180000 }, query) { c_close(fd as i32); err.append("timed out waiting for the authorization redirect"); return false; }
-	c_close(fd as i32);
+	if !loopback_accept(fd, if wok { wait } else { 180000 }, query) { loopback_close(fd); err.append("timed out waiting for the authorization redirect"); return false; }
+	loopback_close(fd);
 	if query_get(query, "state") != state { err.append("state mismatch; aborting"); return false; }
 	let code = query_get(query, "code");
 	if code.len == 0 { err.append("no code in callback: "); err.append(query_get(query, "error")); return false; }
