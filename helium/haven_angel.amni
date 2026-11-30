@@ -8,6 +8,7 @@ import env.core;
 import env.tools;
 import amem.store;
 import amem.dream;
+import amem.skills;
 fn read_env_key(env_buf const byte[:], key const byte[:], out byte[>..]&) bool {
 	out.clear();
 	if env(key, out) && out.len > 0 { return true; }
@@ -509,6 +510,11 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if reply_ctx.len > 0 {
 		convo.append("(They replied to: "); convo.append(reply_ctx); convo.append(")\n");
 	}
+	var md byte[>..] = []; mem_dir(bot_name, md);
+	var sctx byte[>..] = []; if game { sctx.append("game:"); env_game(a, sctx); } else { sctx.append("chat"); }
+	var skl byte[>..] = [];
+	if skills::recall(md, sctx, q, skl) > 0 { convo.append("SKILLS YOU LEARNED ON SIMILAR TASKS (the steps that worked before; run them again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
+	var did byte[>..] = []; var dsrc byte[>..] = [];
 	var lurl byte[>..] = [];
 	if extract_url(msg, lurl) || extract_url(reply_ctx, lurl) {
 		var lres byte[>..] = [];
@@ -556,7 +562,9 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [] };
 			var goal byte[>..] = []; goal.append(msg);
 			if !eq_ci(trim(targ), trim(msg)) { goal.append(" (your plan: "); goal.append(targ); goal.push(')'); }
+			if skl.len > 0 { goal.append(" (what worked before: "); goal.append(cut(skl, 400)); goal.push(')'); }
 			env_run(a, goal, speaker, chan_hist, corpus, bot_name, owner, env_url, r);
+			if eq_ci(r.end, "done") && r.sent > 0 { var nc = 0; did.append("act: "); gm_lines(r.log) { l => { if starts_with(l, "> ") && nc < 7 { if nc > 0 { did.append("; "); } did.append(trim(l[2..])); nc++; } } }; did.append("; "); dsrc.clear(); dsrc.append("game:"); env_game(a, dsrc); }
 			var ev byte[>..] = []; gm_lines(r.log) { l => { if !starts_with(l, "> ") { ev.append(l); ev.push('\n'); } } };
 			var gby byte[>..] = []; gby.append("game:"); env_game(a, gby); if gby.len > 5 { mem_verify(bot_name, gby, ev); }
 			print(bot_name, " [act sent=", r.sent, " end=", r.end, " secs=", r.secs, "]");
@@ -604,6 +612,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			print(bot_name, " [step=", step, " tool:", tname, " arg=", targ, "] -> ", tres.len, " bytes");
 			flush_stdout();
 			tools_log.append("- "); tools_log.append(tname); tools_log.push('('); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(cut(tres, 140)); tools_log.push('\n');
+			if !thin && tres.len > 0 && (eq_ci(tname, "web_search") || eq_ci(tname, "web_fetch") || eq_ci(tname, "haven_kb") || eq_ci(tname, "tier0_recall")) { format(did, tname, "(", targ, "); "); if dsrc.len == 0 { format(dsrc, "tool:", tname); } }
 			convo.append("\n\n<tool_response>\n"); fit(tres, 1200, convo); convo.append("\n</tool_response>");
 			convo.append(if step == 10 || (ncalls >= 3 && !game) { "\n\nTool budget used. Reply now in concise plain English from what you know and these results (NO JSON)." } else { "\n\nIf this result answers the message, give your final plain-text answer now. Call another tool only if something essential is still missing." });
 			continue;
@@ -635,7 +644,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\nQuote only these live facts for your model and hardware. Reply in plain sentences, with no JSON, and do not tell the user to call a tool.");
 			continue;
 		}
-		if miss == 1 || miss == 2 || contains_ci(why, "tool") {
+		if miss == 1 || miss == 2 || contains_ci(why, "tool") || (ncalls == 0 && !acted && !judged && step < 10 && skills::failed(clean)) {
 			judged = true;
 			convo.append("\n\n[HARNESS]: That reply needs a live lookup you have not done, tells the user to call a tool, or claims a tool is missing. Call the tool now"); convo.append(if game { " (act for anything in this channel)" } else { "" }); convo.append(", then answer from its result. Do not tell the user to call a tool.");
 			continue;
@@ -658,6 +667,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
 		keep_links(clean, seen, out);
 		if trim(out).len == 0 { return false; }
+		if did.len > 0 && dsrc.len > 0 && !contains_ci(tools_log, "self_info") { let _ = skills::learn(md, sctx, q, trim(did), out, dsrc); }
 		if !env_live(a) { return true; }
 		var dconvo byte[>..] = [];
 		dconvo.append("USER MESSAGE: "); dconvo.append(msg);

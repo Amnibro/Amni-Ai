@@ -1,0 +1,28 @@
+use amni-ai
+into amem/skills.amni
+
+The module starts with the lines "import os;", "import .store;", "import .dream;", "import .sphere;" and "namespace skills;". A skill is a how-to the bot learned from a task whose outcome its tools backed up. Skills live in their own amem store folder and are matched by spherical recall over the task's content words.
+
+A Word holds its text, its sphere node (minus one when the sphere does not know it) and its recall radius (2.0 until computed). A Skill holds its store key, its context, its task, what was done, what came of it, its category word and the Words of its task.
+
+`stem(w)` returns w without a trailing "s" when w is longer than three bytes, otherwise w.
+
+`tidy(text)` returns text as one clean line: each line loses a leading speaker label (one to 32 ASCII letters, digits, underscores, dots or dashes directly followed by a colon and a space), every word starting with "@" is dropped, the lines are joined with single spaces, runs of whitespace become one space, and the result is trimmed.
+
+`words(text, radii)` returns the content Words of text. Lowercase the text and split it into tokens: maximal runs of ASCII letters, digits, apostrophes and dashes, with leading and trailing apostrophes and dashes trimmed and a trailing "'s" dropped. A token is content when it is at least three bytes long and is not one of: the a an and or but if then of to in on at for with by from about as is are was were be been being am you he she it we they me my your our their this that these those what whats which who whom how why when where can could would should will do does did done not no yes so just now please hey thanks thank all any some most more ever need want tell let get got make also very really there here its into out up down over than too only same other adam ami frank. Each content token becomes a Word whose node is sphere::node_of of the token, or of its stem when the token itself is not found. Then each adjacent pair of tokens (content or not) whose two texts joined with a space, or else joined with nothing, have a node adds a Word whose text is the two tokens joined with nothing and whose node is that one. When radii is true, every Word with a node gets sphere::radius of it.
+
+`wmatch(a, b)` scores how well Word b matches Word a: 1.0 when the texts or their stems are equal, 0.0 when either node is minus one, 1.0 for the same node, 0.7 when sphere::near of a's node, b's node and a's radius holds, otherwise 0.0.
+
+`score(q, s)` is how alike two Word lists are: zero when either is empty, otherwise half of the sum of two averages, the average over the Words of q of their best wmatch against any Word of s, and the average over the Words of s of the best wmatch of any Word of q against them (q's Word always comes first in wmatch).
+
+`category(ws, out)` appends the task's category to out: the Word with a node and the smallest sphere::count_of (the first one on ties), written as its node's sphere::cell at level 64, a dot, and its text; or "0.misc" when no Word has a node.
+
+`dir_of(base, out)` appends base followed by "/skills" to out, makes that folder, and copies base's policy.tsv into it when the folder has none yet.
+
+`latest(d)` returns the live skills of store folder d, newest first, one per key: store::load the facts, walk them from the end, keep facts whose state is "live" and whose key starts with "skill." and has not been kept yet. The value holds ctx, task, did and got separated by tabs; values without four fields are skipped. The category word is the key's third dot-separated part. Words come from words of the task without radii.
+
+`failed(got)` tells whether a reply admits the task did not work: it contains, ignoring case, "could not", "couldn't", "can't", "cannot", "unable to", "not sure", "don't know", "do not know", "no results", "failed", "error", "didn't give", "did not give", "didn't find", "did not find", "wasn't able", "was not able", "try again", "no information" or "not available".
+
+`learn(base, ctx, task, did, got, src)` stores what worked and reports whether it saved anything. It first replaces task with tidy of task. It saves nothing when did is empty, when failed of got holds, or when task has no content Words. It computes the task's Words with radii and the skill folder with dir_of. The key is the existing key of the first latest skill with the same ctx whose score against the new Words is at least 0.7 (patching that skill's guide), otherwise "skill." followed by the category, a dot and a slug of the task: its first 40 bytes lowercased with every run of other bytes than ASCII letters and digits turned into one underscore. The value is ctx, the task cut to 200 bytes, did cut to 400 bytes and got cut to 240 bytes, joined by tabs. When a patched skill already has exactly this value nothing is saved. Otherwise store::put the key, value and src, dream::commit the folder with a message of "skill " then the key then " from " then src, print "skills: " then "patched " or "learned " then the key, call flush_stdout, and report true.
+
+`recall(base, ctx, text, out)` appends the skills that fit text to out and returns how many. It computes the Words of tidy of text with radii and walks the latest skills of the skill folder. A skill fits when its ctx is "chat" or equals ctx, and its score against text's Words is at least 0.35. Up to the three best fits, best first, each add a line of "- [" category word "] asked: " task " | worked: " did, ending in a newline. Results are left out so old answers are never reused as facts.
