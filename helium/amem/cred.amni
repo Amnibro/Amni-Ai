@@ -1,0 +1,96 @@
+import os;
+import base64;
+import store;
+import dream;
+namespace cred;
+struct Sec { handle byte[>..], host byte[>..], val byte[>..] }
+fn vd(d const byte[:]) byte[>..] { store::at(d, "vault") }
+fn vf(d const byte[:]) byte[>..] { store::at(vd(d), "secrets.tsv") }
+fn lock(d const byte[:]) bool { make_dir(d); make_dir(vd(d)); run_command(str("chmod 700 ", dream::q(vd(d)))) == 0 }
+fn load(d const byte[:]) Sec[>..] { var t byte[>..] = []; var o Sec[>..] = []; read_file(vf(d), t); for ln in split(t, '\n') { let p = split(ln, '\t'); if p.len == 3 { o.push(Sec { handle: str(p[0]), host: str(p[1]), val: store::unesc(p[2]) }); } } o }
+fn save(d const byte[:], ss Sec[>..]&) bool { var o byte[>..] = []; for s in ss { o.append(str(s.handle, "\t", s.host, "\t")); store::esc(o, s.val); o.push('\n'); } lock(d) && write_file_atomic(vf(d), o) && run_command(str("chmod 600 ", dream::q(vf(d)))) == 0 }
+fn good(h const byte[:]) bool { if h.len == 0 { return false; } for c in h { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') { return false; } } true }
+fn add(d const byte[:], h const byte[:], host const byte[:], v const byte[:]) bool {
+	let val = trim_end(v);
+	if !good(h) || !good(if host.len > 2 && host[..2] == "*." { host[2..] } else { host }) || val.len == 0 { return false; }
+	var ss Sec[>..] = [];
+	for s in load(d) { if s.handle != h { ss.push(copy(s)); } }
+	ss.push(Sec { handle: str(h), host: str(host), val: str(val) });
+	save(d, ss)
+}
+fn drop(d const byte[:], h const byte[:]) bool { var ss Sec[>..] = []; var hit = false; for s in load(d) { if s.handle == h { hit = true; } else { ss.push(copy(s)); } } hit && save(d, ss) }
+fn listing(d const byte[:]) byte[>..] { var o byte[>..] = []; for s in load(d) { o.append(str(s.handle, " host=", s.host, " len=", s.val.len, "\n")); } o }
+fn allows(pat const byte[:], host const byte[:]) bool { pat == host || (pat.len > 2 && pat[..2] == "*." && host.len > pat.len - 1 && host[host.len - (pat.len - 1)..] == pat[1..]) }
+fn host_of(url const byte[:]) byte[>..] {
+	let s = find(url, "://", 0);
+	if s < 0 || !(url[..s] == "https" || url[..s] == "http") { return str(""); }
+	var e = s + 3;
+	while e < url.len && url[e] != '/' && url[e] != ':' && url[e] != '?' && url[e] != '#' { e++; }
+	let h = url[s + 3..e];
+	if find(h, "@", 0) >= 0 { str("") } else { low(h) }
+}
+fn low(s const byte[:]) byte[>..] { var o byte[>..] = []; for c in s { o.push(if c >= 'A' && c <= 'Z' { (c as int + 32) as! byte } else { c }); } o }
+fn inject(ss Sec[>..]&, s const byte[:], host const byte[:], o byte[>..]&) byte[>..] {
+	var i = 0;
+	while i < s.len {
+		let a = find(s, "{{secret:", i);
+		if a < 0 { o.append(s[i..]); break; }
+		let z = find(s, "}}", a);
+		if z < 0 { return str("unterminated secret handle"); }
+		o.append(s[i..a]);
+		let h = s[a + 9..z];
+		var k = -1;
+		for j in ss.len { if ss[j].handle == h { k = j; } }
+		if k < 0 { return str("unknown secret ", h); }
+		if !allows(ss[k].host, host) { return str("secret ", h, " is not allowed for host ", host); }
+		o.append(ss[k].val);
+		i = z + 2;
+	}
+	str("")
+}
+fn redact(d const byte[:], t const byte[:]) byte[>..] {
+	var o = str(t);
+	for s in load(d) {
+		var b byte[>..] = [];
+		base64::encode(b, s.val);
+		let tag = str("{{secret:", s.handle, "}}");
+		o = replace(o, s.val, tag);
+		if b.len >= 8 { o = replace(o, b, tag); }
+	}
+	o
+}
+fn qc(o byte[>..]&, k const byte[:], v const byte[:]) { o.append(str(k, " = \"")); for c in v { if c == '"' || c == '\\' { o.push('\\'); } if c != '\n' && c != '\r' { o.push(c); } } o.append("\"\n"); }
+fn egress(d const byte[:], req const byte[:], client const byte[:]) int, byte[>..] {
+	let ss = load(d);
+	let cut = find(req, "\n\n", 0);
+	let head = if cut < 0 { req } else { req[..cut] };
+	let body = if cut < 0 { "" } else { req[cut + 2..] };
+	let ls = split(head, '\n');
+	let first = split(ls[0], ' ');
+	if first.len < 2 { return 2, str("refused: first line must be METHOD URL\n"); }
+	let host = host_of(trim_end(first[1]));
+	if host.len == 0 { return 2, str("refused: only http(s) URLs with a plain host\n"); }
+	var cfg byte[>..] = [];
+	var u byte[>..] = [];
+	var why = inject(ss, trim_end(first[1]), host, u);
+	qc(cfg, "url", u);
+	qc(cfg, "request", first[0]);
+	for k in ls.len { if k > 0 && why.len == 0 && trim_end(ls[k]).len > 0 { var h byte[>..] = []; why = inject(ss, trim_end(ls[k]), host, h); qc(cfg, "header", h); } }
+	var b byte[>..] = [];
+	if why.len == 0 { why = inject(ss, body, host, b); }
+	if why.len > 0 { return 2, str("refused: ", why, "\n"); }
+	if !lock(d) { return 3, str("refused: vault dir is not private\n"); }
+	let cf = store::at(vd(d), str(".egress.", time_ns()));
+	let bf = str(cf, ".body");
+	let of = str(cf, ".out");
+	if body.len > 0 { write_file(bf, b); qc(cfg, "data-binary", str("@", bf)); }
+	cfg.append("silent\nshow-error\nmax-time = 60\nwrite-out = \"\\n%{http_code}\\n\"\n");
+	write_file(cf, cfg);
+	let rc = run_command(str(dream::q(client), " -K ", dream::q(cf), " > ", dream::q(of), " 2>&1"));
+	var out byte[>..] = [];
+	read_file(of, out);
+	delete_file(cf);
+	delete_file(bf);
+	delete_file(of);
+	return if rc == 0 { 0 } else { 1 }, redact(d, out);
+}

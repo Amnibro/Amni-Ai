@@ -6,6 +6,7 @@ fn sh(d const byte[:], cmd const byte[:]) byte[>..] { var o byte[>..] = []; let 
 fn git(d const byte[:], a const byte[:]) byte[>..] { sh(d, str("git -C ", q(d), " -c user.name=amem -c user.email=amem@localhost ", a)) }
 fn commit(d const byte[:], msg const byte[:]) byte[>..] {
 	if !is_dir(store::at(d, ".git")) { git(d, "init -q"); write_file(store::at(d, ".gitignore"), ".amem.out\n"); }
+	write_file(store::at(d, ".git/info/exclude"), ".amem.*\nvault/\n");
 	git(d, "add -A");
 	if sh(d, str("git -C ", q(d), " diff --cached --quiet; echo $?")) == "1" { git(d, str("commit -q -m ", q(msg))); }
 	git(d, "rev-parse --short HEAD")
