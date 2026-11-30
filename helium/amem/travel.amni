@@ -1,0 +1,49 @@
+import os;
+import store;
+import dream;
+namespace travel;
+fn rp(d const byte[:], ws const byte[:]) byte[>..] { dream::sh(d, str("realpath -- ", dream::q(ws))) }
+fn gd(d const byte[:], ws const byte[:]) byte[>..] { str(d, "/ws/", replace(rp(d, ws), "/", "_"), ".git") }
+fn g(d const byte[:], ws const byte[:], a const byte[:]) byte[>..] { dream::sh(d, str("git --git-dir=", dream::q(gd(d, ws)), " --work-tree=", dream::q(rp(d, ws)), " -c user.name=amem -c user.email=amem@localhost ", a)) }
+fn ok(d const byte[:], ws const byte[:]) bool { let w = rp(d, ws); let m = rp(d, d); is_dir(w) && w != "/" && !(m.len >= w.len && m[..w.len] == w) }
+fn snap(d const byte[:], ws const byte[:], label const byte[:]) byte[>..] {
+	if !ok(d, ws) { return str(""); }
+	make_dir(str(d, "/ws"));
+	if !is_dir(gd(d, ws)) { dream::sh(d, str("git init -q --bare ", dream::q(gd(d, ws)))); write_file(str(gd(d, ws), "/info/exclude"), ".git\n"); }
+	g(d, ws, "add -A");
+	let n = to_int(dream::sh(d, str("git --git-dir=", dream::q(gd(d, ws)), " tag -l 's*' | wc -l"))) + 1;
+	g(d, ws, str("commit -q --allow-empty -m ", dream::q(if label.len > 0 { label } else { str("snapshot ", n) })));
+	g(d, ws, str("tag s", n));
+	str("s", n)
+}
+fn snaps(d const byte[:], ws const byte[:]) byte[>..] { str(g(d, ws, "for-each-ref --sort=version:refname --format='%(refname:short) %(objectname:short) %(creatordate:format:%Y-%m-%d %H:%M:%S) %(contents:subject)' refs/tags/"), "\n") }
+fn has(d const byte[:], ws const byte[:], s const byte[:]) bool { s.len > 1 && s[0] == 's' && g(d, ws, str("rev-parse -q --verify ", dream::q(s), " >/dev/null && echo yes")) == "yes" }
+fn diff(d const byte[:], ws const byte[:], a const byte[:], b const byte[:]) byte[>..] { str(g(d, ws, str("diff --stat --patch ", dream::q(a), if b.len > 0 { str(" ", dream::q(b)) } else { str("") })), "\n") }
+fn rollback(d const byte[:], ws const byte[:], s const byte[:]) byte[>..] {
+	if !ok(d, ws) || !has(d, ws, s) { return str(""); }
+	let keep = snap(d, ws, str("before rollback to ", s));
+	g(d, ws, str("reset -q --hard ", dream::q(s)));
+	keep
+}
+fn lines(t const byte[:], n int) byte[>..] { var o byte[>..] = []; var k = 0; for i in t.len { if n > 0 && k == n { break; } o.push(t[i]); if t[i] == '\n' { k++; } } o }
+fn fork(d const byte[:], src const byte[:], n int, dst const byte[:]) bool {
+	var t byte[>..] = [];
+	if file_exists(dst) || !read_file(src, t) || !write_file_atomic(dst, lines(t, n)) { return false; }
+	var r byte[>..] = [];
+	r.append(str(store::now(), "\t")); store::esc(r, rp(d, src)); r.append(str("\t", n, "\t")); store::esc(r, rp(d, dst)); r.push('\n');
+	append_file(store::at(d, "forks.tsv"), r)
+}
+fn lineage(d const byte[:], file const byte[:]) byte[>..] {
+	var t byte[>..] = [];
+	read_file(store::at(d, "forks.tsv"), t);
+	let rows = split(t, '\n');
+	var cur = rp(d, file);
+	var o = str(cur, "\n");
+	var hops = 0;
+	var hit = true;
+	while hit && hops < rows.len {
+		hit = false;
+		for ln in rows { let p = split(ln, '\t'); if p.len == 4 && store::unesc(p[3]) == cur { cur = store::unesc(p[1]); o.append(str("  forked at line ", p[2], " from ", cur, "\n")); hit = true; hops++; break; } }
+	}
+	o
+}
