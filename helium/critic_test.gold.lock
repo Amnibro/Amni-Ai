@@ -1,4 +1,4 @@
-=== -28ade658af410fc1
+=== 7aacb40f4280c88f
 import env.critic;
 import amem.check;
 fn main() {
@@ -38,7 +38,7 @@ fn main() {
 	check::ok("split", talk[..] == "Checking.\n" && moves[..] == "?shop 2\n!daily\n");
 	var verdict byte[>..] = [];
 	var why byte[>..] = [];
-	critic::grade("http://127.0.0.1:1", "Anthony", "Adam", "daily", "", "?shop 2\n!daily", true, verdict, why);
+	critic::grade("http://127.0.0.1:1", "Anthony", "Adam", "Amnibro: ?shop", "daily", "", "?shop 2\n!daily", true, verdict, why);
 	check::ok("grade move", verdict[..] == "move" && why.len == 0);
 	check::ok("delivered", critic::delivered("move") && critic::delivered("Done") && critic::delivered(""));
 	check::ok("not delivered", !critic::delivered("partial") && !critic::delivered("none"));

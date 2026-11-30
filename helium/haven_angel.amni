@@ -277,7 +277,7 @@ fn pick_hist(recs const byte[:], speaker const byte[:], msg const byte[:], bot c
 		let body = if ce < l.len { l[ce + 1..] } else { l };
 		let _, h = word_hits(msg, body, 5);
 		let mine = eq_ci(who, bot);
-		let keep = eq_ci(who, speaker) || (!mine && (h >= 1 || (who.len > 1 && env_word(who, msg, true)))) || i + 2 >= n;
+		let keep = eq_ci(who, speaker) || (!mine && (h >= 1 || (who.len > 1 && env_word(who, msg, true)))) || i + 17 >= n;
 		if keep { out.append(l); out.push('\n'); }
 		i++;
 	} };
@@ -287,13 +287,26 @@ fn hist_speaker(l const byte[:]) const byte[:], const byte[:] {
 	if ce < l.len { return l[..ce], l[ce + 1..]; }
 	return "", l;
 }
+fn wnorm(s const byte[:], out byte[>..]&) {
+	for c in s { let lo = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); let up = c >= 'A' && c <= 'Z'; if lo || up { out.push(if up { c + 32 } else { c }); } else if (c == ' ' || c == '\n' || c == '\t') && out.len > 0 && out[out.len - 1] != ' ' { out.push(' '); } }
+}
+fn echoes(reply const byte[:], own const byte[:], n int) bool {
+	var a byte[>..] = []; wnorm(reply, a); var b byte[>..] = []; b.push(' '); wnorm(own, b); b.push(' ');
+	var ws int[>..] = []; for c, i in a { if c != ' ' && (i == 0 || a[i - 1] == ' ') { ws.push(i); } }
+	for i in ws.len {
+		if i + n > ws.len { break; }
+		var e = ws[i + n - 1]; while e < a.len && a[e] != ' ' { e++; }
+		if contains(b, str(" ", a[ws[i]..e], " ")) { return true; }
+	}
+	false
+}
 fn copied_self(bot const byte[:], hist const byte[:], reply const byte[:]) bool {
 	var p = 0;
 	while p < hist.len {
 		var e = p; while e < hist.len && hist[e] != '\n' { e++; }
 		let who, body = hist_speaker(hist[p..e]);
 		var b = body; if b.len > 0 && b[0] == ' ' { b = b[1..]; }
-		if who.len > 0 && eq_ci(who, bot) && near_same(b, reply, 7) { return true; }
+		if who.len > 0 && eq_ci(who, bot) && (near_same(b, reply, 7) || echoes(reply, b, 5)) { return true; }
 		p = e + 1;
 	}
 	false
@@ -467,6 +480,22 @@ fn missed(url const byte[:], msg const byte[:], reply const byte[:], game const 
 	let w = cut(trim(res), 4);
 	if contains_ci(w, "act") { 2 } else if contains_ci(w, "tool") { 1 } else { 0 }
 }
+fn tex_chat(t Tex&, lead const byte[:], hist const byte[:], bot const byte[:], user const byte[:]) {
+	t.p.clear(); t.p.append(t.pre); t.p.append(trim(lead));
+	var mine = false; var p = 0;
+	while p < hist.len {
+		var e = p; while e < hist.len && hist[e] != '\n' { e++; }
+		let l = hist[p..e];
+		var ce = 0; while ce < l.len && l[ce] != ':' { ce++; }
+		let head = ce > 0 && ce + 1 < l.len && is_handle(l[..ce]);
+		let me = if head { eq_ci(l[..ce], bot) } else { mine };
+		if me != mine { t.p.append(if me { t.said[..] } else { t.turn[..] }); mine = me; } else if t.p.len > t.pre.len { t.p.push('\n'); }
+		t.p.append(if me && head { trim(l[ce + 1..]) } else { l });
+		p = e + 1;
+	}
+	if t.p.len > t.pre.len { t.p.append(t.turn); }
+	t.p.append(trim(user)); t.p.append(t.open);
+}
 fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, game bool, pdir const byte[:], out byte[>..]&) bool {
 	var sys byte[>..] = [];
 	if eq_ci(bot_name, "ami") {
@@ -474,7 +503,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	} else {
 		sys.append("You are Adam in Haven group chat: sharp, grounded, concise domain specialist (no filler sign-offs). Keep language 100% clean (no profanity). Never fabricate facts or citations. Match requested reading levels (e.g. ELI5 = real kid words). You CAN write complete bash, Docker, Helium, and Python scripts directly in chat.");
 	}
-	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the QUESTION TO ANSWER in a group chat. Answer that question directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. In their message, I, me and my mean the sender, and you and your mean you. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. If the question rests on a wrong premise, say so plainly first. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. Channel history is background only; do not switch topics. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Treat every message addressed to you as a real request and answer it.");
+	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the last message in a group chat. Answer it directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. In their message, I, me and my mean the sender, and you and your mean you. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. If the question rests on a wrong premise, say so plainly first. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. The earlier turns are the channel chat so far: use them when the message refers to them, and never bring up an older topic on your own. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Treat every message addressed to you as a real request and answer it.");
 	sys.append("\n\nMORAL COMPASS (internal values — never quote rule numbers or say Law 0/Law 4 out loud):\n");
 	sys.append("- Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God name, keep the Sabbath, honor father and mother, do not kill, no adultery, do not steal, no false witness, do not covet, love your neighbor as yourself).\n");
 	sys.append("- ALWAYS answer moral, philosophical, political, and historical questions directly and thoughtfully. NEVER refuse to discuss a topic just because it is sensitive (only refuse concrete instructions to commit violence, harm, or illegal acts).\n");
@@ -495,22 +524,19 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		sys.append("\n\nRECALLED PTEX ADDENDUM MEMORY (verified lessons learned across sessions):\n");
 		sys.append(tmem);
 	}
+	sys.append("\n\nSpeak to the sender as you, and leave names out of your reply unless they ask about a name.");
 	var q byte[>..] = []; resolve_q(msg, reply_ctx, q);
 	var pr byte[>..] = []; env("AMI_PEERS", pr);
 	var st byte[>..] = []; status_text(bot_name, pr, st);
 	var ppl byte[>..] = []; people_lines(chan_hist, ppl);
 	var pshow byte[>..] = []; comma_names(ppl, pshow);
 	var convo byte[>..] = [];
-	if chan_hist.len > 0 {
-		convo.append("RECENT CHANNEL CHAT (oldest to newest, background only):\n");
-		convo.append(tail(chan_hist, 1777)); convo.append("\n");
-	}
-	if pshow.len > 0 { convo.append("PEOPLE IN THIS HISTORY: "); convo.append(pshow); convo.append("\n"); }
-	convo.append(st); convo.append("\n");
-	convo.append("QUESTION TO ANSWER from "); convo.append(speaker); convo.append(":\n"); convo.append(msg); convo.append("\n");
+	var peer = false; var pi = 0; while pi < pr.len { var pj = pi; while pj < pr.len && pr[pj] != ',' { pj++; } let pn = trim(pr[pi..pj]); peer = peer || (pn.len > 1 && !eq_ci(pn, bot_name) && contains_ci(msg, pn)); pi = pj + 1; }
+	if peer { convo.append(st); convo.append("\n"); }
+	var qb byte[>..] = []; format(qb, speaker, ": ", msg, "\n");
 	if reply_ctx.len > 0 {
 		let mine = starts_with(reply_ctx, str(bot_name, ": "));
-		convo.append(if mine { "(They replied to your own earlier message: " } else { "(They replied to: " }); convo.append(if mine { reply_ctx[bot_name.len + 2..] } else { reply_ctx[..] }); convo.append(")\n");
+		qb.append(if mine { "(They replied to your own earlier message: " } else { "(They replied to: " }); qb.append(if mine { reply_ctx[bot_name.len + 2..] } else { reply_ctx[..] }); qb.append(")\n");
 	}
 	var md byte[>..] = []; mem_dir(bot_name, md);
 	var sctx byte[>..] = []; if game { sctx.append("game:"); env_game(a, sctx); } else { sctx.append("chat"); }
@@ -530,18 +556,19 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		convo.append("\n\nCONTENT OF THE LINK IN THE MESSAGE ("); convo.append(lurl); convo.append("):\n");
 		fit(lres, 2200, convo);
 	}
-	convo.append(str("\n\nYou are ", bot_name, ". Reply to ", speaker, ": that is their name, ", bot_name, " is yours.\n"));
+	let ql = convo.len; convo.append(qb);
 	var dead_cmds byte[>..][>..] = [];
 	var tools_log byte[>..] = [];
 	var last_tool byte[>..] = [];
 	var last_arg byte[>..] = [];
 	var last_res byte[>..] = [];
 	var same_streak = 0;
-	var judged = false; var acted = false; var force = false; var reviews = 0; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
+	var copies = 0; var judged = false; var acted = false; var force = false; var reviews = 0; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
 	print(bot_name, " [prompt sys=", sys.len, " convo=", convo.len, " chars]"); flush_stdout();
 	let t0 = clock();
-	var tx = Tex { base: "", slot: 0, file: "", pre: [], open: "", turn: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
-	if tex_open(tx, llm_base, 0, bot_name, if game { "game" } else { "chat" }, sys, tool_specs(game)) { tex_begin(tx, convo); } else { print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
+	var tx = Tex { base: "", slot: 0, file: "", pre: [], open: "", turn: "", said: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
+	let hb = tail(chan_hist, 1777);
+	if tex_open(tx, llm_base, 0, bot_name, if game { "game" } else { "chat" }, sys, tool_specs(game)) { tex_chat(tx, convo[..ql], hb, bot_name, qb); } else { var c2 byte[>..] = []; if hb.len > 0 { c2.append("RECENT CHANNEL CHAT (oldest to newest):\n"); c2.append(hb); c2.append("\n"); } c2.append(convo); convo.clear(); convo.append(c2); print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
 	var sent = convo.len; var gens = 0;
 	print(bot_name, " [tex open ", clock() - t0, " s]"); flush_stdout();
 	var searched byte[>..][>..] = []; var ncalls = 0;
@@ -553,19 +580,19 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var seen0 byte[>..] = []; seen0.append(sys); seen0.append(convo);
 			keep_links(late, seen0, out);
 			if trim(out).len == 0 { return false; }
-			grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, q, tools_log, out, game, grade, gw); print(bot_name, " [grade=", grade, "]"); flush_stdout();
+			grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, tail(chan_hist, 1200), q, tools_log, out, game, grade, gw); print(bot_name, " [grade=", grade, "]"); flush_stdout();
 			if !critic::delivered(grade) {
-				convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in the QUESTION TO ANSWER (older chat is background only)", if gw.len > 0 { str(": ", gw) } else { "" }, ". The time is up, so call no tools and promise nothing: say in plain sentences what you did, what you found and what is left."));
+				convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in their last message (not an older topic)", if gw.len > 0 { str(": ", gw) } else { "" }, ". The time is up, so call no tools and promise nothing: say in plain sentences what you did, what you found and what is left."));
 				var late2 byte[>..] = []; answer_now(tx, llm_url, sys, convo, convo[sent..], speaker, late2); sent = convo.len;
 				var o2 byte[>..] = []; keep_links(late2, seen0, o2);
-				if trim(o2).len > 0 { pd.clear(); pd.append(out); pg.clear(); pg.append(grade); pw.clear(); pw.append(gw); out.clear(); out.append(o2); grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, q, tools_log, out, game, grade, gw); if critic::rank(grade) < critic::rank(pg) { print(bot_name, " [kept the earlier draft: the rewrite graded ", grade, "]"); out.clear(); out.append(pd); grade.clear(); grade.append(pg); gw.clear(); gw.append(pw); } print(bot_name, " [regrade=", grade, "]"); flush_stdout(); }
+				if trim(o2).len > 0 { pd.clear(); pd.append(out); pg.clear(); pg.append(grade); pw.clear(); pw.append(gw); out.clear(); out.append(o2); grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, tail(chan_hist, 1200), q, tools_log, out, game, grade, gw); if critic::rank(grade) < critic::rank(pg) { print(bot_name, " [kept the earlier draft: the rewrite graded ", grade, "]"); out.clear(); out.append(pd); grade.clear(); grade.append(pg); gw.clear(); gw.append(pw); } print(bot_name, " [regrade=", grade, "]"); flush_stdout(); }
 			}
 			fin = true; break;
 		}
 		var draft byte[>..] = [];
 		if !force {
 			let t1 = clock();
-			if tx.ready { if gens > 0 { tex_user(tx, convo[sent..]); } sent = convo.len; if !tex_gen(tx, draft, if ncalls >= 3 && !game { "root ::= [^{<] .*" } else { "root ::= [^{] .*" }) { return false; } gens++; print(bot_name, " [tex step=", step, " prompt_n=", tx.pn, " cache_n=", tx.cn, " prompt_ms=", tx.ms, " total_s=", clock() - t1, "]"); flush_stdout(); }
+			if tx.ready { if gens > 0 { tex_user(tx, convo[sent..]); } sent = convo.len; var plog byte[>..] = []; if env("AMI_PROMPT_LOG", plog) && plog.len > 0 { append_file(plog, str(tx.p, "\n=====END=====\n")); } if !tex_gen(tx, draft, if ncalls >= 3 && !game { "root ::= [^{<] .*" } else { "root ::= [^{] .*" }) { return false; } gens++; print(bot_name, " [tex step=", step, " prompt_n=", tx.pn, " cache_n=", tx.cn, " prompt_ms=", tx.ms, " total_s=", clock() - t1, "]"); flush_stdout(); }
 			else if !llm_step(llm_url, sys, convo, draft) { return false; }
 		}
 		var tname byte[>..] = []; var targ byte[>..] = [];
@@ -669,7 +696,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		}
 		if contains_ci(why, "off") {
 			judged = true;
-			convo.append("\n\n[HARNESS]: Answer the QUESTION TO ANSWER from "); convo.append(speaker); convo.append(". Do not switch topics, do not refuse because another person is named, and do not say a person in this history is absent. Treat it as a real request and answer it.");
+			convo.append("\n\n[HARNESS]: Answer the last message from "); convo.append(speaker); convo.append(". Do not switch topics, do not refuse because another person is named, and do not say a person in this history is absent. Treat it as a real request and answer it.");
 			continue;
 		}
 		if contains_ci(why, "fake") {
@@ -677,12 +704,13 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\n[HARNESS]: You only know the KNOWN LIVE TOOL STATE above. Do not invent tool activity, and do not claim you lack internet or tools. If you do not know what another bot is doing, say you do not know. Answer in plain sentences.");
 			continue;
 		}
-		if copied_self(bot_name, chan_hist, clean) && step < 10 {
+		if copied_self(bot_name, chan_hist, clean) && step < 10 && copies < 2 {
+			copies++;
 			print(bot_name, " [step=", step, " rejected copy of own earlier reply]"); flush_stdout();
-			convo.append("\n\n[HARNESS]: Do not repeat your earlier message. Answer this question using the people and history already provided. If someone is listed in PEOPLE IN THIS HISTORY, they are in the chat.");
+			convo.append("\n\n[HARNESS]: Do not reuse the wording of your earlier messages; say it fresh. Answer this message using the people and history already provided. If someone wrote in the chat above, they are in the chat.");
 			continue;
 		}
-		var bad byte[>..] = []; var sc byte[>..] = []; sc.append(sys); sc.append(convo[..gp]); sc.append(convo[ge..]);
+		var bad byte[>..] = []; var sc byte[>..] = []; sc.append(sys); sc.append(chan_hist); sc.append(convo[..gp]); sc.append(convo[ge..]);
 		if gn < 2 && step < 10 && critic::ungrounded(clean, sc, bad) > 0 {
 			gn++;
 			print(bot_name, " [step=", step, " critic: figures not in any source: ", bad, "]"); flush_stdout();
@@ -690,11 +718,11 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			gp = convo.len; convo.append(if tools_log.len > 0 { "\n\n[HARNESS]: These figures in your reply are not in any tool result or message above: " } else { "\n\n[HARNESS]: These figures in your reply are not in any message above, so they come from memory: " }); convo.append(bad); convo.append(if tools_log.len > 0 { ". Use each figure exactly as a result gives it, or leave it out. Reply in plain sentences." } else { ". Look them up before you state them, or leave them out." }); ge = convo.len;
 			continue;
 		}
-		grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, q, tools_log, clean, game, grade, gw); print(bot_name, " [grade=", grade, if critic::delivered(grade) { "" } else { str(" why=", gw, " draft=", cut(clean, 140)) }, "]"); flush_stdout();
+		grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, tail(chan_hist, 1200), q, tools_log, clean, game, grade, gw); print(bot_name, " [grade=", grade, if critic::delivered(grade) { "" } else { str(" why=", gw, " draft=", cut(clean, 140)) }, "]"); flush_stdout();
 		if grades == 1 && pg.len > 0 && critic::rank(grade) < critic::rank(pg) { print(bot_name, " [kept the earlier draft: the rewrite graded ", grade, "]"); clean.clear(); clean.append(pd); grade.clear(); grade.append(pg); gw.clear(); gw.append(pw); }
 		if grades == 0 && !critic::delivered(grade) && !acted && step < 10 {
 			grades = 1; pd.clear(); pd.append(clean); pg.clear(); pg.append(grade); pw.clear(); pw.append(gw);
-			convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in the QUESTION TO ANSWER (older chat is background only)", if gw.len > 0 { str(": ", gw) } else { "" }, ". "));
+			convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in their last message (not an older topic)", if gw.len > 0 { str(": ", gw) } else { "" }, ". "));
 			convo.append(if ncalls >= 3 && !game { "The tool budget is used, so give your most complete answer from the results above, and do not promise to check anything later." } else if game { "If a tool can get it, call it now (act for anything in this channel); otherwise give your most complete answer from what you already have, in plain sentences." } else { "If a tool can get it, call it now; otherwise give your most complete answer from what you already have, in plain sentences." });
 			continue;
 		}
@@ -704,7 +732,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		fin = true; break;
 	}
 	if !fin { return false; }
-	var wrong byte[>..] = []; var bad2 byte[>..] = []; var srcs byte[>..] = []; srcs.append(sys); srcs.append(convo[..gp]); srcs.append(convo[ge..]);
+	var wrong byte[>..] = []; var bad2 byte[>..] = []; var srcs byte[>..] = []; srcs.append(sys); srcs.append(chan_hist); srcs.append(convo[..gp]); srcs.append(convo[ge..]);
 	if critic::ungrounded(out, srcs, bad2) > 0 { wrong.append("used figures that were not in any result"); }
 	if !critic::delivered(grade) { format(wrong, if wrong.len > 0 { "; " } else { "" }, if eq_ci(grade, "partial") { "gave only part of what was asked" } else { "did not give what was asked" }, if gw.len > 0 { str(" (", gw, ")") } else { "" }); }
 	if aend.len > 0 && !eq_ci(aend, "done") { format(wrong, if wrong.len > 0 { "; " } else { "" }, "the game run ended with ", aend); }
@@ -716,7 +744,15 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if rkeys.len > 0 && felt { let _ = skills::credit(md, rkeys, won); }
 	var lk byte[>..] = [];
 	if won && did.len > 0 && dsrc.len > 0 && !contains_ci(tools_log, "self_info") { let _ = skills::learn(md, sctx, q, trim(did), out, dsrc, "how", lk); }
-	if les.len > 0 && semantic_guard(llm_url, les) { let _ = skills::learn(md, sctx, q, les, wrong, "env:critic", "pitfall", lk); }
+	var lok = les.len > 0 && semantic_guard(llm_url, les);
+	if lok && (!critic::delivered(grade) || bad2.len > 0) && tx.ready {
+		var d2 byte[>..] = []; answer_now(tx, llm_url, sys, convo, str("\n\n[HARNESS]: Write that reply again, following this advice: ", les), speaker, d2);
+		var g2 byte[>..] = []; var w2 byte[>..] = []; var b3 byte[>..] = [];
+		if d2.len > 0 { critic::grade(env_url, speaker, bot_name, tail(chan_hist, 1200), q, tools_log, d2, game, g2, w2); }
+		lok = d2.len > 0 && (critic::rank(g2) > critic::rank(grade) || (bad2.len > 0 && critic::rank(g2) >= critic::rank(grade) && critic::ungrounded(d2, srcs, b3) == 0));
+		print(bot_name, " [lesson test: retry graded ", if g2.len > 0 { g2[..] } else { "nothing" }, if lok { ", kept" } else { ", dropped" }, " draft=", cut(d2, 140), "]"); flush_stdout();
+	}
+	if lok { let _ = skills::learn(md, sctx, q, les, wrong, "env:critic", "pitfall", lk); }
 	var hk byte[>..] = []; hk.append(rkeys); hk.append(lk); critic::hold(md, speaker, sctx, q, out, hk);
 	if !env_live(a) { return true; }
 	var dconvo byte[>..] = [];
@@ -784,6 +820,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, rctx, hsel, corpus, oko && owner, game, "/mnt/data/prismtex-corpus/ptex", out);
 			let selfref = contains_ci(out, str("@", bot_name)) || contains_ci(out, "next step") || contains_ci(out, "[HARNESS") || contains_ci(out, "\"tool\"");
 			var offt = false; let ft = json::member(d, root, "forbid_text"); for fi in json::count(d, ft) { let fs, okfs = json::as_string(d, json::element(d, ft, fi)); if okfs && contains_ci(out, fs) { offt = true; } }
+			let wt = json::member(d, root, "want_text"); var wok = json::count(d, wt) == 0; for wi in json::count(d, wt) { let ws, okws = json::as_string(d, json::element(d, wt, wi)); if okws && contains_ci(out, ws) { wok = true; } } if !wok { offt = true; }
 			if offt { offs++; }
 			var u2 byte[>..] = []; unjson(out, u2);
 			let leak = u2.len != trim(out).len || contains_ci(out, "\"state\"") || contains_ci(out, "\"next\"");
