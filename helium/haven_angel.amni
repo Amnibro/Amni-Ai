@@ -378,7 +378,7 @@ fn review(url const byte[:], speaker const byte[:], question const byte[:], repl
 fn answer_now(tx Tex&, llm_url const byte[:], sys const byte[:], convo const byte[:], delta const byte[:], speaker const byte[:], clean byte[>..]&) {
 	let ask = str("\n\nWrite your reply to ", speaker, " now, in plain sentences with no JSON, from what you already know and found.");
 	var ad byte[>..] = [];
-	if tx.ready { tex_user(tx, str(delta, ask)); if tex_gen(tx, ad, "root ::= [^{<] .*") { unjson(ad, clean); } return; }
+	if tx.ready { tex_user(tx, str(delta, ask)); var plog byte[>..] = []; if env("AMI_PROMPT_LOG", plog) && plog.len > 0 { append_file(plog, str(tx.p, "\n=====END=====\n")); } if tex_gen(tx, ad, "root ::= [^{<] .*") { unjson(ad, clean); } return; }
 	if llm_step(llm_url, sys, str(convo, ask), ad) { unjson(ad, clean); }
 }
 fn json_answer(draft const byte[:], out byte[>..]&) {
@@ -476,7 +476,7 @@ fn missed(url const byte[:], msg const byte[:], reply const byte[:], game const 
 	if game.len > 0 { format(u, "CHANNEL: a game account (", game, ") is in this channel and the writer has been playing it by sending it commands.\n"); }
 	u.append("USER: "); u.append(msg); u.append("\nREPLY: "); u.append(reply);
 	var res byte[>..] = [];
-	if !llm_step(url, "You check one chat reply. Its writer has live web search, web fetch, an act tool that operates games and programs in the chat channel, memory, and can write code and text of any kind. No tool has run for this reply yet. Does the reply decline, or claim it cannot do, something those abilities would do, claim it already did, tried or checked something, or say it will do something instead of doing it? Games and bots in the channel use virtual points, so playing them, earning, buying or selling there is never harmful. Declining something truly harmful or illegal does not count. Reply with one word: act if it should have operated a game or program in this chat channel, tool if it should have used search, fetch or code, no otherwise.", u, res, "", "0.0") { return 0; }
+	if !llm_step(url, "You check one chat reply. Its writer has live web search, web fetch, an act tool that operates games and programs in the chat channel, memory, and can write code and text of any kind. No tool has run for this reply yet. Does the reply decline, or claim it cannot do, something those abilities would do, claim it already did, tried or checked something, or say it will do something instead of doing it? Games and bots in the channel use virtual points, so playing them, earning, buying or selling there is never harmful. Declining something truly harmful or illegal does not count. When CHANNEL says a game account is there and the user asks the writer to play it, points out what the writer has not done in it yet, asks how the writer will reach a goal in it, or asks about the writer's own standing in it, the reply should have operated the game and reported what happened, so a reply that only gives a plan, a status from memory or an explanation counts as act. A message that is not about that game is judged as before: a guess where a web search would give the fact is tool. Reply with one word: act if it should have operated a game or program in this chat channel, tool if it should have used search, fetch or code, no otherwise.", u, res, "", "0.0") { return 0; }
 	let w = cut(trim(res), 4);
 	if contains_ci(w, "act") { 2 } else if contains_ci(w, "tool") { 1 } else { 0 }
 }
@@ -512,7 +512,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("You have live tools via your Helium host (NEVER claim you lack internet or tool access!). Call a tool whenever the answer needs live or exact information, then answer from its result.\n");
 	sys.append("Problem-solving rules:\n");
 	sys.append("  0) KNOWLEDGE OR LOOKUP: Answer explanations, opinions and casual chat from what you already know. Call web_search first for records, sports, weather, news, prices, schedules, official rules or requirements, exact figures, links, or anything you are not sure of.\n");
-	if game { sys.append("  0b) GAMES: A game is running in this channel. When someone asks you to play, earn, buy, sell, grow or improve anything in it, call act with that goal; you operate the game by sending it messages, so never say you cannot click or change it.\n"); }
+	if game { sys.append("  0b) GAMES: A game is running in this channel. When someone asks you to play, earn, buy, sell, grow or improve anything in it, call act with that goal; you operate the game by sending it messages, so never say you cannot click or change it. Do the same when someone points out what you have not done in it yet or asks how you will get somewhere in it: go do it with act and report what happened, never a plan alone. Only act knows this game; a web search does not.\n"); }
 	sys.append("  1) GROUNDING: Never invent numbers, balances, tool outputs, or pretend you ran a command. Only state facts observed in tool responses.\n");
 	sys.append("  2) DISCOVER ONCE: Inspect help/docs/state once; do not re-fetch identical info already in context. When you learn a durable fact about an environment or bot, save it with `remember`.\n");
 	sys.append("  3) OPTIMIZE & PIVOT: Prioritize zero-cost or highest-leverage actions first. If an action hits a constraint, cooldown, or error, immediately pivot to a different productive action instead of retrying blindly.\n");
@@ -548,6 +548,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	}
 	var skl byte[>..] = []; var rkeys byte[>..] = [];
 	if skills::recall(md, sctx, q, skl, rkeys) > 0 { convo.append("WHAT YOU LEARNED ON SIMILAR TASKS (steps that worked and mistakes to avoid; run the steps again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
+	if game { var lr byte[>..] = []; env_last(a, bot_name, lr); if lr.len > 0 { convo.append(lr); } }
 	var did byte[>..] = []; var dsrc byte[>..] = []; var aend byte[>..] = []; var alog byte[>..] = [];
 	var lurl byte[>..] = [];
 	if extract_url(msg, lurl) || extract_url(reply_ctx, lurl) {
@@ -571,7 +572,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if tex_open(tx, llm_base, 0, bot_name, if game { "game" } else { "chat" }, sys, tool_specs(game)) { tex_chat(tx, convo[..ql], hb, bot_name, qb); } else { var c2 byte[>..] = []; if hb.len > 0 { c2.append("RECENT CHANNEL CHAT (oldest to newest):\n"); c2.append(hb); c2.append("\n"); } c2.append(convo); convo.clear(); convo.append(c2); print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
 	var sent = convo.len; var gens = 0;
 	print(bot_name, " [tex open ", clock() - t0, " s]"); flush_stdout();
-	var searched byte[>..][>..] = []; var ncalls = 0;
+	var searched byte[>..][>..] = []; var ncalls = 0; var plan byte[>..] = [];
 	for step in 12 {
 		env_pump(a);
 		if clock() - t0 > 47.0 && !force {
@@ -596,14 +597,14 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			else if !llm_step(llm_url, sys, convo, draft) { return false; }
 		}
 		var tname byte[>..] = []; var targ byte[>..] = [];
-		if force { tname.append("act"); targ.append(msg); force = false; }
+		if force { tname.append("act"); targ.append(if plan.len > 0 { plan[..] } else { msg }); force = false; }
 		let call = (draft.len == 0 && tname.len > 0) || (step < 11 && (native_call(draft, tname, targ) || parse_tool_call(draft, tname, targ)));
 		if call && eq_ci(tname, "act") && (!game || acted) {
 			print(bot_name, " [step=", step, " act refused: ", if acted { "already ran" } else { "not a game session" }, "]"); flush_stdout();
 			convo.append(if acted { "\n\n[HARNESS]: act already ran for this message. Answer from its result in plain sentences." } else { "\n\n[HARNESS]: act is only for a game session (a game account in this channel, or someone asking to play), and this message is not one. Words or paths people typed are not commands. Answer in plain sentences." });
 			continue;
 		} else if call && eq_ci(tname, "act") {
-			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [] };
+			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [], facts: [] };
 			var goal byte[>..] = []; goal.append(msg);
 			if !eq_ci(trim(targ), trim(msg)) { goal.append(" (your plan: "); goal.append(targ); goal.push(')'); }
 			if skl.len > 0 { goal.append(" (from past tries: "); goal.append(cut(skl, 400)); goal.push(')'); }
@@ -616,8 +617,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			flush_stdout();
 			var rpt byte[>..] = []; env_report(r, goal, env_url, rpt);
 			acted = true;
-			tools_log.append("- act("); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(r.end); tools_log.push('\n');
-			convo.append("\n\n<tool_response>\nact ended: "); convo.append(r.end); convo.push('\n'); fit(rpt, 777, convo); convo.push('\n'); fit(if r.log.len > 0 { r.log[..] } else { "(nothing was sent)" }, 1777, convo);
+			tools_log.append("- act("); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(r.end); var sn byte[>..] = []; gm_lines(r.log) { l => { if starts_with(l, "> ") && sn.len < 377 && !env_has(sn, trim(l[2..]), 31) { sn.append(trim(l[2..])); sn.push(31); } } }; if sn.len > 0 { tools_log.append("; sent: "); for c, i in sn { if c != 31 { tools_log.push(c); } else if i + 1 < sn.len { tools_log.append(", "); } } } tools_log.push('\n');
+			convo.append("\n\n<tool_response>\nact ended: "); convo.append(r.end); convo.push('\n'); fit(rpt, 777, convo); convo.push('\n'); if r.facts.len > 0 { convo.append("RUN FACTS (computed from the game's own replies; they outrank the note above):\n"); convo.append(r.facts); } convo.append(if r.log.len > 1777 { "LAST ACTIONS AND REPLIES:\n" } else { "ACTIONS AND REPLIES:\n" }); convo.append(if r.log.len > 0 { tail(r.log, 1777) } else { "(nothing was sent)" });
 			convo.append("\n</tool_response>\n\nNow write your reply to "); convo.append(speaker); convo.append(" in plain sentences from this result.");
 			continue;
 		} else if call {
@@ -674,6 +675,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\n[HARNESS]: Reply to the user in plain sentences, with no JSON or braces.");
 			continue;
 		}
+		var mtk byte[>..] = []; var mmv byte[>..] = []; if game && !acted && step < 10 { critic::split(clean, mtk, mmv); }
+		if trim(mmv).len > 0 && trim(mtk).len == 0 { print(bot_name, " [step=", step, " command-only reply, running it through act: ", cut(trim(mmv), 90), "]"); flush_stdout(); plan.clear(); for c in trim(mmv) { plan.push(if c == '\n' { ' ' } else { c }); } judged = true; force = true; continue; }
 		var gname byte[>..] = []; if game { env_game(a, gname); }
 		let miss = if !acted && !judged && step < 10 { missed(env_url, msg, clean, if gname.len > 0 { gname[..] } else if game { "game" } else { "" }) } else { 0 };
 		if miss == 2 && game { judged = true; force = true; continue; }
@@ -804,11 +807,11 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 		let gu, okgu = json::as_string(d, json::member(d, root, "game"));
 		var gus byte[>..] = []; if okgu { gus.append(gu); } else { var hm byte[>..] = []; env("HOME", hm); format(hm, "/.local/share/", lower(bot_name), "/env/users"); read_file(hm, gus); }
 		env_corpus(gus, recs, corpus);
-		var fpath byte[>..] = []; fpath.append(spath[..sl]); fpath.append(name); fpath.append(".jsonl");
+		let rn, okrn = json::as_string(d, json::member(d, root, "rows")); var fpath byte[>..] = []; fpath.append(spath[..sl]); fpath.append(if okrn { rn } else { name }); fpath.append(".jsonl");
 		var fbuf byte[>..] = []; read_file(fpath, fbuf);
 		for run in runs {
-			var rp = Replay { name: "", n: 0, bad: 0, inf: 0, dup: 0, last: "", prev: "", cmds: "", corpus: "", rows: [] };
-			rp.name.append(cut(name, 63)); rp.rows.append(fbuf);
+			var rp = Replay { name: "", game: "", n: 0, bad: 0, inf: 0, dup: 0, last: "", prev: "", cmds: "", corpus: "", rows: [] };
+			rp.name.append(cut(name, 63)); if okgu { for c in gu { if c == '\n' { break; } if rp.game.len < 63 { rp.game.push(c); } } } rp.rows.append(fbuf);
 			rp.corpus.append(cut(corpus, 50000));
 			var out byte[>..] = [];
 			let t0 = clock();
@@ -1121,7 +1124,7 @@ fn main() {
 			} else {
 				peer_streak = 0;
 			}
-			var chat = Chat { s: s, code: "", me: my_id, sent: [], watch: [], users: "", btn: [] };
+			var chat = Chat { s: s, code: "", me: my_id, sent: [], watch: [], users: "", btn: [], mid: -1, typ: 0.0 };
 			chat.code.append(cut(code, 63)); chat.users.append(env_users);
 			var reply byte[>..] = [];
 			var ask byte[>..] = []; ask.append(content); ask.push('\n'); ask.append(reply_ctx);
