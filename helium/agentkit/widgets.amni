@@ -1,0 +1,19 @@
+import os;
+import json;
+import agentkit.sys;
+fn wg_esc(s const byte[:], out byte[>..]&) { for i in 0..s.len { let c = s[i]; out.append(if c == '&' { "&amp;" } else if c == '"' { "&quot;" } else if c == '<' { "&lt;" } else if c == '>' { "&gt;" } else { s[i..i + 1] }); } }
+fn wg_doc(body const byte[:]) byte[>..] { str("<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:\"></head><body style=\"margin:0;font-family:sans-serif\">", body, "</body></html>") }
+fn wg_table(d json::Doc&, rows int, out byte[>..]&) { out.append("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">"); json::each(d, rows) { r => out.append("<tr>"); json::each(d, r) { c => out.append("<td>"); var cell byte[>..] = []; let s, ok = json::as_string(d, c); if ok { cell.append(s); } else { cell.append(jtext(d, c)); } wg_esc(cell[..], out); out.append("</td>"); }; out.append("</tr>"); }; out.append("</table>"); }
+fn wg_render(spec const byte[:], out byte[>..]&) bool {
+	var d = json::Doc{}; let r, e = json::parse(spec, d); if e.len != 0 { out.append("bad widget json"); return false; }
+	let title = jstr(d, json::member(d, r, "title")); let kind = jstr(d, json::member(d, r, "kind"));
+	var body byte[>..] = [];
+	if kind == "table" { wg_table(d, json::member(d, r, "data"), body); }
+	else { body.append(jstr(d, json::member(d, r, "content"))); }
+	let inner = wg_doc(body[..]);
+	out.append(str("<!doctype html><html><head><meta charset=\"utf-8\"><title>", title, "</title></head><body style=\"margin:0\"><iframe title=\"", title, "\" sandbox=\"allow-scripts\" style=\"width:100%;height:100%;border:0\" srcdoc=\""));
+	wg_esc(inner[..], out);
+	out.append("\"></iframe></body></html>");
+	true
+}
+fn wg_write(spec const byte[:], path const byte[:], out byte[>..]&) bool { if !wg_render(spec, out) { return false; } write_file_atomic(path, out[..]) }
