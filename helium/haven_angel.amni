@@ -273,10 +273,27 @@ fn pick_hist(recs const byte[:], speaker const byte[:], msg const byte[:], bot c
 		let ce = env_spk(l); let who = if ce < l.len { l[..ce] } else { "" };
 		let body = if ce < l.len { l[ce + 1..] } else { l };
 		let _, h = word_hits(msg, body, 5);
-		let keep = eq_ci(who, speaker) || h >= 1 || (who.len > 1 && env_word(who, msg, true)) || i + 2 >= n;
+		let mine = eq_ci(who, bot);
+		let keep = eq_ci(who, speaker) || (!mine && (h >= 1 || (who.len > 1 && env_word(who, msg, true)))) || i + 2 >= n;
 		if keep { out.append(l); out.push('\n'); }
 		i++;
 	} };
+}
+fn hist_speaker(l const byte[:]) const byte[:], const byte[:] {
+	var ce = 0; while ce < l.len && l[ce] != ':' { ce++; }
+	if ce < l.len { return l[..ce], l[ce + 1..]; }
+	return "", l;
+}
+fn copied_self(bot const byte[:], hist const byte[:], reply const byte[:]) bool {
+	var p = 0;
+	while p < hist.len {
+		var e = p; while e < hist.len && hist[e] != '\n' { e++; }
+		let who, body = hist_speaker(hist[p..e]);
+		var b = body; if b.len > 0 && b[0] == ' ' { b = b[1..]; }
+		if who.len > 0 && eq_ci(who, bot) && near_same(b, reply, 7) { return true; }
+		p = e + 1;
+	}
+	false
 }
 fn about_self(url const byte[:], bot const byte[:], msg const byte[:]) bool {
 	var res byte[>..] = [];
@@ -614,7 +631,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		let miss = if !acted && !judged && step < 10 { missed(env_url, msg, clean) } else { 0 };
 		if miss == 2 && game { judged = true; force = true; continue; }
 		var why byte[>..] = [];
-		if !acted && reviews < 2 && step < 10 { review(env_url, speaker, q, clean, st, tools_log, pshow, why); reviews++; }
+		if !acted && reviews < 2 && step < 10 { review(env_url, speaker, q, clean, st, tools_log, pshow, why); reviews++; print(bot_name, " [review=", why, " people=", pshow, "]"); flush_stdout(); }
 		let want_self = !contains_ci(tools_log, "self_info") && (contains_ci(q, "self_info") || (contains_ci(why, "tool") && about_self(env_url, bot_name, q)));
 		if want_self && step < 10 {
 			print(bot_name, " [step=", step, " forcing self_info]"); flush_stdout();
@@ -638,6 +655,11 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		if contains_ci(why, "fake") {
 			judged = true;
 			convo.append("\n\n[HARNESS]: You only know the KNOWN LIVE TOOL STATE above. Do not invent tool activity, and do not claim you lack internet or tools. If you do not know what another bot is doing, say you do not know. Answer in plain sentences.");
+			continue;
+		}
+		if copied_self(bot_name, chan_hist, clean) && step < 10 {
+			print(bot_name, " [step=", step, " rejected copy of own earlier reply]"); flush_stdout();
+			convo.append("\n\n[HARNESS]: Do not repeat your earlier message. Answer this question using the people and history already provided. If someone is listed in PEOPLE IN THIS HISTORY, they are in the chat.");
 			continue;
 		}
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
