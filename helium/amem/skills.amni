@@ -1,0 +1,324 @@
+import os;
+import .store;
+import .dream;
+import .sphere;
+import env.tools;
+namespace skills;
+struct Word { text byte[], node int, r real = 2.0 }
+struct Skill { key byte[], ctx byte[], task byte[], did byte[], got byte[], cat byte[], words Word[] }
+fn stem(w const byte[:]) const byte[:] {
+	if w.len > 3 && w[w.len - 1] == 's' { return w[..w.len - 1]; }
+	return w;
+}
+fn blank_byte(c byte) bool { c == ' ' || (c >= 9 && c <= 13) }
+fn tidy(text const byte[:]) byte[>..] {
+	var out byte[>..] = [];
+	var start = 0;
+	for i in text.len + 1 {
+		if i == text.len || text[i] == '\n' {
+			var from = start;
+			for k in start..i {
+				if text[k] == ':' {
+					if k + 1 < i && text[k + 1] == ' ' && is_handle(text[start..k]) { from = k + 2; }
+					break;
+				}
+			}
+			var a = from;
+			for k in from..i + 1 {
+				if k == i || blank_byte(text[k]) {
+					if k > a && text[a] != '@' {
+						if out.len > 0 { out.push(' '); }
+						out.append(text[a..k]);
+					}
+					a = k + 1;
+				}
+			}
+			start = i + 1;
+		}
+	}
+	return out;
+}
+fn is_stop(t const byte[:]) bool {
+	let list = "the a an and or but if then of to in on at for with by from about as is are was were be been being am you he she it we they me my your our their this that these those what whats which who whom how why when where can could would should will do does did done not no yes so just now please hey thanks thank all any some most more ever need want tell let get got make also very really there here its into out up down over than too only same other adam ami frank ";
+	var start = 0;
+	for i in list.len {
+		if list[i] == ' ' {
+			if list[start..i] == t { return true; }
+			start = i + 1;
+		}
+	}
+	return false;
+}
+fn is_content(t const byte[:]) bool { t.len >= 3 && !is_stop(t) }
+fn token_byte(c byte) bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '\'' || c == '-' }
+fn words(text const byte[:], radii bool) Word[>..] {
+	var low byte[>..] = [];
+	for c in text { low.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }); }
+	var toks const byte[:][>..] = [];
+	var i = 0;
+	while i < low.len {
+		if !token_byte(low[i]) {
+			i++;
+			continue;
+		}
+		var a = i;
+		while i < low.len && token_byte(low[i]) { i++; }
+		var b = i;
+		while a < b && (low[a] == '\'' || low[a] == '-') { a++; }
+		while b > a && (low[b - 1] == '\'' || low[b - 1] == '-') { b--; }
+		if b - a >= 2 && low[b - 2] == '\'' && low[b - 1] == 's' { b -= 2; }
+		if b > a { toks.push(low[a..b]); }
+	}
+	var out Word[>..] = [];
+	for t in toks {
+		if is_content(t) {
+			var n = sphere::node_of(t);
+			if n < 0 { n = sphere::node_of(stem(t)); }
+			let r = if radii && n >= 0 { sphere::radius(n) } else { 2.0 };
+			out.push(Word { text: copy(t), node: n, r: r });
+		}
+	}
+	for k in toks.len - 1 {
+		var joined byte[>..] = [];
+		joined.append(toks[k]);
+		joined.push(' ');
+		joined.append(toks[k + 1]);
+		var n = sphere::node_of(joined[..]);
+		var glued byte[>..] = [];
+		glued.append(toks[k]);
+		glued.append(toks[k + 1]);
+		if n < 0 { n = sphere::node_of(glued[..]); }
+		if n >= 0 {
+			let r = if radii { sphere::radius(n) } else { 2.0 };
+			out.push(Word { text: copy(glued), node: n, r: r });
+		}
+	}
+	return out;
+}
+fn wmatch(a Word&, b Word&) real {
+	if a.text[..] == b.text[..] || stem(a.text[..]) == stem(b.text[..]) { return 1.0; }
+	if a.node == -1 || b.node == -1 { return 0.0; }
+	if a.node == b.node { return 1.0; }
+	if sphere::near(a.node, b.node, a.r) { return 0.7; }
+	return 0.0;
+}
+fn score(q, s) real {
+	if q.len == 0 || s.len == 0 { return 0.0; }
+	var forward = 0.0;
+	for a in q {
+		var best = 0.0;
+		for b in s { best = max(best, wmatch(a, b)); }
+		forward += best;
+	}
+	var backward = 0.0;
+	for b in s {
+		var best = 0.0;
+		for a in q { best = max(best, wmatch(a, b)); }
+		backward += best;
+	}
+	return (forward / (q.len as real) + backward / (s.len as real)) / 2.0;
+}
+fn category(ws, out byte[>..]&) {
+	var node = -1;
+	var count = 0;
+	var name byte[>..] = [];
+	for w in ws {
+		if w.node >= 0 {
+			let c = sphere::count_of(w.text[..]) as int;
+			if node < 0 || c < count {
+				node = w.node;
+				count = c;
+				name.clear();
+				name.append(w.text[..]);
+			}
+		}
+	}
+	if node < 0 {
+		out.append("0.misc");
+		return;
+	}
+	format(out, sphere::cell(node, 64), ".");
+	out.append(name[..]);
+}
+fn dir_of(base const byte[:], out byte[>..]&) {
+	out.append(base);
+	out.append("/skills");
+	make_dir(out[..]);
+	var target byte[>..] = [];
+	target.append(out[..]);
+	target.append("/policy.tsv");
+	if !file_exists(target[..]) {
+		var source byte[>..] = [];
+		source.append(base);
+		source.append("/policy.tsv");
+		var data byte[>..] = [];
+		if read_file(source[..], data) { write_file(target[..], data[..]); }
+	}
+}
+fn cut_fields(text const byte[:], sep byte, out const byte[:][>..]&) {
+	var start = 0;
+	for i in text.len + 1 {
+		if i == text.len || text[i] == sep {
+			out.push(text[start..i]);
+			start = i + 1;
+		}
+	}
+}
+fn latest(d const byte[:]) Skill[>..] {
+	let facts = store::load(d);
+	var keys const byte[:][>..] = [];
+	var values const byte[:][>..] = [];
+	for f in facts {
+		if f.state[..] == "live" && f.key.len >= 6 && f.key[..6] == "skill." {
+			keys.push(f.key[..]);
+			values.push(f.val[..]);
+		}
+	}
+	var out Skill[>..] = [];
+	var kept const byte[:][>..] = [];
+	for back in keys.len {
+		let i = keys.len - 1 - back;
+		var seen = false;
+		for k in kept {
+			if k == keys[i] {
+				seen = true;
+				break;
+			}
+		}
+		if seen { continue; }
+		var parts const byte[:][>..] = [];
+		cut_fields(values[i], '\t', parts);
+		if parts.len != 4 { continue; }
+		var names const byte[:][>..] = [];
+		cut_fields(keys[i], '.', names);
+		var cat byte[>..] = [];
+		if names.len > 2 { cat.append(names[2]); }
+		let ws = words(parts[1], false);
+		kept.push(keys[i]);
+		out.push(Skill { key: copy(keys[i]), ctx: copy(parts[0]), task: copy(parts[1]), did: copy(parts[2]), got: copy(parts[3]), cat: copy(cat), words: copy(ws) });
+	}
+	return out;
+}
+fn has_text(text const byte[:], sub const byte[:]) bool {
+	for i in text.len - sub.len + 1 {
+		if text[i..i + sub.len] == sub { return true; }
+	}
+	return false;
+}
+fn failed(got const byte[:]) bool {
+	var low byte[>..] = [];
+	for c in got { low.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }); }
+	let signs = "could not|couldn't|can't|cannot|unable to|not sure|don't know|do not know|no results|failed|error|didn't give|did not give|didn't find|did not find|wasn't able|was not able|try again|no information|not available|";
+	var start = 0;
+	for i in signs.len {
+		if signs[i] == '|' {
+			if has_text(low[..], signs[start..i]) { return true; }
+			start = i + 1;
+		}
+	}
+	return false;
+}
+fn slug(task const byte[:], out byte[>..]&) {
+	var gap = false;
+	for raw in task[..min(task.len, 40)] {
+		let c = if raw >= 'A' && raw <= 'Z' { raw + 32 } else { raw };
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			out.push(c);
+			gap = false;
+		} else if !gap {
+			out.push('_');
+			gap = true;
+		}
+	}
+}
+fn learn(base const byte[:], ctx const byte[:], asked const byte[:], did const byte[:], got const byte[:], src const byte[:]) bool {
+	let tidied = tidy(asked);
+	let task = tidied[..];
+	if did.len == 0 || failed(got) { return false; }
+	let ws = words(task, true);
+	if ws.len == 0 { return false; }
+	var dir byte[>..] = [];
+	dir_of(base, dir);
+	let short_task = task[..min(task.len, 200)];
+	let short_did = did[..min(did.len, 400)];
+	let short_got = got[..min(got.len, 240)];
+	var key byte[>..] = [];
+	var patched = false;
+	let known = latest(dir[..]);
+	for s in known {
+		if s.ctx[..] == ctx && score(ws, s.words) >= 0.7 {
+			if s.task[..] == short_task && s.did[..] == short_did && s.got[..] == short_got { return false; }
+			key.append(s.key[..]);
+			patched = true;
+			break;
+		}
+	}
+	if !patched {
+		key.append("skill.");
+		category(ws, key);
+		key.push('.');
+		slug(task, key);
+	}
+	var value byte[>..] = [];
+	value.append(ctx);
+	value.push('\t');
+	value.append(short_task);
+	value.push('\t');
+	value.append(short_did);
+	value.push('\t');
+	value.append(short_got);
+	store::put(dir[..], key[..], value[..], src);
+	var message byte[>..] = [];
+	message.append("skill ");
+	message.append(key[..]);
+	message.append(" from ");
+	message.append(src);
+	dream::commit(dir[..], message[..]);
+	print("skills: ", if patched { "patched " } else { "learned " }, key);
+	flush_stdout();
+	return true;
+}
+fn recall(base const byte[:], ctx const byte[:], text const byte[:], out byte[>..]&) int {
+	let tidied = tidy(text);
+	let ws = words(tidied[..], true);
+	var dir byte[>..] = [];
+	dir_of(base, dir);
+	let known = latest(dir[..]);
+	var scores real[>..] = [];
+	for s in known {
+		var fit = -1.0;
+		if s.ctx[..] == "chat" || s.ctx[..] == ctx {
+			let v = score(ws, s.words);
+			if v >= 0.35 { fit = v; }
+		}
+		scores.push(fit);
+	}
+	var count = 0;
+	while count < 3 {
+		var pick = -1;
+		var best = 0.0;
+		for v, i in scores {
+			if v > best {
+				best = v;
+				pick = i;
+			}
+		}
+		if pick < 0 { break; }
+		var at = 0;
+		for s in known {
+			if at == pick {
+				out.append("- [");
+				out.append(s.cat[..]);
+				out.append("] asked: ");
+				out.append(s.task[..]);
+				out.append(" | worked: ");
+				out.append(s.did[..]);
+				out.push('\n');
+			}
+			at++;
+		}
+		scores[pick] = -1.0;
+		count++;
+	}
+	return count;
+}

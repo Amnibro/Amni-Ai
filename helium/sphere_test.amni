@@ -1,0 +1,23 @@
+import amem.sphere;
+import amem.check;
+fn main() {
+	check::ok("load", sphere::load());
+	check::ok("whash", sphere::whash("fishing") == 2633359483);
+	let fishing = sphere::node_of("fishing");
+	check::ok("node", fishing == 24031);
+	check::ok("cell64 fishing", sphere::cell(fishing, 64) == 14945);
+	check::ok("cell64 game", sphere::cell(sphere::node_of("game"), 64) == 14944);
+	check::ok("cell64 dog", sphere::cell(sphere::node_of("dog"), 64) == 5535);
+	check::ok("cell64 money", sphere::cell(sphere::node_of("money"), 64) == 15237);
+	check::ok("cell1024 fishing", sphere::cell(fishing, 1024) == 3827224);
+	check::ok("miss pullup", sphere::node_of("pullup") == -1);
+	check::ok("node pull-up", sphere::node_of("pull-up") == 24965);
+	check::ok("tangent sell sold", sphere::tangent(sphere::node_of("sell"), sphere::node_of("sold")));
+	let joke = sphere::node_of("joke");
+	check::ok("near joke punchline", sphere::near(joke, sphere::node_of("punchline"), sphere::radius(joke)));
+	let weather = sphere::node_of("weather");
+	check::ok("far weather python", !sphere::near(weather, sphere::node_of("python"), sphere::radius(weather)));
+	check::ok("count havoc", sphere::count_of("havoc") == 127);
+	check::ok("count dog", sphere::count_of("dog") == 3005);
+	check::done("sphere");
+}

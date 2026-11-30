@@ -1,0 +1,5 @@
+use amni-ai
+into sphere_test.amni
+
+The program imports amem.sphere and amem.check and runs these checks in order with check::ok, closing with check::done of "sphere": load works; whash of "fishing" is 2633359483; node_of "fishing" is 24031; cell of fishing at level 64 is 14945; cell of game at level 64 is 14944; cell of dog at level 64 is 5535; cell of money at level 64 is 15237; cell of fishing at level 1024 is 3827224; node_of "pullup" is minus one; node_of "pull-up" is 24965; sell and sold are tangent-linked; punchline is near joke with joke's radius; python is not near weather with weather's radius; count_of "havoc" is 127; count_of "dog" is 3005.
+

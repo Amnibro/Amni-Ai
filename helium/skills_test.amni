@@ -1,0 +1,66 @@
+import amem.skills;
+import amem.sphere;
+import amem.check;
+import os;
+fn main() {
+	let base = check::fresh("skills");
+	var policy byte[>..] = [];
+	read_file("amem/policy.tsv", policy);
+	var policy_path byte[>..] = [];
+	policy_path.append(base[..]);
+	policy_path.append("/policy.tsv");
+	write_file(policy_path[..], policy[..]);
+	let weather = skills::words("What's the weather in Buffalo NY?", false);
+	var at = 0;
+	var exact = weather.len == 2;
+	for w in weather {
+		if at == 0 && w.text[..] != "weather" { exact = false; }
+		if at == 1 && w.text[..] != "buffalo" { exact = false; }
+		at++;
+	}
+	check::ok("words of the weather question", exact);
+	let tidied = skills::tidy("@Adam what about my question\nbo0sted: @Ami What running pace");
+	check::ok("tidy drops labels and mentions", tidied[..] == "what about my question What running pace");
+	let hot = skills::words("buy a hot dog", false);
+	var joined = false;
+	for w in hot {
+		if w.text[..] == "hotdog" { joined = true; }
+	}
+	check::ok("words include hotdog", joined);
+	let havoc = skills::words("sell all your fish in havoc", true);
+	var cat byte[>..] = [];
+	skills::category(havoc, cat);
+	check::ok("category of selling fish", cat[..] == "14755.havoc");
+	let asked = skills::words("what's the weather in Buffalo NY", false);
+	let forecast = skills::words("weather forecast for buffalo tomorrow", true);
+	check::ok("forecast scores close", skills::score(forecast, asked) >= 0.5);
+	let joke = skills::words("tell me a joke", true);
+	check::ok("joke scores far", skills::score(joke, asked) < 0.35);
+	check::ok("learn weather", skills::learn(base[..], "chat", "what's the weather in Buffalo NY", "web_search(Buffalo NY weather forecast)", "Buffalo is 41F and cloudy today.", "tool:web_search"));
+	check::ok("learn weather again", !skills::learn(base[..], "chat", "what's the weather in Buffalo NY", "web_search(Buffalo NY weather forecast)", "Buffalo is 41F and cloudy today.", "tool:web_search"));
+	check::ok("learn havoc", skills::learn(base[..], "game:havoc", "sell all your fish in havoc", "act: ?sell fish", "Sold 12 fish for 340 coins.", "game:havoc"));
+	check::ok("failed result not learned", !skills::learn(base[..], "chat", "who won the game", "web_search(game score)", "I could not find the score.", "tool:web_search"));
+	var first byte[>..] = [];
+	let first_count = skills::recall(base[..], "chat", "weather forecast for buffalo tomorrow", first);
+	check::ok("recall weather in chat", first_count == 1 && skills::has_text(first[..], "Buffalo NY weather forecast") && !skills::has_text(first[..], "41F"));
+	check::ok("unnamed model result not learned", !skills::learn(base[..], "chat", "what model are you", "web_search(Adam model name)", "The self_info run didn't give me an explicit model name, try again.", "tool:web_search"));
+	var second byte[>..] = [];
+	let second_count = skills::recall(base[..], "chat", "sell everything in havoc", second);
+	check::ok("havoc skill hidden from chat", second_count == 0);
+	var third byte[>..] = [];
+	let third_count = skills::recall(base[..], "game:havoc", "sell everything in havoc", third);
+	check::ok("recall havoc in game", third_count == 1 && skills::has_text(third[..], "?sell fish"));
+	check::ok("learn newer weather", skills::learn(base[..], "chat", "what is the weather in Buffalo NY today", "web_search(Buffalo weather today)", "Buffalo is 38F with snow.", "tool:web_search"));
+	var folder byte[>..] = [];
+	skills::dir_of(base[..], folder);
+	let known = skills::latest(folder[..]);
+	var newest = false;
+	var seen = 0;
+	for s in known {
+		if seen == 0 { newest = s.did[..] == "web_search(Buffalo weather today)"; }
+		seen++;
+	}
+	check::ok("two skills after patching", seen == 2);
+	check::ok("newest skill is the patch", newest);
+	check::done("skills");
+}
