@@ -132,7 +132,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 	var cwd byte[>..] = []; if !env("AMNI_WORKDIR", cwd) || cwd.len == 0 { cwd.clear(); env("PWD", cwd); }
 	var c = Ctx{};
 	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, project_notes(cwd)), c) { out.append("bad context id"); return false; }
-	ctx_add(c, msg("user", user));
+	var ur byte[>..] = []; ur.append(user); var rx byte[>..] = []; if ctx_expand_refs(c, user, rx) > 0 { ur.append(rx); } ctx_add(c, msg("user", ur));
 	let spill = env_int("AMNI_SPILL_BYTES", 2777);
 	var msgs byte[>..][>..] = [];
 	var step = 0;
