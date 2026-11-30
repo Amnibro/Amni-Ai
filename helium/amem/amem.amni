@@ -1,6 +1,7 @@
 import os;
 import store;
 import dream;
+import travel;
 fn av(i int) byte[>..] { var o byte[>..] = []; if i < arg_count() { arg(i, o); } o }
 fn slurp(p const byte[:]) byte[>..] { var o byte[>..] = []; if p == "-" { read_stdin(o); } else { read_file(p, o); } o }
 fn say(s const byte[:]) { write_stdout(s); }
@@ -15,8 +16,13 @@ fn main() {
 	if c == "history" { say(dream::history(d)); return; }
 	if c == "diff" { say(dream::show(d, av(3))); return; }
 	if c == "revert" { say(str("reverted ", av(3), " as ", dream::revert(d, av(3)), "\n")); return; }
+	if c == "snap" || c == "rollback" { let s = if c == "snap" { travel::snap(d, av(3), av(4)) } else { travel::rollback(d, av(3), av(4)) }; if s.len == 0 { say("refused: unknown snapshot, or not a workspace dir outside the memory dir\n"); exit(2); } say(str(if c == "snap" { "" } else { str("rolled back to ", av(4), ", current state kept as ") }, s, "\n")); return; }
+	if c == "snaps" { say(travel::snaps(d, av(3))); return; }
+	if c == "snapdiff" { say(travel::diff(d, av(3), av(4), av(5))); return; }
+	if c == "fork" { if !travel::fork(d, av(3), to_int(av(4)), av(5)) { say("refused: source missing or destination exists\n"); exit(2); } say(str("forked ", av(3), " at line ", av(4), " into ", av(5), "\n")); return; }
+	if c == "lineage" { say(travel::lineage(d, av(3))); return; }
 	if c == "context" { say(store::context(d, av(3))); return; }
 	if c == "quarantine" || c == "list" { say(store::listing(d, if c == "list" { "" } else { "quarantine" })); return; }
-	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert <dir> ...\n");
+	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert|snap|snaps|snapdiff|rollback|fork|lineage <dir> ...\n");
 	exit(1);
 }
