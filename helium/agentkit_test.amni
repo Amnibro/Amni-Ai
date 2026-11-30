@@ -15,6 +15,7 @@ import agentkit.checkpoints;
 import agentkit.screen;
 import agentkit.providers;
 import agentkit.curator;
+import agentkit.recipes;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -461,8 +462,20 @@ fn test_curator() {
 	var l byte[>..] = []; cur_list(l);
 	check("curator lists recorded skill as active", contains(l[..], "demoskill") && contains(l[..], "active"));
 }
+fn test_recipes() {
+	make_dirs(str(tb(), "/recipes"));
+	write_file(str(tb(), "/recipes/greet.json"), "{\"name\":\"greet\",\"template\":true,\"system\":\"You are a test assistant.\",\"user\":\"say the answer\",\"steps\":3}");
+	var l byte[>..] = []; rec_list(l); check("recipe list shows greet", contains(l[..], "greet"));
+	var rd byte[>..] = []; check("recipe read", rec_read("greet", rd) && contains(rd[..], "test assistant"));
+	var so byte[>..] = []; check("recipe stamp", rec_stamp("greet", "hello", so) && contains(so[..], "stamped hello"));
+	var hd byte[>..] = []; check("stamped recipe renamed", rec_read("hello", hd) && contains(hd[..], "\"name\":\"hello\""));
+	check("stamp rejects bad name", !rec_stamp("greet", "bad/name", so));
+	let url = getenv_or("AMNI_LLM_URL", ""); if url.len == 0 { return; }
+	var ro byte[>..] = []; check("recipe run returns answer", rec_run("hello", "", ro) && ro == "the answer is 4");
+	var ro2 byte[>..] = []; check("recipe run honors user override", rec_run("hello", "override question", ro2) && ro2 == "the answer is 4");
+}
 fn main() {
-	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -480,6 +493,7 @@ fn main() {
 	test_providers();
 	test_chat();
 	test_curator();
+	test_recipes();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
