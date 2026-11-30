@@ -11,7 +11,7 @@ fn main() {
 	check::ok("bad handle or host refused", !cred::add(d, "a b", "x.com", "v") && !cred::add(d, "ok", "x.com/../", "v") && !cred::add(d, "ok", "x.com", ""));
 	let l = cred::listing(d);
 	check::ok("listing never shows values", find(l, "gh host=api.example.com len=20", 0) >= 0 && find(l, fake, 0) < 0);
-	check::ok("vault is private", run_command(str("test \"$(stat -c %a ", d, "/vault)\" = 700 && test \"$(stat -c %a ", d, "/vault/secrets.tsv)\" = 600")) == 0);
+	check::ok("vault is private", run_command(str("test -n \"$(find ", d, "/vault -prune -perm 700)\" && test -n \"$(find ", d, "/vault/secrets.tsv -prune -perm 600)\"")) == 0);
 	check::ok("wildcard host scope", cred::allows("*.hooks.test", "a.hooks.test") && !cred::allows("*.hooks.test", "evilhooks.test") && !cred::allows("api.example.com", "api.example.com.evil.net"));
 	check::ok("userinfo and odd schemes refused", cred::host_of("https://user@evil.net/").len == 0 && cred::host_of("file:///etc/passwd").len == 0);
 	let cap = str(d, "/captured");
