@@ -1,0 +1,500 @@
+import std;
+import os;
+import ffi;
+import math;
+import gfx;
+import ui;
+import json;
+import net.http;
+import net.tcp;
+import agentkit.sys;
+extern "libc.so.6" {
+	fn d_readlink(p uint, b uint, n uint) int = "readlink";
+	fn d_setenv(k uint, v uint, o i32) i32 = "setenv";
+	fn d_execv(p uint, a uint) i32 = "execv";
+}
+struct Line { t byte[>..] = [], m bool = false, b bool = false }
+struct Block { kind int = 0, text byte[>..] = [], tool byte[>..] = [], args byte[>..] = [], res byte[>..] = [], id byte[>..] = [], tok byte[>..] = [], skill byte[>..] = [], st int = 0, open bool = false, lines Line[>..] = [], lw f32 = 0.0, h f32 = 0.0 }
+struct Sess { id byte[>..] = [], title byte[>..] = [], mt int = 0 }
+struct Ctl { x f32 = 0.0, y f32 = 0.0, w f32 = 0.0, h f32 = 0.0, g int = 0, name byte[>..] = [] }
+let C_BG = 0x08090B; let C_BG2 = 0x0D0F12; let C_PANEL = 0x111418; let C_PANEL2 = 0x161A20; let C_BORDER = 0x20242B; let C_BORDER2 = 0x2E343D;
+let C_TEXT = 0xEDEFF2; let C_SOFT = 0xA7ADB6; let C_DIM = 0x6D747D; let C_ACCENT = 0xC89B4E; let C_ASOFT = 0xE2BC7C; let C_GOLD = 0xE8B04B; let C_INK = 0x120C03; let C_ERR = 0xFF6B6B;
+var W = 1280; var H = 800; var FRAME = 0; var SHOT = false; var PX f32 = 0.0; var PY f32 = 0.0;
+var F_BODY = ui::Font{0}; var F_SEMI = ui::Font{0}; var F_SMALL = ui::Font{0}; var F_MONO = ui::Font{0};
+var LOGO = ui::Image{}; var HAS_LOGO = false;
+var BL Block[>..] = []; var LOFF = 0; var SID byte[>..] = []; var RSID byte[>..] = [];
+var SS Sess[>..] = []; var SS_T = -10.0; var TC_ID byte[>..][>..] = []; var TC_T byte[>..][>..] = [];
+var PT byte[>..][>..] = []; var PC byte[>..][>..] = []; var PS byte[>..][>..] = []; var PEND_T = -10.0;
+var INPUT byte[>..] = []; var FOCUS = true;
+var RUN = Proc{}; var RUNNING = false; var T0 = 0.0; var LAST_S = -1.0; var STOP_T = 0.0; var OUT byte[>..] = []; var ERR byte[>..] = [];
+var SBUF byte[>..] = []; var SOFF = 0;
+var HELP = Proc{}; var HELPING = false; var HOUT byte[>..] = []; var HNEXT byte[>..] = []; var HKIND = 0;
+var PICK = Proc{}; var PICKING = false; var POUT byte[>..] = [];
+var VIEW = 0; var STEPS_ON = true; var SAVED = 0.0;
+var URL byte[>..] = []; var STEPS byte[>..] = []; var SYS byte[>..] = []; var PROV = false; var WS byte[>..] = [];
+var EP = net::Http{}; var EP_ON = false; var EP_T = 0.0; var EP_ST = 0; var EP_MODEL byte[>..] = [];
+var CTLS Ctl[>..] = []; var FOLLOW = true; var EXE_DIR byte[>..] = [];
+fn col(v int) ui::Color { ui::rgb((v >> 16) & 255, (v >> 8) & 255, v & 255) }
+fn none() ui::Color { ui::rgba(0, 0, 0, 0) }
+fn ctx_dir() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
+fn cfg_path() byte[>..] { getenv_or("AMNI_DESKTOP_CONFIG", home_path(".config/amni/desktop.toml")) }
+fn home() byte[>..] { var h byte[>..] = []; env("HOME", h); h }
+fn shq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for ch in s { if ch == '\'' { o.append("'\\''"); } else { o.push(ch); } } o.push('\''); o }
+fn tilde(p const byte[:]) byte[>..] { let h = home(); if h.len > 0 && starts_with(p, h) { str("~", p[h.len..]) } else { str(p) } }
+fn last_nl(s const byte[:]) int { var k = s.len - 1; while k >= 0 && s[k] != '\n' { k--; } k }
+fn exe_dir() byte[>..] { var b byte[>..] = []; b.resize(4096, 0); var p = cz("/proc/self/exe"); let n = d_readlink(ffi::ptr(p[..]), ffi::ptr(b[..]), 4096 as uint); if n <= 0 { str(".") } else { str(parent_dir(b[..n])) } }
+fn assets() byte[>..] { getenv_or("AMNI_DESKTOP_ASSETS", str(EXE_DIR, "/assets")) }
+fn agent_bin() byte[>..] { var o byte[>..] = []; if env("AMNI_AGENT_BIN", o) && o.len > 0 { return o; } let b = str(EXE_DIR, "/amni-ai-agent"); if file_exists(b) { b } else { str("amni-ai") } }
+fn putenv2(k const byte[:], v const byte[:]) { var a = cz(k); var b = cz(v); d_setenv(ffi::ptr(a[..]), ffi::ptr(b[..]), 1); }
+fn appimage_env() {
+	var ad byte[>..] = []; if !env("APPDIR", ad) || ad.len == 0 { return; }
+	var lp byte[>..] = []; env("LD_LIBRARY_PATH", lp); let want = str(ad, "/usr/lib"); if find(lp, want, 0) >= 0 { return; }
+	putenv2("LD_LIBRARY_PATH", if lp.len > 0 { str(want, ":", lp) } else { want });
+	var hold byte[>..][>..] = []; for i in 0..arg_count() { var a byte[>..] = []; arg(i, a); hold.push(cz(a)); }
+	var av byte[>..] = []; for hh in hold { put64(av, ffi::ptr(hh[..])); } put64(av, 0); var ex = cz("/proc/self/exe"); d_execv(ffi::ptr(ex[..]), ffi::ptr(av[..]));
+}
+fn cfg_val(v const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(v, d); if e.len == 0 { str(jstr(d, r)) } else { str(v) } }
+fn cfg_read() {
+	URL = getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8807/v1/chat/completions"); STEPS = getenv_or("AMNI_TOOL_STEPS", "7"); SYS.clear(); PROV = false; WS = home();
+	var raw byte[>..] = []; if !read_file(cfg_path(), raw) { return; }
+	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" && v.len > 0 { URL = copy(v); } else if k == "steps" && v.len > 0 { STEPS = copy(v); } else if k == "system" { SYS = copy(v); } else if k == "providers" { PROV = v == "1"; } else if k == "workspace" && v.len > 0 { WS = copy(v); } }
+}
+fn cfg_save() { var o byte[>..] = []; o.append("url = "); jq(o, URL); o.append("\nsteps = "); jq(o, STEPS); o.append("\nsystem = "); jq(o, SYS); o.append(if PROV { "\nproviders = \"1\"\nworkspace = " } else { "\nproviders = \"0\"\nworkspace = " }); jq(o, WS); o.push('\n'); let p = cfg_path(); make_dirs(parent_dir(p)); write_file_atomic(p, o); SAVED = clock(); }
+fn child_env() byte[>..][>..] {
+	var raw byte[>..] = []; read_file("/proc/self/environ", raw); var o byte[>..][>..] = [];
+	for kv in split(raw, 0 as! byte) { if kv.len == 0 || starts_with(kv, "AMNI_LLM_URL=") || starts_with(kv, "AMNI_CTX_ID=") || starts_with(kv, "AMNI_STREAM_FILE=") || starts_with(kv, "AMNI_TOOL_STEPS=") || starts_with(kv, "AMNI_SYSTEM=") || starts_with(kv, "AMNI_PROVIDERS_ENABLED=") || starts_with(kv, "AMNI_WORKDIR=") { continue; } o.push(str(kv)); }
+	o.push(str("AMNI_LLM_URL=", URL)); o.push(str("AMNI_TOOL_STEPS=", STEPS)); o.push(str("AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" })); o.push(str("AMNI_WORKDIR=", WS)); if SYS.len > 0 { o.push(str("AMNI_SYSTEM=", SYS)); }
+	o
+}
+fn spawn(av byte[>..][>..]&, p Proc&) bool { var ev = child_env(); if RSID.len > 0 { ev.push(str("AMNI_CTX_ID=", RSID)); ev.push(str("AMNI_STREAM_FILE=", ctx_dir(), "/", RSID, ".stream")); } proc_spawn(av, ev, p) }
+fn reaped(p Proc&, rc int&) bool { var st byte[>..] = []; st.resize(8, 0); if c_waitpid(p.pid as i32, ffi::ptr(st[..]), 1) != p.pid as i32 { return false; } rc = (le32(st, 0) >> 8) & 255; true }
+fn drain(p Proc&, out byte[>..]&) { var ln byte[>..] = []; while proc_line(p, 1, ln) { out.append(ln); out.push('\n'); } }
+fn finish(p Proc&) { c_close(p.wfd as i32); c_close(p.rfd as i32); p.pid = -1; }
+fn new_chat() { SID.clear(); BL.clear(); LOFF = 0; VIEW = 0; ERR.clear(); FOLLOW = true; FOCUS = true; }
+fn open_session(id const byte[:]) { SID = str(id); BL.clear(); LOFF = 0; VIEW = 0; ERR.clear(); FOLLOW = true; FOCUS = true; }
+fn start_turn(p const byte[:]) {
+	if RUNNING || trim(p).len == 0 { return; }
+	if SID.len == 0 { SID = str("desk-", time_ns() / 1000); BL.clear(); LOFF = 0; }
+	RSID = copy(SID); make_dirs(ctx_dir()); write_file(str(ctx_dir(), "/", RSID, ".stream"), "");
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("cd \"$1\" 2>/dev/null; exec \"$2\" chat \"$3\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS)); av.push(agent_bin()); av.push(str(p));
+	if spawn(av, RUN) { RUNNING = true; T0 = clock(); STOP_T = 0.0; OUT.clear(); ERR.clear(); SBUF.clear(); SOFF = 0; FOLLOW = true; SS_T = -10.0; } else { ERR = str("Could not start ", agent_bin()); }
+}
+fn stop_turn() { if RUNNING && STOP_T == 0.0 { append_file(str(ctx_dir(), "/", RSID, ".ctl"), "stop\n"); STOP_T = clock(); } }
+fn err_tail(o const byte[:]) byte[>..] { var r byte[>..] = []; for ln in split(o, '\n') { if ln.len > 0 && !starts_with(ln, "context ") { r.append(ln); r.push('\n'); } } str(trim(cut_utf8(if r.len > 600 { r[r.len - 600..] } else { r[..] }, 600))) }
+fn poll_turn() {
+	if !RUNNING { return; }
+	drain(RUN, OUT);
+	var rd byte[>..] = []; if read_file_range(str(ctx_dir(), "/", RSID, ".stream"), SOFF, 65536, rd) && rd.len > 0 { SBUF.append(rd); SOFF += rd.len; }
+	if STOP_T > 0.0 && clock() - STOP_T > 3.0 { c_kill(RUN.pid as i32, 15); STOP_T = -1.0; }
+	var rc = 0; if !reaped(RUN, rc) { return; }
+	drain(RUN, OUT); finish(RUN); RUNNING = false; LAST_S = clock() - T0; SBUF.clear(); SS_T = -10.0;
+	if rc != 0 && STOP_T == 0.0 { ERR = err_tail(OUT); if ERR.len == 0 { ERR = str("The agent exited with code ", rc); } }
+	if rc != 0 { probe(); }
+}
+fn partial() byte[>..] { var k = SBUF.len - 1; while k >= 0 && SBUF[k] != 0x1e as! byte { k--; } str(SBUF[k + 1..]) }
+fn helper(a byte[>..][>..]&, next const byte[:], kind int) {
+	if HELPING || RUNNING { return; }
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("exec \"$@\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(agent_bin()); for x in a { av.push(copy(x)); }
+	RSID = copy(SID); if spawn(av, HELP) { HELPING = true; HOUT.clear(); HNEXT = str(next); HKIND = kind; }
+}
+fn poll_helper() {
+	if !HELPING { return; }
+	drain(HELP, HOUT); var rc = 0; if !reaped(HELP, rc) { return; }
+	drain(HELP, HOUT); finish(HELP); HELPING = false; PEND_T = -10.0;
+	if HNEXT.len > 0 { start_turn(if HKIND == 1 { str(HNEXT, "\nOutput:\n", cut_utf8(HOUT, 3000), "\nContinue the task.") } else { copy(HNEXT) }); }
+}
+fn pick_folder() {
+	if PICKING { return; }
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("kdialog --getexistingdirectory \"$1\" 2>/dev/null || zenity --file-selection --directory --filename=\"$1/\" 2>/dev/null")); av.push(str("pick")); av.push(copy(WS));
+	var ev = child_env(); if proc_spawn(av, ev, PICK) { PICKING = true; POUT.clear(); }
+}
+fn poll_picker() { if !PICKING { return; } drain(PICK, POUT); var rc = 0; if !reaped(PICK, rc) { return; } drain(PICK, POUT); finish(PICK); PICKING = false; let p = trim(POUT); if rc == 0 && p.len > 0 && is_dir(p) { WS = str(p); cfg_save(); } }
+fn open_terminal() {
+	var pre byte[>..] = []; pre.append(str("AMNI_LLM_URL=", shq(URL), " AMNI_TOOL_STEPS=", shq(STEPS), " AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" }, " AMNI_WORKDIR=", shq(WS)));
+	let inner = str("t=$(command -v konsole || command -v kitty || command -v alacritty || command -v foot || command -v gnome-terminal || command -v xterm); exec env ", pre, " \"$t\" -e ", shq(agent_bin()), " tui");
+	run_command(str("cd ", shq(WS), " && setsid -f sh -c ", shq(inner), " >/dev/null 2>&1"));
+}
+fn ep_base() byte[>..] { let v = find(URL, "/v1/", 0); if v > 0 { str(URL[..v]) } else { str(URL) } }
+fn probe() { EP = net::http_start("GET", str(ep_base(), "/v1/models"), "Accept: application/json\r\n", ""); EP_ON = true; EP_T = clock(); EP_ST = 0; }
+fn base_name(s const byte[:]) byte[>..] { var k = s.len - 1; while k >= 0 && s[k] != '/' { k--; } let b = s[k + 1..]; if ends_with(b, ".gguf") { str(b[..b.len - 5]) } else { str(b) } }
+fn poll_probe() {
+	if !EP_ON { return; }
+	let r = net::http_pump(EP); if r == net::HTTP_PENDING && clock() - EP_T < 4.0 { return; }
+	EP_ON = false; EP_ST = if r == net::HTTP_DONE && EP.status == 200 { 1 } else { 2 }; EP_MODEL.clear();
+	if EP_ST == 1 { var d = json::Doc{}; let root, e = json::parse(EP.body, d); if e.len == 0 { let a = jstr(d, json::member(d, json::element(d, json::member(d, root, "data"), 0), "id")); EP_MODEL = base_name(if a.len > 0 { a } else { jstr(d, json::member(d, json::element(d, json::member(d, root, "models"), 0), "name")) }); } }
+}
+fn clean(s const byte[:]) byte[>..] { var t = str(s); if starts_with(t, "[untrusted") { let n = find(t, "\n", 0); if n > 0 { t = str(t[n + 1..]); } } let z = find(t, "\n[/untrusted", 0); if z >= 0 { t = str(t[..z]); } t }
+fn after(s const byte[:], key const byte[:], stop byte) byte[>..] { let q = find(s, key, 0); if q < 0 { return str(""); } var e = q + key.len; while e < s.len && s[e] != stop && s[e] != '\n' { e++; } str(s[q + key.len..e]) }
+fn set_res(b Block&, ct const byte[:]) { b.res = clean(ct); b.st = if contains(b.res, "needs approval") { 3 } else if starts_with(b.res, "error") || starts_with(b.res, "refused") || contains(b.res, "\n[exit ") { 2 } else { 1 }; b.tok = after(b.res, "term confirm ", ' '); b.skill = after(b.res, "skills approve ", ' '); b.lw = 0.0; }
+fn push_block(kind int, text const byte[:]) { var b = Block{}; b.kind = kind; b.text.append(text); BL.push(copy(b)); }
+fn add_line(ln const byte[:]) {
+	var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 { return; }
+	let role = jstr(d, json::member(d, r, "role")); let ct = jstr(d, json::member(d, r, "content"));
+	if role == "tool" { let id = jstr(d, json::member(d, r, "tool_call_id")); for k in 0..BL.len { if BL[k].kind == 2 && BL[k].id == id { set_res(BL[k], ct); } } return; }
+	if role == "user" && starts_with(ct, "OBSERVATION (") { for k in 0..BL.len { if BL[k].kind == 2 && BL[k].st == 0 { set_res(BL[k], ct[find(ct, ":\n", 0) + 2..]); break; } } return; }
+	if role == "user" { push_block(if starts_with(ct, "[") { 3 } else { 0 }, ct); return; }
+	if role != "assistant" { return; }
+	let fenced = !contains(ln, "\"tool_calls\":") && contains(ct, "```tool_call");
+	if ct.len > 0 && !fenced { push_block(1, ct); }
+	json::each(d, json::member(d, r, "tool_calls")) { t => let f = json::member(d, t, "function"); var b = Block{}; b.kind = 2; b.tool.append(jstr(d, json::member(d, f, "name"))); b.args.append(jstr(d, json::member(d, f, "arguments"))); b.id.append(jstr(d, json::member(d, t, "id"))); BL.push(copy(b)); };
+	if fenced { var b = Block{}; b.kind = 2; b.tool.append(trim(after(ct, "\"name\":", ','))); b.args.append(cut_utf8(ct, 400)); BL.push(copy(b)); }
+}
+fn load_ctx() {
+	if SID.len == 0 { return; }
+	var rd byte[>..] = []; if !read_file_range(str(ctx_dir(), "/", SID, ".jsonl"), LOFF, 4194304, rd) || rd.len == 0 { return; }
+	let e = last_nl(rd); if e < 0 { return; }
+	for ln in split(rd[..e], '\n') { if ln.len > 0 { add_line(ln); } }
+	LOFF += e + 1;
+}
+fn title_of(id const byte[:], p const byte[:]) byte[>..] {
+	for k in 0..TC_ID.len { if TC_ID[k] == id { return copy(TC_T[k]); } }
+	var h byte[>..] = []; read_file_range(p, 0, 8192, h); let nl = find(h, "\n", 0); if nl <= 0 { return str(""); }
+	var d = json::Doc{}; let r, e = json::parse(h[..nl], d); var t byte[>..] = []; if e.len == 0 { t.append(trim(jstr(d, json::member(d, r, "content")))); }
+	let l1 = find(t, "\n", 0); let tt = str(cut_utf8(if l1 > 0 { t[..l1] } else { t[..] }, 96)); TC_ID.push(str(id)); TC_T.push(copy(tt)); tt
+}
+fn scan_sessions() {
+	SS_T = clock(); SS.clear(); var ls byte[>..] = []; if !list_dir(ctx_dir(), ls) { return; }
+	for n in split(ls, '\n') {
+		if !ends_with(n, ".jsonl") { continue; }
+		var s = Sess{}; s.id.append(n[..n.len - 6]); let p = str(ctx_dir(), "/", n); s.mt = file_mtime(p); s.title = title_of(s.id, p); if s.title.len == 0 { continue; }
+		var k = SS.len; SS.push(copy(s)); while k > 0 && SS[k - 1].mt < SS[k].mt { let t = copy(SS[k - 1]); SS[k - 1] = copy(SS[k]); SS[k] = copy(t); k--; }
+	}
+}
+fn term_dir() byte[>..] { getenv_or("AMNI_TERM_DIR", home_path(".local/share/ami-atex/term")) }
+fn skill_pend() byte[>..] { let s = getenv_or("AMNI_SKILL_DIRS", home_path(".config/amni/skills")); let c = find(s, ":", 0); str(if c > 0 { s[..c] } else { s[..] }, "/.pending") }
+fn refresh_pending() {
+	PEND_T = clock(); PT.clear(); PC.clear(); PS.clear();
+	var t byte[>..] = []; if read_file(str(term_dir(), "/pending.jsonl"), t) { for ln in split(t, '\n') { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len == 0 { PT.push(str(jstr(d, json::member(d, r, "token")))); PC.push(str(jstr(d, json::member(d, r, "cmd")))); } } }
+	var ls byte[>..] = []; if list_dir(skill_pend(), ls) { for n in split(ls, '\n') { if ends_with(n, ".op") { PS.push(str(n[..n.len - 3])); } } }
+}
+fn pend_cmd(tok const byte[:]) int { for k in 0..PT.len { if PT[k] == tok { return k; } } -1 }
+fn has_skill(n const byte[:]) bool { for s in PS { if s == n { return true; } } false }
+fn fit(s const byte[:], f ui::Font, w f32) byte[>..] { if ui::text_width(f, s) <= w { return str(s); } var n = s.len; while n > 0 && (ui::text_width(f, str(s[..n], "...")) > w || (s[n - 1] & 0xC0) == 0x80) { n--; } str(s[..n], "...") }
+fn wrap_into(t const byte[:], f ui::Font, w f32, m bool, b bool, out Line[>..]&) {
+	var cur byte[>..] = []; var i = 0;
+	while i <= t.len {
+		var j = i; while j < t.len && t[j] != ' ' { j++; }
+		let word = t[i..j]; let cand = if cur.len > 0 { str(cur, " ", word) } else { str(word) };
+		if ui::text_width(f, cand) <= w || cur.len == 0 { cur = copy(cand); } else { out.push(Line{ t: copy(cur), m: m, b: b }); cur = str(word); }
+		while ui::text_width(f, cur) > w && cur.len > 1 { var n = cur.len - 1; while n > 1 && (ui::text_width(f, cur[..n]) > w || (cur[n] & 0xC0) == 0x80) { n--; } out.push(Line{ t: str(cur[..n]), m: m, b: b }); cur = str(cur[n..]); }
+		i = j + 1;
+	}
+	out.push(Line{ t: copy(cur), m: m, b: b });
+}
+fn lay(text const byte[:], w f32, md bool, f ui::Font, out Line[>..]&) {
+	out.clear(); var code = false;
+	for raw in split(text, '\n') {
+		if md && starts_with(trim(raw), "```") { code = !code; out.push(Line{ t: str(""), m: true, b: false }); continue; }
+		if code { wrap_into(raw, F_MONO, w - 24.0, true, false, out); continue; }
+		let hd = md && starts_with(raw, "#"); var s = str(raw); if hd { var k = 0; while k < s.len && s[k] == '#' { k++; } s = str(trim(s[k..])); }
+		if md { var o byte[>..] = []; var k = 0; while k < s.len { if k + 1 < s.len && s[k] == '*' && s[k + 1] == '*' { k += 2; } else { o.push(s[k]); k++; } } s = copy(o); }
+		if s.len == 0 { out.push(Line{}); } else { wrap_into(s, if hd { F_SEMI } else { f }, w, false, hd, out); }
+	}
+}
+fn lh(l Line&) f32 { if l.m { 20.0 } else { 22.0 } }
+fn lines_h(ls Line[>..]&) f32 { var h f32 = 0.0; for l in ls { h += lh(l); } h }
+var CY0 f32 = 0.0;
+var INJ = 0;
+var IX = 0;
+var IY = 0;
+var CY1 f32 = 99999.0;
+fn vis(r ui::Rect) ui::Rect { let y0 = max(r.y, CY0); ui::rect(r.x, y0, r.w, max(min(r.y + r.h, CY1) - y0, 0.0)) }
+fn reg(r ui::Rect, g int, name const byte[:]) { if vis(r).h < r.h { return; } CTLS.push(Ctl{ x: r.x, y: r.y, w: r.w, h: r.h, g: g, name: str(name) }); }
+fn slot(c ui::Context, x f32, y f32, w f32, h f32) int, ui::Rect { ui::layout_space_push(c, ui::rect(x - PX, y - PY, w, h)); ui::widget(c) }
+fn txt(c ui::Context, x f32, y f32, w f32, h f32, s const byte[:], f ui::Font, fg int) { ui::draw_text(c, ui::rect(x, y + (h - ui::font_height(f)) * 0.5, w, ui::font_height(f) + 2.0), s, f, none(), col(fg)); }
+fn hit(c ui::Context, r ui::Rect) bool { let v = vis(r); v.h > 0.0 && ui::input_is_mouse_click_in_rect(c, ui::BUTTON_LEFT as int, v) }
+fn btn(c ui::Context, x f32, y f32, w f32, h f32, label const byte[:], kind int) bool {
+	let st, r = slot(c, x, y, w, h); if st == 0 { return false; } reg(r, 1, label);
+	let hv = ui::input_is_mouse_hovering_rect(c, r); let a = kind == 1;
+	ui::fill_rect(c, r, 4.0, col(if a { if hv { C_GOLD } else { C_ACCENT } } else if kind == 2 { C_PANEL2 } else if hv { C_PANEL2 } else { C_PANEL }));
+	if !a { ui::stroke_rect(c, r, 4.0, 1.0, col(if kind == 2 || hv { C_BORDER2 } else { C_BORDER })); }
+	let f = if a { F_SEMI } else { F_BODY }; let lb = fit(label, f, r.w - 24.0); let tw = ui::text_width(f, lb);
+	txt(c, r.x + (r.w - tw) * 0.5, r.y, tw + 2.0, r.h, lb, f, if a { C_INK } else { C_TEXT });
+	hit(c, r)
+}
+fn field(c ui::Context, x f32, y f32, w f32, h f32, buf byte[>..]&, multi bool, name const byte[:]) int {
+	ui::layout_space_push(c, ui::rect(x - PX, y - PY, w, h)); reg(ui::rect(x, y, w, h), 1, name);
+	ui::edit_string(c, (if multi { ui::EDIT_BOX } else { ui::EDIT_FIELD | ui::EDIT_SIG_ENTER }) as int, buf, ui::FILTER_DEFAULT as int)
+}
+fn pane(c ui::Context, name const byte[:], x f32, y f32, w f32, h f32, scroll bool) bool {
+	let r = ui::rect(x, y, w, h); if FRAME > 0 { ui::window_set_bounds(c, name, r); } PX = x; PY = y;
+	let ok = ui::begin(c, name, r, (if scroll { ui::WINDOW_BACKGROUND } else { ui::WINDOW_BACKGROUND | ui::WINDOW_NO_SCROLLBAR }) as int);
+	if ok { ui::fill_rect(c, r, 0.0, col(if name == "side" || name == "insp" { C_BG2 } else { C_BG })); }
+	ok
+}
+fn age(mt int) byte[>..] { let d = time_ns() / 1000000000 - mt; if d < 60 { str("now") } else if d < 3600 { str(d / 60, "m") } else if d < 86400 { str(d / 3600, "h") } else { str(d / 86400, "d") } }
+fn sidebar(c ui::Context, sw f32) {
+	let hf = H as f32;
+	if pane(c, "side", 0.0, 0.0, sw, hf, false) {
+		ui::layout_space_begin(c, ui::STATIC as int, hf, 9999);
+		ui::stroke_line(c, sw - 0.5, 0.0, sw - 0.5, hf, 1.0, col(C_BORDER));
+		if HAS_LOGO { ui::draw_image(c, ui::rect(16.0, 22.0, 32.0, 32.0), LOGO, ui::rgb(255, 255, 255)); }
+		txt(c, 60.0, 16.0, 180.0, 44.0, "Amni-AI", F_SEMI, C_TEXT);
+		if btn(c, 16.0, 72.0, sw - 32.0, 44.0, "New chat", 0) { new_chat(); }
+		txt(c, 16.0, 128.0, sw - 32.0, 20.0, "Sessions", F_SMALL, C_DIM);
+		let lb = hf - 16.0 - 44.0 - 12.0 - 44.0 - 12.0; var y f32 = 156.0;
+		for s in SS {
+			if y + 44.0 > lb { break; }
+			let st, r = slot(c, 16.0, y, sw - 32.0, 44.0); reg(r, 2, s.title); let on = s.id == SID; let hv = ui::input_is_mouse_hovering_rect(c, r);
+			if on || hv { ui::fill_rect(c, r, 4.0, col(C_PANEL2)); } if on { ui::stroke_rect(c, r, 4.0, 1.0, col(C_BORDER2)); } else { ui::stroke_line(c, r.x + 8.0, r.y + r.h - 0.5, r.x + r.w - 8.0, r.y + r.h - 0.5, 1.0, col(C_BORDER)); }
+			let ag = age(s.mt); let aw = ui::text_width(F_SMALL, ag);
+			txt(c, r.x + 12.0, r.y, r.w - aw - 36.0, r.h, fit(s.title, F_BODY, r.w - aw - 36.0), F_BODY, if on { C_TEXT } else { C_SOFT });
+			txt(c, r.x + r.w - aw - 12.0, r.y, aw + 2.0, r.h, ag, F_SMALL, C_DIM);
+			if hit(c, r) { open_session(s.id); }
+			y += 44.0;
+		}
+		if SS.len == 0 { txt(c, 16.0, 156.0, sw - 32.0, 22.0, "No sessions yet", F_SMALL, C_DIM); }
+		if btn(c, 16.0, hf - 16.0 - 44.0 - 12.0 - 44.0, sw - 32.0, 44.0, if PICKING { str("Choosing folder...") } else { str("Folder: ", tilde(WS)) }, 0) { pick_folder(); }
+		let hw = (sw - 32.0 - 12.0) * 0.5;
+		if btn(c, 16.0, hf - 16.0 - 44.0, hw, 44.0, "Terminal", 0) { open_terminal(); }
+		if btn(c, 16.0 + hw + 12.0, hf - 16.0 - 44.0, hw, 44.0, "Settings", if VIEW == 1 { 2 } else { 0 }) { VIEW = if VIEW == 1 { 0 } else { 1 }; }
+		ui::layout_space_end(c);
+	}
+	ui::end(c);
+}
+fn cur_title() byte[>..] { if VIEW == 1 { return str("Settings"); } for s in SS { if s.id == SID { return copy(s.title); } } str("New chat") }
+fn ep_label() byte[>..] { if EP_ON { str("Checking model...") } else if EP_ST == 1 { str("Local: ", if EP_MODEL.len > 0 { EP_MODEL[..] } else { "connected" }) } else if EP_ST == 2 { str("Model not reachable") } else { str("Model") } }
+fn header(c ui::Context, x f32, w f32) {
+	if pane(c, "head", x, 0.0, w, 68.0, false) {
+		ui::layout_space_begin(c, ui::STATIC as int, 68.0, 99);
+		ui::stroke_line(c, x, 67.5, x + w, 67.5, 1.0, col(C_BORDER));
+		let sb f32 = 88.0; let mb = min(300.0, max(160.0, w * 0.32));
+		txt(c, x + 24.0, 12.0, w - sb - mb - 72.0, 44.0, fit(cur_title(), F_SEMI, w - sb - mb - 72.0), F_SEMI, C_TEXT);
+		let mx = x + w - 24.0 - sb - 12.0 - mb;
+		if btn(c, mx, 12.0, mb, 44.0, "", 0) { VIEW = 1; }
+		let dc = if EP_ST == 1 { C_SOFT } else if EP_ST == 2 { C_ERR } else { C_DIM };
+		ui::fill_circle(c, ui::rect(mx + 14.0, 30.0, 8.0, 8.0), col(dc));
+		txt(c, mx + 30.0, 12.0, mb - 42.0, 44.0, fit(ep_label(), F_SMALL, mb - 42.0), F_SMALL, if EP_ST == 2 { C_ERR } else { C_SOFT });
+		if btn(c, x + w - 24.0 - sb, 12.0, sb, 44.0, "Steps", if STEPS_ON { 2 } else { 0 }) { STEPS_ON = !STEPS_ON; }
+		ui::layout_space_end(c);
+	}
+	ui::end(c);
+}
+fn block_h(b Block&, cw f32) f32 {
+	if b.kind == 2 { if b.lw != cw { lay(str(cut_utf8(if b.res.len > 0 { b.res[..] } else { "(waiting for result)" }, 6000)), cw - 24.0, false, F_MONO, b.lines); for k in 0..b.lines.len { b.lines[k].m = true; } b.lw = cw; } return 44.0 + (if b.open { min(b.lines.len, 40) as f32 * 20.0 + 12.0 } else { 0.0 }); }
+	if b.lw != cw { lay(copy(b.text), if b.kind == 0 { cw - 32.0 } else { cw }, b.kind == 1, if b.kind == 3 { F_SMALL } else { F_BODY }, b.lines); b.lw = cw; }
+	lines_h(b.lines) + (if b.kind == 0 { 24.0 } else { 0.0 })
+}
+fn draw_lines(c ui::Context, ls Line[>..]&, x f32, y f32, w f32, fg int, f ui::Font) {
+	var yy = y;
+	for l in ls { let h = lh(l); if l.m { ui::fill_rect(c, ui::rect(x, yy, w, h), 0.0, col(C_PANEL)); txt(c, x + 12.0, yy, w - 24.0, h, l.t, F_MONO, C_SOFT); } else if l.t.len > 0 { txt(c, x, yy, w, h, l.t, if l.b { F_SEMI } else { f }, fg); } yy += h; }
+}
+fn card_h(b Block&) f32 { if b.st != 3 || !((b.tok.len > 0 && pend_cmd(b.tok) >= 0) || (b.skill.len > 0 && has_skill(b.skill))) { 0.0 } else { 12.0 + 22.0 + 8.0 + 20.0 + 12.0 + 44.0 + 12.0 + 16.0 } }
+fn card(c ui::Context, b Block&, x f32, y f32, w f32) {
+	let st, r = slot(c, x, y, w, card_h(b) - 16.0); if st == 0 { return; }
+	ui::fill_rect(c, r, 4.0, col(C_PANEL)); ui::stroke_rect(c, r, 4.0, 1.0, col(C_BORDER2));
+	let term = b.tok.len > 0; let k = pend_cmd(b.tok); let cmd = if term && k >= 0 { copy(PC[k]) } else { copy(b.skill) };
+	txt(c, r.x + 16.0, r.y + 12.0, w - 32.0, 22.0, if term { "Run this command?" } else { "Add this skill?" }, F_SEMI, C_TEXT);
+	ui::fill_rect(c, ui::rect(r.x + 16.0, r.y + 42.0, w - 32.0, 20.0), 0.0, col(C_BG2)); txt(c, r.x + 24.0, r.y + 42.0, w - 48.0, 20.0, fit(cmd, F_MONO, w - 48.0), F_MONO, C_TEXT);
+	let by = y + 74.0; let bw = (w - 32.0 - 36.0) / 4.0; let bx = x + 16.0;
+	if term {
+		if btn(c, bx, by, bw, 44.0, "Run once", 1) { var a byte[>..][>..] = []; a.push(str("term")); a.push(str("confirm")); a.push(copy(b.tok)); a.push(str("once")); helper(a, str("[approved once] The owner approved and ran: ", cmd), 1); }
+		if btn(c, bx + bw + 12.0, by, bw, 44.0, "Allow for session", 0) { var a byte[>..][>..] = []; a.push(str("term")); a.push(str("confirm")); a.push(copy(b.tok)); a.push(str("session")); helper(a, str("[approved for this session] The owner approved and ran: ", cmd), 1); }
+		if btn(c, bx + 2.0 * (bw + 12.0), by, bw, 44.0, "Always allow", 0) { var a byte[>..][>..] = []; a.push(str("term")); a.push(str("confirm")); a.push(copy(b.tok)); a.push(str("always")); helper(a, str("[approved always] The owner approved and ran: ", cmd), 1); }
+		if btn(c, bx + 3.0 * (bw + 12.0), by, bw, 44.0, "Deny", 0) { var a byte[>..][>..] = []; a.push(str("term")); a.push(str("cancel")); a.push(copy(b.tok)); helper(a, str("[denied] The owner denied this command: ", cmd, ". Do not run it. Continue without it or say what you need."), 0); }
+	} else {
+		if btn(c, bx, by, bw, 44.0, "Approve", 1) { var a byte[>..][>..] = []; a.push(str("skills")); a.push(str("approve")); a.push(copy(b.skill)); helper(a, str("[approved] The owner approved the skill ", cmd, ". Continue the task."), 0); }
+		if btn(c, bx + bw + 12.0, by, bw, 44.0, "Reject", 0) { var a byte[>..][>..] = []; a.push(str("skills")); a.push(str("reject")); a.push(copy(b.skill)); helper(a, str("[rejected] The owner rejected the skill ", cmd, ". Continue without it."), 0); }
+	}
+}
+fn step(c ui::Context, b Block&, x f32, y f32, w f32, h f32) {
+	let st, r = slot(c, x, y, w, h); if st == 0 { return; }
+	let head = ui::rect(r.x, r.y, r.w, 44.0); reg(head, 1, str("step ", b.tool)); let hv = ui::input_is_mouse_hovering_rect(c, head);
+	ui::fill_rect(c, r, 4.0, col(if hv { C_PANEL2 } else { C_PANEL })); ui::stroke_rect(c, r, 4.0, 1.0, col(C_BORDER));
+	let sl = if b.st == 0 { "running" } else if b.st == 1 { "ok" } else if b.st == 2 { "error" } else if card_h(b) > 0.0 { "needs approval" } else { "resolved" }; let sw = ui::text_width(F_SMALL, sl);
+	let tw = ui::text_width(F_MONO, b.tool);
+	txt(c, r.x + 12.0, r.y, 20.0, 44.0, if b.open { "-" } else { "+" }, F_MONO, C_DIM);
+	txt(c, r.x + 32.0, r.y, tw + 2.0, 44.0, b.tool, F_MONO, C_TEXT);
+	txt(c, r.x + 44.0 + tw, r.y, r.w - tw - sw - 80.0, 44.0, fit(b.args, F_MONO, r.w - tw - sw - 80.0), F_MONO, C_DIM);
+	txt(c, r.x + r.w - sw - 12.0, r.y, sw + 2.0, 44.0, sl, F_SMALL, if b.st == 2 { C_ERR } else if b.st == 3 && card_h(b) > 0.0 { C_ASOFT } else { C_DIM });
+	if b.open { var yy = r.y + 44.0; for k in 0..min(b.lines.len, 40) { txt(c, r.x + 12.0, yy, r.w - 24.0, 20.0, b.lines[k].t, F_MONO, C_SOFT); yy += 20.0; } }
+	if hit(c, head) { b.open = !b.open; }
+}
+fn transcript(c ui::Context, x f32, w f32) {
+	let top f32 = 68.0; let hh = H as f32 - top - 196.0; let cw = min(760.0, w - 48.0); let cx = x + (w - cw) * 0.5;
+	CY0 = top; CY1 = top + hh;
+	if pane(c, "chat", x, top, w, hh, true) {
+		var total f32 = 24.0; for k in 0..BL.len { total += block_h(BL[k], cw) + 16.0 + (if BL[k].kind == 2 { card_h(BL[k]) } else { 0.0 }); }
+		let live = RUNNING && RSID == SID; let pt = if live { partial() } else { str("") }; let show_pt = pt.len > 0 && !(BL.len > 0 && BL[BL.len - 1].kind == 1 && BL[BL.len - 1].text == pt);
+		var pl Line[>..] = []; if show_pt { lay(pt, cw, true, F_BODY, pl); total += lines_h(pl) + 16.0; }
+		if live || HELPING { total += 38.0; } if ERR.len > 0 { total += 60.0; }
+		let empty = BL.len == 0 && !live; if empty { total = hh; }
+		let sc = ui::window_get_scroll(c); let mx = max(total - hh, 0.0);
+		if gfx::mouse_wheel() > 0.0 && ui::input_is_mouse_hovering_rect(c, ui::rect(x, top, w, hh)) { FOLLOW = false; } if sc.y as f32 >= mx - 4.0 { FOLLOW = true; }
+		if FOLLOW && (sc.y as f32) < mx { ui::window_set_scroll(c, 0, mx as int); }
+		ui::layout_space_begin(c, ui::STATIC as int, total, 99999); PY = top;
+		if empty {
+			let ey = top + max(hh * 0.5 - 150.0, 24.0);
+			if HAS_LOGO { ui::draw_image(c, ui::rect(cx + cw * 0.5 - 24.0, ey, 48.0, 48.0), LOGO, ui::rgb(255, 255, 255)); }
+			let t1 = "What should we work on?"; let t1w = ui::text_width(F_SEMI, t1); txt(c, cx + (cw - t1w) * 0.5, ey + 64.0, t1w + 2.0, 26.0, t1, F_SEMI, C_TEXT);
+			let t2 = str("Runs on your local model in ", tilde(WS), ". Hosted providers are ", if PROV { "on" } else { "off" }, "."); let t2f = fit(t2, F_SMALL, cw); let t2w = ui::text_width(F_SMALL, t2f); txt(c, cx + (cw - t2w) * 0.5, ey + 94.0, t2w + 2.0, 20.0, t2f, F_SMALL, C_DIM);
+			let sx = cx + (cw - 360.0) * 0.5; var sy = ey + 134.0;
+			for q in ["Summarize this folder", "Find TODO comments in this workspace", "Explain the latest git commit"] { if btn(c, sx, sy, 360.0, 44.0, q, 0) { start_turn(q); } sy += 56.0; }
+		} else {
+			var y = top + 24.0;
+			for k in 0..BL.len {
+				let h = block_h(BL[k], cw);
+				if BL[k].kind == 0 { let st, r = slot(c, cx, y, cw, h); if st != 0 { ui::fill_rect(c, r, 4.0, col(C_PANEL2)); ui::stroke_rect(c, r, 4.0, 1.0, col(C_BORDER)); draw_lines(c, BL[k].lines, r.x + 16.0, r.y + 12.0, r.w - 32.0, C_TEXT, F_BODY); } }
+				else if BL[k].kind == 1 { let st, r = slot(c, cx, y, cw, h); if st != 0 { draw_lines(c, BL[k].lines, r.x, r.y, r.w, C_TEXT, F_BODY); } }
+				else if BL[k].kind == 3 { let st, r = slot(c, cx, y, cw, h); if st != 0 { draw_lines(c, BL[k].lines, r.x, r.y, r.w, C_DIM, F_SMALL); } }
+				else { step(c, BL[k], cx, y, cw, h); }
+				y += h + 16.0;
+				if BL[k].kind == 2 { let ch = card_h(BL[k]); if ch > 0.0 { card(c, BL[k], cx, y, cw); y += ch; } }
+			}
+			if show_pt { let ph = lines_h(pl); let st, r = slot(c, cx, y, cw, ph); if st != 0 { draw_lines(c, pl, r.x, r.y, r.w, C_TEXT, F_BODY); } y += ph + 16.0; }
+			if live || HELPING { let el = if HELPING { str("Running the approved command...") } else { str(if STOP_T != 0.0 { "Stopping" } else { "Working" }, "  ", ((clock() - T0) as int), " s") }; let st, r = slot(c, cx, y, cw, 22.0); if st != 0 { let ph = (clock() * 3.0) as int % 3; for d in 0..3 { ui::fill_circle(c, ui::rect(r.x + d as f32 * 12.0, r.y + 7.0, 7.0, 7.0), col(if d == ph { C_ACCENT } else { C_BORDER2 })); } txt(c, r.x + 44.0, r.y, cw - 44.0, 22.0, el, F_SMALL, C_DIM); } y += 38.0; }
+			if ERR.len > 0 { let st, r = slot(c, cx, y, cw, 44.0); if st != 0 { ui::stroke_rect(c, r, 4.0, 1.0, col(C_ERR)); txt(c, r.x + 12.0, r.y, cw - 24.0, 44.0, fit(str("Turn failed: ", ERR), F_SMALL, cw - 24.0), F_SMALL, C_ERR); } }
+		}
+		ui::layout_space_end(c);
+	}
+	ui::end(c); CY0 = 0.0; CY1 = 99999.0;
+}
+fn send() { let t = trim(INPUT); if t.len == 0 || RUNNING { return; } let p = str(t); INPUT.clear(); start_turn(p); FOCUS = true; }
+fn composer(c ui::Context, x f32, w f32) {
+	let top = H as f32 - 196.0; let cw = min(760.0, w - 48.0); let cx = x + (w - cw) * 0.5;
+	if pane(c, "compose", x, top, w, 196.0, false) {
+		ui::layout_space_begin(c, ui::STATIC as int, 196.0, 99);
+		let cy = top + 16.0; let card = ui::rect(cx, cy, cw, 164.0);
+		ui::fill_rect(c, card, 4.0, col(C_PANEL)); ui::stroke_rect(c, card, 4.0, 1.0, col(C_BORDER2));
+		if FOCUS { ui::edit_focus(c, ui::EDIT_BOX as int); FOCUS = false; }
+		ui::layout_space_push(c, ui::rect(cx + 12.0 - PX, cy + 12.0 - PY, cw - 24.0, 84.0)); reg(ui::rect(cx + 12.0, cy + 12.0, cw - 24.0, 84.0), 1, "composer");
+		if (ui::edit_string(c, (ui::EDIT_BOX | ui::EDIT_SIG_ENTER | ui::EDIT_CTRL_ENTER_NEWLINE) as int, INPUT, ui::FILTER_DEFAULT as int) & ui::EDIT_COMMITTED as int) != 0 { send(); }
+		let by = cy + 108.0; let sw f32 = 96.0;
+		txt(c, cx + 16.0, by, cw - 260.0, 44.0, fit(if RUNNING { "Esc stops the run" } else { "Enter to send, Shift+Enter for a new line" }, F_SMALL, cw - 260.0), F_SMALL, C_DIM);
+		if RUNNING && btn(c, cx + cw - 12.0 - sw - 12.0 - 88.0, by, 88.0, 44.0, "Stop", 0) { stop_turn(); }
+		if btn(c, cx + cw - 12.0 - sw, by, sw, 44.0, if RUNNING { "Working" } else { "Send" }, if RUNNING { 0 } else { 1 }) { send(); }
+		ui::layout_space_end(c);
+	}
+	ui::end(c);
+}
+fn label(c ui::Context, x f32, y f32, w f32, s const byte[:]) { txt(c, x, y, w, 20.0, s, F_SMALL, C_SOFT); }
+fn settings(c ui::Context, x f32, w f32) {
+	let top f32 = 68.0; let hh = H as f32 - top; let cw = min(640.0, w - 48.0); let cx = x + (w - cw) * 0.5;
+	if pane(c, "settings", x, top, w, hh, true) {
+		ui::layout_space_begin(c, ui::STATIC as int, max(hh, 720.0), 99); PY = top;
+		var y = top + 26.0;
+		label(c, cx, y, cw, "Model endpoint"); y += 28.0;
+		let _u = field(c, cx, y, cw, 44.0, URL, false, "url"); y += 56.0;
+		txt(c, cx, y, cw, 20.0, fit("OpenAI-compatible chat completions URL: llama-server or mlx_lm.server on this machine.", F_SMALL, cw), F_SMALL, C_DIM); y += 32.0;
+		let pw = (cw - 24.0) / 3.0;
+		if btn(c, cx, y, pw, 44.0, "llama-server :8807", 0) { URL = str("http://127.0.0.1:8807/v1/chat/completions"); probe(); }
+		if btn(c, cx + pw + 12.0, y, pw, 44.0, "mlx_lm :8080", 0) { URL = str("http://127.0.0.1:8080/v1/chat/completions"); probe(); }
+		if btn(c, cx + 2.0 * (pw + 12.0), y, pw, 44.0, "Test connection", 0) { probe(); }
+		y += 56.0; txt(c, cx, y, cw, 20.0, ep_label(), F_SMALL, if EP_ST == 2 { C_ERR } else { C_SOFT }); y += 46.0;
+		label(c, cx, y, cw, "Max tool steps per turn"); y += 28.0;
+		let _s = field(c, cx, y, 120.0, 44.0, STEPS, false, "steps"); y += 70.0;
+		label(c, cx, y, cw, "System prompt (blank uses the agent default)"); y += 28.0;
+		let _p = field(c, cx, y, cw, 96.0, SYS, true, "system"); y += 122.0;
+		label(c, cx, y, cw, "Hosted providers"); y += 28.0;
+		if btn(c, cx, y, 88.0, 44.0, if PROV { "On" } else { "Off" }, if PROV { 2 } else { 0 }) { PROV = !PROV; }
+		txt(c, cx + 100.0, y, cw - 100.0, 44.0, fit(if PROV { "Failed local calls fall back to ~/.config/amni/providers.tsv." } else { "Off: every request stays on this machine." }, F_SMALL, cw - 100.0), F_SMALL, C_DIM); y += 70.0;
+		if btn(c, cx, y, 120.0, 44.0, "Save", 1) { let sv, sok = parse_int(trim(STEPS)); STEPS = if sok && sv > 0 { str(sv) } else { str("7") }; cfg_save(); probe(); }
+		if btn(c, cx + 132.0, y, 120.0, 44.0, "Back", 0) { VIEW = 0; }
+		if clock() - SAVED < 3.0 { txt(c, cx + 264.0, y, 200.0, 44.0, str("Saved to ", tilde(cfg_path())), F_SMALL, C_SOFT); }
+		ui::layout_space_end(c);
+	}
+	ui::end(c);
+}
+fn kv(c ui::Context, x f32, y f32, w f32, k const byte[:], v const byte[:]) { txt(c, x, y, w * 0.5, 24.0, k, F_SMALL, C_DIM); let vf = fit(v, F_SMALL, w * 0.5); let vw = ui::text_width(F_SMALL, vf); txt(c, x + w - vw, y, vw + 2.0, 24.0, vf, F_SMALL, C_SOFT); }
+fn inspector(c ui::Context, x f32, w f32) {
+	let hf = H as f32;
+	if pane(c, "insp", x, 0.0, w, hf, true) {
+		var n = 0; var bytes = 0; for b in BL { if b.kind == 2 { n++; } bytes += b.text.len + b.res.len + b.args.len; }
+		ui::layout_space_begin(c, ui::STATIC as int, max(hf, 24.0 * n as f32 + 360.0), 9999); PY = 0.0;
+		ui::stroke_line(c, x + 0.5, 0.0, x + 0.5, hf, 1.0, col(C_BORDER));
+		let ix = x + 24.0; let iw = w - 48.0;
+		txt(c, ix, 12.0, iw, 44.0, "Steps", F_SEMI, C_TEXT);
+		var y f32 = 68.0;
+		kv(c, ix, y, iw, "Status", if RUNNING { str("working ", (clock() - T0) as int, " s") } else if HELPING { str("running approval") } else { str("idle") }); y += 24.0;
+		kv(c, ix, y, iw, "Messages", str(BL.len)); y += 24.0;
+		kv(c, ix, y, iw, "Tool steps", str(n)); y += 24.0;
+		kv(c, ix, y, iw, "Context", str("~", (bytes + 3) / 4, " tokens")); y += 24.0;
+		kv(c, ix, y, iw, "Last turn", if LAST_S >= 0.0 { str((LAST_S * 10.0) as int / 10, ".", (LAST_S * 10.0) as int % 10, " s") } else { str("-") }); y += 24.0;
+		kv(c, ix, y, iw, "Endpoint", str(cut_utf8(ep_base(), 64))); y += 24.0;
+		kv(c, ix, y, iw, "Session", if SID.len > 0 { copy(SID) } else { str("new") }); y += 24.0;
+		var other = 0; for t in PT { var mine = false; for b in BL { if b.tok == t { mine = true; } } if !mine { other++; } }
+		if other > 0 { kv(c, ix, y, iw, "Waiting elsewhere", str(other, if other == 1 { " approval" } else { " approvals" })); y += 24.0; }
+		y += 16.0; txt(c, ix, y, iw, 20.0, "Trace", F_SMALL, C_DIM); y += 28.0;
+		var i = 0;
+		for b in BL { if b.kind != 2 { continue; } i++; let sl = if b.st == 0 { "..." } else if b.st == 1 { "ok" } else if b.st == 2 { "err" } else if card_h(b) > 0.0 { "wait" } else { "done" }; let sw = ui::text_width(F_MONO, sl); txt(c, ix, y, iw - sw - 12.0, 24.0, fit(str(if i < 10 { "0" } else { "" }, i, " ", b.tool, " ", b.args), F_MONO, iw - sw - 12.0), F_MONO, C_SOFT); txt(c, ix + iw - sw, y, sw + 2.0, 24.0, sl, F_MONO, if b.st == 2 { C_ERR } else if b.st == 3 && card_h(b) > 0.0 { C_ASOFT } else { C_DIM }); y += 24.0; }
+		if i == 0 { txt(c, ix, y, iw, 24.0, "No tool steps in this session", F_SMALL, C_DIM); }
+		ui::layout_space_end(c);
+	}
+	ui::end(c);
+}
+fn layout(c ui::Context) {
+	CTLS.clear();
+	let sw f32 = 272.0; let iw = if STEPS_ON && W >= 1180 { 320.0 } else { 0.0 }; let mw = W as f32 - sw - iw;
+	sidebar(c, sw); header(c, sw, mw);
+	if VIEW == 0 { transcript(c, sw, mw); composer(c, sw, mw); } else { settings(c, sw, mw); }
+	if iw > 0.0 { inspector(c, W as f32 - iw, iw); }
+}
+fn overlap(a Ctl&, b Ctl&) bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+fn gap(a0 f32, a1 f32, b0 f32, b1 f32) f32 { if a1 <= b0 { b0 - a1 } else { a0 - b1 } }
+fn audit(path const byte[:]) int {
+	var bad = 0; var o byte[>..] = []; o.append("[");
+	for i in 0..CTLS.len {
+		let a = copy(CTLS[i]);
+		if a.h < 44.0 || a.w < 44.0 { print(str("assert fail: target under 44px: ", a.name, " ", a.w as int, "x", a.h as int)); bad++; }
+		for j in i + 1..CTLS.len {
+			let b = copy(CTLS[j]);
+			if overlap(a, b) { print(str("assert fail: overlap ", a.name, " / ", b.name)); bad++; continue; }
+			let xo = a.x < b.x + b.w && b.x < a.x + a.w; let yo = a.y < b.y + b.h && b.y < a.y + a.h;
+			let g = if xo { gap(a.y, a.y + a.h, b.y, b.y + b.h) } else if yo { gap(a.x, a.x + a.w, b.x, b.x + b.w) } else { 99.0 };
+			if a.g == 2 && b.g == 2 { if xo && g < 0.5 && (a.x != b.x || a.w != b.w) { print(str("assert fail: list rows misaligned ", a.name)); bad++; } continue; }
+			if g < 12.0 { print(str("assert fail: gap ", g as int, "px between ", a.name, " and ", b.name)); bad++; }
+		}
+		if i > 0 { o.push(','); } o.append("{\"name\":"); jq(o, a.name); o.append(str(",\"x\":", a.x as int, ",\"y\":", a.y as int, ",\"w\":", a.w as int, ",\"h\":", a.h as int, ",\"group\":", a.g, "}"));
+	}
+	o.append("]\n"); write_file(str(path, ".json"), o);
+	print(str("geometry: ", CTLS.len, " controls, ", bad, " failures")); bad
+}
+fn tick(c ui::Context, target gfx::Texture, live bool) {
+	poll_turn(); poll_helper(); poll_probe(); poll_picker();
+	if clock() - SS_T > 2.0 { scan_sessions(); } if clock() - PEND_T > 1.0 { refresh_pending(); }
+	load_ctx();
+	if live { ui::input_from_gfx(c); if INJ > 0 { ui::input_begin(c); ui::input_motion(c, IX, IY); ui::input_button(c, ui::BUTTON_LEFT as int, IX, IY, INJ == 1); ui::input_end(c); INJ = if INJ == 1 { 2 } else { 0 }; } let ss = gfx::screen_size(); W = ss.x as int; H = ss.y as int; } else { ui::input_begin(c); ui::input_end(c); }
+	let ctrl = gfx::key_down("Left Ctrl") || gfx::key_down("Right Ctrl");
+	if live && ctrl && gfx::key_pressed("N") { new_chat(); } if live && gfx::key_pressed("Escape") { if RUNNING { stop_turn(); } else if VIEW == 1 { VIEW = 0; } }
+	layout(c); ui::render(c, target); FRAME++;
+}
+fn main() {
+	appimage_env(); putenv2("SDL_APP_ID", "amni-ai-desktop");
+	EXE_DIR = exe_dir(); cfg_read();
+	var shot byte[>..] = []; SHOT = env("AMNI_DESKTOP_SHOT", shot) && shot.len > 0;
+	var sz byte[>..] = []; if env("AMNI_DESKTOP_SIZE", sz) { let xk = find(sz, "x", 0); if xk > 0 { let a, aok = parse_int(sz[..xk]); let b, bok = parse_int(sz[xk + 1..]); if aok && bok { W = a; H = b; } } }
+	var vw byte[>..] = []; if env("AMNI_DESKTOP_VIEW", vw) && vw == "settings" { VIEW = 1; }
+	var sid byte[>..] = []; if env("AMNI_DESKTOP_SESSION", sid) && sid.len > 0 { open_session(sid); }
+	if SHOT { if !gfx::open_headless(64, 64) { print("amni-ai-desktop: no GPU device"); exit(1); } } else if !gfx::open("Amni-AI", W, H, 17) { print("amni-ai-desktop: cannot open a window: ", gfx::error()[..]); exit(1); }
+	let ad = assets(); let fa = ui::create_font_atlas();
+	F_BODY = ui::add_font_from_file(fa, str(ad, "/archivo_regular.ttf"), 15.0); F_SEMI = ui::add_font_from_file(fa, str(ad, "/archivo_semibold.ttf"), 15.0); F_SMALL = ui::add_font_from_file(fa, str(ad, "/archivo_regular.ttf"), 13.0); F_MONO = ui::add_font_from_file(fa, str(ad, "/jetbrains_mono.ttf"), 13.0);
+	if F_BODY.id == 0 || F_SEMI.id == 0 || F_SMALL.id == 0 || F_MONO.id == 0 || !ui::bake(fa, 1.0) { print(str("amni-ai-desktop: fonts missing in ", ad)); exit(1); }
+	let c = ui::create_context(F_BODY);
+	var t ui::Color[>..] = []; for k in 0..32 { t.push(col(C_PANEL)); }
+	t[ui::COLOR_TEXT as int] = col(C_TEXT); t[ui::COLOR_WINDOW as int] = col(C_BG); t[ui::COLOR_HEADER as int] = col(C_BG2); t[ui::COLOR_BORDER as int] = col(C_BORDER); t[ui::COLOR_BUTTON_HOVER as int] = col(C_PANEL2); t[ui::COLOR_BUTTON_ACTIVE as int] = col(C_PANEL2); t[ui::COLOR_SELECT_ACTIVE as int] = col(C_PANEL2);
+	t[ui::COLOR_EDIT_CURSOR as int] = col(C_TEXT); t[ui::COLOR_SCROLLBAR as int] = col(C_BG); t[ui::COLOR_SCROLLBAR_CURSOR as int] = col(C_BORDER2); t[ui::COLOR_SCROLLBAR_CURSOR_HOVER as int] = col(C_DIM); t[ui::COLOR_SCROLLBAR_CURSOR_ACTIVE as int] = col(C_DIM); t[ui::COLOR_TOGGLE_CURSOR as int] = col(C_ACCENT);
+	ui::style_from_table(c, t[..]);
+	var s = ui::style(c); s.window.padding = float2{ 0.0, 0.0 }; s.window.spacing = float2{ 0.0, 0.0 }; s.window.border = 0.0; s.window.scrollbar_size = float2{ 8.0, 8.0 }; s.window.min_row_height_padding = 0.0;
+	s.edit.rounding = 4.0; s.edit.border = 1.0; s.edit.border_color = col(C_BORDER); s.edit.padding = float2{ 12.0, 12.0 }; s.edit.row_padding = 4.0; s.edit.cursor_size = 2.0; s.edit.selected_normal = col(C_ACCENT); s.edit.selected_hover = col(C_ACCENT); s.edit.selected_text_normal = col(C_INK); s.edit.selected_text_hover = col(C_INK); s.edit.text_normal = col(C_TEXT); s.edit.text_hover = col(C_TEXT); s.edit.text_active = col(C_TEXT); s.edit.cursor_normal = col(C_TEXT); s.edit.cursor_hover = col(C_TEXT);
+	ui::set_style(c, s);
+	let lt = gfx::load_texture(str(ad, "/mark-64.png"), 0); if lt.id != 0 { LOGO = ui::image_id(lt.id); HAS_LOGO = true; }
+	probe();
+	var auto byte[>..] = []; if env("AMNI_DESKTOP_PROMPT", auto) && auto.len > 0 { start_turn(auto); }
+	if SHOT {
+		let rt = gfx::render_target(W, H, gfx::RGBA8);
+		let t0 = clock(); while (EP_ON || RUNNING) && clock() - t0 < 6.0 { poll_probe(); poll_turn(); sleep_ms(20); }
+		for k in 6 { tick(c, rt, false); }
+		let _ok = gfx::save_png(rt, shot[..]); print(str("saved ", shot));
+		let bad = audit(shot); gfx::close(); if bad > 0 { exit(2); } return;
+	}
+	var snaps byte[>..] = []; env("AMNI_DESKTOP_SNAP", snaps); var sl = split(snaps, ','); var sn = 0; let ts = clock();
+	var clk byte[>..] = []; env("AMNI_DESKTOP_CLICK", clk); var cl = split(clk, ','); var cn = 0;
+	while gfx::frame() {
+		tick(c, gfx::screen(), true);
+		if cn < cl.len && cl[cn].len > 0 { let at = find(cl[cn], "@", 0); let co = find(cl[cn], ":", 0); let sec, sok = parse_int(cl[cn][at + 1..]); if clock() - ts >= sec as real { let xv, xok = parse_int(cl[cn][..co]); let yv, yok = parse_int(cl[cn][co + 1..at]); IX = xv; IY = yv; INJ = 1; cn++; } }
+		if sn < sl.len { let at = find(sl[sn], "@", 0); let sec, sok = parse_int(if at > 0 { sl[sn][at + 1..] } else { "3" }); if clock() - ts >= sec as real { let _s = gfx::screenshot(if at > 0 { sl[sn][..at] } else { sl[sn][..] }); sn++; if sn == sl.len && sl.len > 0 && getenv_or("AMNI_DESKTOP_SNAP_QUIT", "") == "1" { break; } } }
+		sleep_ms(if RUNNING || HELPING || EP_ON { 6 } else { 14 });
+	}
+	if RUNNING { stop_turn(); }
+	gfx::close();
+}

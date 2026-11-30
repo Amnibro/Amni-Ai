@@ -3,8 +3,40 @@ import net.http;
 import agentkit.sys;
 import agentkit.providers;
 fn llm_url() byte[>..] { getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8807/v1/chat/completions") }
+fn llm_sse(line const byte[:], sf const byte[:], content byte[>..]&, ids byte[>..][>..]&, names byte[>..][>..]&, args byte[>..][>..]&, used int&) {
+	if !starts_with(line, "data:") { return; } let t = trim(line[5..]); if t.len == 0 || t == "[DONE]" { return; }
+	var d = json::Doc{}; let r, e = json::parse(t, d); if e.len != 0 { return; }
+	let u = jint(d, json::member(d, json::member(d, r, "usage"), "completion_tokens"), 0); if u > 0 { used = u; }
+	let dl = json::member(d, json::element(d, json::member(d, r, "choices"), 0), "delta");
+	let piece = jstr(d, json::member(d, dl, "content")); if piece.len > 0 { content.append(piece); append_file(sf, piece); }
+	json::each(d, json::member(d, dl, "tool_calls")) { tc => let k = jint(d, json::member(d, tc, "index"), ids.len); while ids.len <= k { ids.push([]); names.push([]); args.push([]); } let f = json::member(d, tc, "function"); ids[k].append(jstr(d, json::member(d, tc, "id"))); names[k].append(jstr(d, json::member(d, f, "name"))); args[k].append(jstr(d, json::member(d, f, "arguments"))); };
+}
+fn llm_stream(url const byte[:], key const byte[:], body const byte[:], sf const byte[:], d json::Doc&, msg int&, err byte[>..]&) bool {
+	var hd byte[>..] = []; hd.append("Content-Type: application/json\r\nAccept: text/event-stream\r\n"); if key.len > 0 { hd.append(str("Authorization: Bearer ", key, "\r\n")); }
+	var h = net::http_start("POST", url, hd, str(body[..body.len - 1], ",\"stream\":true,\"stream_options\":{\"include_usage\":true}}"));
+	append_file(sf, "\x1e");
+	let t0 = clock(); let lim = getenv_or("AMNI_LLM_TIMEOUT_MS", "180000").to_int() as real / 1000.0;
+	var content byte[>..] = []; var ids byte[>..][>..] = []; var names byte[>..][>..] = []; var args byte[>..][>..] = []; var used = 0; var pos = 0;
+	var r = net::http_pump(h);
+	while true {
+		if h.status == 200 { var nl = find(h.body, "\n", pos); while nl >= 0 { llm_sse(trim(h.body[pos..nl]), sf, content, ids, names, args, used); pos = nl + 1; nl = find(h.body, "\n", pos); } }
+		if r != net::HTTP_PENDING || clock() - t0 > lim { break; }
+		if h.c.fd >= 0 { net::tcp_poll(h.c.fd, 1, 20); }
+		r = net::http_pump(h);
+	}
+	if r == net::HTTP_PENDING { err.append("model server timed out"); return false; }
+	if h.status != 200 { err.append(str("model server HTTP ", h.status, " ", cut_utf8(h.body, 300))); return false; }
+	if h.status == 200 && pos < h.body.len { llm_sse(trim(h.body[pos..]), sf, content, ids, names, args, used); }
+	var m byte[>..] = []; m.append("{\"usage\":{\"completion_tokens\":"); m.append(str(used)); m.append("},\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"); jq(m, content);
+	if ids.len > 0 { m.append(",\"tool_calls\":["); for k in 0..ids.len { if k > 0 { m.push(','); } m.append("{\"id\":"); jq(m, if ids[k].len > 0 { str(ids[k]) } else { str("call_", k) }); m.append(",\"type\":\"function\",\"function\":{\"name\":"); jq(m, names[k]); m.append(",\"arguments\":"); jq(m, if args[k].len > 0 { str(args[k]) } else { str("{}") }); m.append("}}"); } m.push(']'); }
+	m.append("}}]}");
+	let root, e = json::parse(m, d); if e.len != 0 { err.append(e); return false; }
+	msg = json::member(d, json::element(d, json::member(d, root, "choices"), 0), "message");
+	msg >= 0
+}
 fn llm_try(url const byte[:], key const byte[:], body const byte[:], d json::Doc&, msg int&, err byte[>..]&) bool {
 	err.clear();
+	var sf byte[>..] = []; if env("AMNI_STREAM_FILE", sf) && sf.len > 0 && body.len > 1 { return llm_stream(url, key, body, sf, d, msg, err); }
 	let resp = net::http_json("POST", url, key, body, getenv_or("AMNI_LLM_TIMEOUT_MS", "180000").to_int());
 	if resp.status != 200 { err.append("model server HTTP "); err.append(str(resp.status)); err.push(' '); err.append(cut_utf8(resp.body, 300)); return false; }
 	let root, e = json::parse(resp.body, d);
