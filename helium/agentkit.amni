@@ -26,6 +26,7 @@ import agentkit.cowork;
 import agentkit.node;
 import agentkit.repomap;
 import agentkit.patch;
+import agentkit.gitwork;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -134,6 +135,15 @@ fn br_action(b Browser&, a const byte[:], o byte[>..]&) bool {
 	if verb == "drive" { return cw_drive(b, rest, o); }
 	if verb == "annotate" { let c1 = find(rest, ",", 0); let c2 = if c1 >= 0 { find(rest, ",", c1 + 1) } else { -1 }; if c2 < 0 { o.append("annotate:x,y,label"); return false; } let xv, xo = parse_int(rest[..c1]); let yv, yo = parse_int(rest[c1 + 1..c2]); if !xo || !yo { o.append("bad coords"); return false; } return cw_annotate(b, xv, yv, rest[c2 + 1..], o); }
 	o.clear(); o.append("actions: navigate:<url> | snapshot | eval:<expr> | click:<sel> | type:<sel>=<text> | shot:<path> | annotate:x,y,label | banner:<text> | drive:<sel>"); false
+}
+fn cmd_git() int {
+	let sub = arg_or(2, ""); let dir = arg_or(3, "."); var o byte[>..] = [];
+	if sub == "commit" { let msg = arg_or(4, ""); let ok = if msg.len > 0 { vcs_commit(dir, msg, o) } else { vcs_autocommit(dir, o) }; if !ok { return fail(str(o)); } print(o); return 0; }
+	if sub == "message" { vcs_message(dir, o); print(o); return 0; }
+	if sub == "diff" { vcs_diff(dir, o); print(o); return 0; }
+	if sub == "log" { vcs_log(dir, o); print(o); return 0; }
+	if sub == "revert" { if !vcs_revert(dir, o) { return fail(str(o)); } print(o); return 0; }
+	fail("git: commit <dir> [msg] | message <dir> | diff <dir> | log <dir> | revert <dir>")
 }
 fn cmd_patch() int { var o byte[>..] = []; if !pt_apply(arg_file(2), o) { return fail(str(o)); } print(o); 0 }
 fn cmd_repomap() int { let dir = arg_or(2, "."); var bud = 1000; let v, ok = parse_int(getenv_or("AMNI_MAP_TOKENS", "")); if ok && v > 0 { bud = v; } if arg_count() > 3 { let v2, ok2 = parse_int(arg_or(3, "")); if ok2 && v2 > 0 { bud = v2; } } var o byte[>..] = []; if !rm_build(dir, bud, o) { return fail(str(o)); } print(o); 0 }
@@ -268,7 +278,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else if cmd == "recipe" { cmd_recipe() } else if cmd == "inspect" { cmd_inspect() } else if cmd == "acp" { cmd_acp() } else if cmd == "migrate" { cmd_migrate() } else if cmd == "fleet" { cmd_fleet() } else if cmd == "tui" { cmd_tui() } else if cmd == "widget" { cmd_widget() } else if cmd == "voice" { cmd_voice() } else if cmd == "gateway" { cmd_gateway() } else if cmd == "hw" { cmd_hw() } else if cmd == "pkg" { cmd_pkg() } else if cmd == "docs" { cmd_docs() } else if cmd == "cowork" { cmd_cowork() } else if cmd == "node" { cmd_node() } else if cmd == "repomap" { cmd_repomap() } else if cmd == "patch" { cmd_patch() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator | recipe | inspect | acp | migrate | fleet | tui | widget | voice | gateway | hw | pkg | docs | cowork | node | repomap | patch") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else if cmd == "recipe" { cmd_recipe() } else if cmd == "inspect" { cmd_inspect() } else if cmd == "acp" { cmd_acp() } else if cmd == "migrate" { cmd_migrate() } else if cmd == "fleet" { cmd_fleet() } else if cmd == "tui" { cmd_tui() } else if cmd == "widget" { cmd_widget() } else if cmd == "voice" { cmd_voice() } else if cmd == "gateway" { cmd_gateway() } else if cmd == "hw" { cmd_hw() } else if cmd == "pkg" { cmd_pkg() } else if cmd == "docs" { cmd_docs() } else if cmd == "cowork" { cmd_cowork() } else if cmd == "node" { cmd_node() } else if cmd == "repomap" { cmd_repomap() } else if cmd == "patch" { cmd_patch() } else if cmd == "git" { cmd_git() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator | recipe | inspect | acp | migrate | fleet | tui | widget | voice | gateway | hw | pkg | docs | cowork | node | repomap | patch | git") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
