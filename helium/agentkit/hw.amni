@@ -1,0 +1,27 @@
+import os;
+import agentkit.sys;
+struct Dev { name byte[>..] = [], path byte[>..] = [], tier byte[>..] = [] }
+fn hw_file() byte[>..] { getenv_or("AMNI_HW_FILE", home_path(".config/amni/peripherals.tsv")) }
+fn hw_tier_ok(tier const byte[:], op const byte[:]) bool { if tier == "rw" { return true; } if tier == "ro" { return op == "read"; } false }
+fn hw_load() Dev[>..] { var out Dev[>..] = []; var t byte[>..] = []; if !read_file(hw_file(), t) { return out; } for ln in split(t, '\n') { if ln.len == 0 { continue; } let p = split(ln, '\t'); if p.len == 3 { out.push(Dev { name: str(trim(p[0])), path: str(trim(p[1])), tier: str(trim(p[2])) }); } } out }
+fn hw_save(ds Dev[>..]&) bool { let f = hw_file(); make_dirs(parent_dir(f)); var o byte[>..] = []; for d in ds { o.append(str(d.name, "\t", d.path, "\t", d.tier, "\n")); } write_file_atomic(f, o) }
+fn hw_find(name const byte[:]) Dev { for d in hw_load() { if d.name == name { return copy(d); } } Dev{} }
+fn hw_register(name const byte[:], path const byte[:], tier const byte[:], out byte[>..]&) bool {
+	if name.len == 0 || path.len == 0 { out.append("name and path required"); return false; }
+	if tier != "ro" && tier != "rw" && tier != "off" { out.append("tier must be off, ro or rw"); return false; }
+	var ds = hw_load(); var next Dev[>..] = []; var hit = false;
+	for d in ds { if d.name == name { next.push(Dev { name: str(name), path: str(path), tier: str(tier) }); hit = true; } else { next.push(copy(d)); } }
+	if !hit { next.push(Dev { name: str(name), path: str(path), tier: str(tier) }); }
+	if !hw_save(next) { out.append("could not save registry"); return false; } out.append(str("registered ", name, " at tier ", tier)); true
+}
+fn hw_list(out byte[>..]&) { for d in hw_load() { out.append(str(d.name, "\t", d.path, "\t", d.tier, "\n")); } }
+fn hw_read(name const byte[:], out byte[>..]&) bool {
+	let d = hw_find(name); if d.name.len == 0 { out.append("unknown peripheral"); return false; }
+	if !hw_tier_ok(d.tier[..], "read") { out.append("peripheral blocked by approval tier"); return false; }
+	if !read_file(d.path[..], out) { out.append("read failed"); return false; } true
+}
+fn hw_write(name const byte[:], data const byte[:], out byte[>..]&) bool {
+	let d = hw_find(name); if d.name.len == 0 { out.append("unknown peripheral"); return false; }
+	if !hw_tier_ok(d.tier[..], "write") { out.append("peripheral is read-only under its approval tier"); return false; }
+	if !write_file(d.path[..], data) { out.append("write failed"); return false; } out.append(str("wrote ", data.len, " bytes to ", name)); true
+}
