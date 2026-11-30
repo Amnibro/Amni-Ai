@@ -373,16 +373,12 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		if force { tname.append("act"); targ.append(msg); force = false; }
 		let call = (draft.len == 0 && tname.len > 0) || (step < 11 && parse_tool_call(draft, tname, targ));
 		if call && eq_ci(tname, "act") {
-			var npath byte[>..] = []; env_notes_path(a, bot_name, npath);
-			var notes byte[>..] = []; read_file(npath, notes);
 			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [] };
 			var goal byte[>..] = []; goal.append(msg);
 			if !eq_ci(trim(targ), trim(msg)) { goal.append(" (your plan: "); goal.append(targ); goal.push(')'); }
-			env_run(a, goal, speaker, chan_hist, corpus, notes, owner, env_url, r);
+			env_run(a, goal, speaker, chan_hist, corpus, bot_name, owner, env_url, r);
 			print(bot_name, " [act sent=", r.sent, " end=", r.end, " secs=", r.secs, "]");
 			flush_stdout();
-			var nn byte[>..] = [];
-			if env_learn(r, notes, env_url, nn) { write_file(npath, nn); }
 			draft.clear();
 			env_report(r, goal, env_url, draft);
 			acted = true;
