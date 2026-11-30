@@ -1,0 +1,19 @@
+import os;
+import agentkit.sys;
+fn rm_src(name const byte[:]) bool { ends_with(name, ".amni") || ends_with(name, ".py") || ends_with(name, ".rs") || ends_with(name, ".c") || ends_with(name, ".h") || ends_with(name, ".cpp") || ends_with(name, ".ts") || ends_with(name, ".js") || ends_with(name, ".go") }
+fn rm_kwlen(t const byte[:]) int { if starts_with(t, "pub fn ") { return 7; } if starts_with(t, "fn ") { return 3; } if starts_with(t, "def ") { return 4; } if starts_with(t, "class ") { return 6; } if starts_with(t, "struct ") { return 7; } if starts_with(t, "func ") { return 5; } if starts_with(t, "function ") { return 9; } 0 }
+fn rm_defname(line const byte[:]) byte[>..] { let t = trim(line); let kl = rm_kwlen(t); var o byte[>..] = []; if kl == 0 { return o; } let rest = t[kl..]; var i = 0; while i < rest.len { let c = rest[i]; if c == '(' || c == ' ' || c == '<' || c == '{' || c == ':' || c == '=' { break; } o.push(c); i++; } o }
+fn rm_count(hay const byte[:], needle const byte[:]) int { if needle.len == 0 { return 0; } var n = 0; var i = 0; while true { let p = find(hay, needle, i); if p < 0 { break; } n++; i = p + needle.len; } n }
+fn rm_walk(dir const byte[:], depth int, files byte[>..][>..]&) { if depth > 7 { return; } var ls byte[>..] = []; if !list_dir(dir, ls) { return; } for nm in split(ls, '\n') { if nm.len == 0 || nm[0] == '.' { continue; } if nm == "node_modules" || nm == "build" || nm == "dist" || nm == "target" { continue; } let p = str(dir, "/", nm); if is_dir(p) { rm_walk(p, depth + 1, files); } else if rm_src(nm) { files.push(copy(p)); } } }
+fn rm_build(dir const byte[:], budget int, out byte[>..]&) bool {
+	var files byte[>..][>..] = []; rm_walk(dir, 0, files); if files.len == 0 { out.append("no source files found"); return false; }
+	var sigs byte[>..][>..] = []; var corpus byte[>..] = []; var symname byte[>..][>..] = []; var symfile int[>..] = [];
+	for fi in 0..files.len { var body byte[>..] = []; read_file(files[fi], body); corpus.append(body[..]); corpus.push('\n'); var sg byte[>..] = []; for ln in split(body[..], '\n') { let nm = rm_defname(ln); if nm.len > 0 { sg.append(trim(ln)); sg.push('\n'); symname.push(copy(nm)); symfile.push(fi); } } sigs.push(copy(sg)); }
+	var score int[>..] = []; for fi in 0..files.len { score.push(0); }
+	for si in 0..symname.len { score[symfile[si]] = score[symfile[si]] + rm_count(corpus[..], symname[si][..]); }
+	var idx int[>..] = []; for fi in 0..files.len { idx.push(fi); }
+	var a = 1; while a < idx.len { let key = idx[a]; var b = a - 1; while b >= 0 && score[idx[b]] < score[key] { idx[b + 1] = idx[b]; b--; } idx[b + 1] = key; a++; }
+	var toks = 0; var any = false;
+	for k in 0..idx.len { let fi = idx[k]; if sigs[fi].len == 0 { continue; } let add = (sigs[fi].len + files[fi].len) / 4; if toks + add > budget && any { break; } out.append(str(files[fi], ":\n", sigs[fi], "\n")); toks = toks + add; any = true; }
+	any
+}
