@@ -1,0 +1,150 @@
+import os;
+import json;
+import store;
+import dream;
+namespace harness;
+struct Prof { name byte[>..], family byte[>..], fmt byte[>..], layout byte[>..], steps int }
+fn low(s const byte[:]) byte[>..] { var o byte[>..] = []; for c in s { o.push(if c >= 'A' && c <= 'Z' { (c as int + 32) as! byte } else { c }); } o }
+fn rows(p const byte[:]) byte[>..][>..][>..] { var t byte[>..] = []; read_file(p, t); var o byte[>..][>..][>..] = []; for ln in split(t, '\n') { var r byte[>..][>..] = []; for c in split(ln, '\t') { r.push(str(trim_end(c))); } if r.len > 1 { o.push(copy(r)); } } o }
+fn profiles(p const byte[:]) Prof[>..] { var o Prof[>..] = []; for r in rows(p) { if r.len >= 5 { o.push(Prof { name: str(r[0]), family: low(r[1]), fmt: str(r[2]), layout: str(r[3]), steps: to_int(r[4]) }); } } o }
+fn fits(p Prof&, model const byte[:]) bool { p.family == "*" || find(low(model), p.family, 0) >= 0 }
+fn named(ps Prof[>..]&, n const byte[:]) int { for i in ps.len { if ps[i].name == n { return i; } } -1 }
+fn js(o byte[>..]&, s const byte[:]) { json::format_string(o, s); }
+fn guide(p Prof&, tools byte[>..][>..][>..]&) byte[>..] {
+	var o = str(if p.fmt == "json" { "To use a tool, reply with only a JSON object: {\"tool\": \"NAME\", \"args\": {\"ARG\": \"VALUE\"}}\n" } else if p.fmt == "xml" { "To use a tool, reply with only: <tool name=\"NAME\"><arg name=\"ARG\">VALUE</arg></tool>\n" } else { "" });
+	if p.fmt != "native" { o.append("Tools:\n"); for t in tools { o.append(str("- ", t[0], "(", if t.len > 2 { t[2] } else { "" }, "): ", t[1], "\n")); } }
+	o
+}
+fn msg(o byte[>..]&, role const byte[:], text const byte[:]) { o.append("{\"role\":"); js(o, role); o.append(",\"content\":"); js(o, text); o.push('}'); }
+fn body(p Prof&, sys const byte[:], tools byte[>..][>..][>..]&, goal const byte[:]) byte[>..] {
+	var o = str("{\"temperature\":0,\"max_tokens\":384,\"chat_template_kwargs\":{\"enable_thinking\":false},\"messages\":[");
+	let g = guide(p, tools);
+	if p.layout == "sys-first" { msg(o, "system", str(sys, "\n", g)); o.push(','); msg(o, "user", goal); } else { msg(o, "user", if p.layout == "goal-first" { str("Task: ", goal, "\n", sys, "\n", g) } else { str(sys, "\n", g, "Task: ", goal) }); }
+	o.push(']');
+	if p.fmt == "native" {
+		o.append(",\"tools\":[");
+		for i in tools.len {
+			o.append(str(if i > 0 { "," } else { "" }, "{\"type\":\"function\",\"function\":{\"name\":")); js(o, tools[i][0]); o.append(",\"description\":"); js(o, tools[i][1]); o.append(",\"parameters\":{\"type\":\"object\",\"properties\":{");
+			let ar = if tools[i].len > 2 && tools[i][2].len > 0 { split(tools[i][2], ',') } else { split("", ',') };
+			var n = 0;
+			for a in ar { if a.len > 0 { o.append(if n > 0 { "," } else { "" }); js(o, a); o.append(":{\"type\":\"string\"}"); n++; } }
+			o.append("}}}}");
+		}
+		o.push(']');
+	}
+	str(o, "}")
+}
+fn text(d json::Doc&, n int) byte[>..] { let s, ok = json::as_string(d, n); if ok { return str(s); } var o byte[>..] = []; json::format_node(o, d, n); o }
+fn kv(d json::Doc&, n int) byte[>..] { var o byte[>..] = []; var c = if n >= 0 && n < d.nodes.len { d.nodes[n].first } else { -1 }; while c >= 0 { o.append(str(" ", low(json::name_of(d, c)), "=", low(trim_end(text(d, c))))); c = d.nodes[c].next; } o }
+fn obj(s const byte[:], tk const byte[:], ak const byte[:]) byte[>..] {
+	var a = find(s, "{", 0);
+	var b = -1;
+	for i in s.len { if s[i] == '}' { b = i; } }
+	if a < 0 || b < a { return str(""); }
+	var d = json::Doc{};
+	let r, err = json::parse(s[a..b + 1], d);
+	if err.len != 0 || r < 0 { return str(""); }
+	let name, nok = json::as_string(d, json::member(d, r, tk));
+	if !nok { return str(""); }
+	let an = json::member(d, r, ak);
+	let astr, sok = json::as_string(d, an);
+	if !sok { return str(low(name), kv(d, an)); }
+	var d2 = json::Doc{};
+	let r2, e2 = json::parse(astr, d2);
+	str(low(name), if e2.len == 0 && r2 >= 0 { kv(d2, r2) } else { str("") })
+}
+fn xml(s const byte[:]) byte[>..] {
+	let a = find(s, "<tool name=\"", 0);
+	if a < 0 { return str(""); }
+	let e = find(s, "\"", a + 12);
+	if e < 0 { return str(""); }
+	var o = low(s[a + 12..e]);
+	var i = e;
+	while true {
+		let k = find(s, "<arg name=\"", i);
+		if k < 0 { break; }
+		let q = find(s, "\">", k + 11);
+		let z = find(s, "</arg>", q + 2);
+		if q < 0 || z < 0 { break; }
+		o.append(str(" ", low(s[k + 11..q]), "=", low(trim_end(s[q + 2..z]))));
+		i = z;
+	}
+	o
+}
+fn call(fmt const byte[:], resp const byte[:]) byte[>..] {
+	var d = json::Doc{};
+	let r, err = json::parse(resp, d);
+	if err.len != 0 || r < 0 { return str(""); }
+	let m = json::member(d, json::element(d, json::member(d, r, "choices"), 0), "message");
+	let c, cok = json::as_string(d, json::member(d, m, "content"));
+	let tc = json::member(d, json::element(d, json::member(d, m, "tool_calls"), 0), "function");
+	if fmt == "native" && tc >= 0 { var t byte[>..] = []; json::format_node(t, d, tc); return obj(t, "name", "arguments"); }
+	if !cok { return str(""); }
+	if fmt == "xml" { return xml(c); }
+	if fmt == "native" { let a = find(c, "<tool_call>", 0); return if a < 0 { str("") } else { obj(c[a..], "name", "arguments") }; }
+	obj(c, "tool", "args")
+}
+fn grade(want const byte[:], got const byte[:]) bool {
+	let lw = low(want);
+	let w = split(lw, ' ');
+	let g = split(got, ' ');
+	if w.len == 0 || g.len == 0 || g[0] != w[0] { return false; }
+	for k in w.len { if k > 0 && w[k].len > 0 { var hit = false; for x in g { if x == w[k] { hit = true; } } if !hit { return false; } } }
+	true
+}
+fn record(ps Prof[>..]&, tools byte[>..][>..][>..]&, cases const byte[:], model const byte[:], url const byte[:], out const byte[:], sys const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	var rec byte[>..] = [];
+	read_file(out, rec);
+	let bf = str(out, ".body");
+	let rf = str(out, ".resp");
+	for p in ps {
+		if !fits(p, model) { continue; }
+		var pass = 0;
+		var n = 0;
+		var err = 0;
+		for c in rows(cases) {
+			if c.len < 3 { continue; }
+			write_file(bf, body(p, sys, tools, c[1]));
+			let t0 = time_ns();
+			run_command(str("curl -s -m 180 -H 'Content-Type: application/json' -d @", dream::q(bf), " ", dream::q(str(url, "/v1/chat/completions")), " > ", dream::q(rf)));
+			let ms = (time_ns() - t0) / 1000000;
+			var resp byte[>..] = [];
+			read_file(rf, resp);
+			if find(resp, "\"choices\"", 0) < 0 { err++; continue; }
+			let got = call(p.fmt, resp);
+			let ok = grade(c[2], got);
+			pass += if ok { 1 } else { 0 };
+			n++;
+			rec.append(str(model, "\t", p.name, "\t", c[0], "\t", if ok { 1 } else { 0 }, "\t", ms, "\t"));
+			store::esc(rec, got);
+			rec.push('\n');
+		}
+		o.append(str(p.name, ": ", pass, "/", n, if err > 0 { str(", ", err, " server errors not scored") } else { str("") }, "\n"));
+	}
+	delete_file(bf);
+	delete_file(rf);
+	write_file_atomic(out, rec);
+	o
+}
+fn pick(ps Prof[>..]&, scores const byte[:], model const byte[:]) int, byte[>..] {
+	let sc = rows(scores);
+	var best = -1;
+	var bp = 0;
+	var bn = 0;
+	var bms = 0;
+	var first = -1;
+	for i in ps.len {
+		if !fits(ps[i], model) || (ps[i].family == "*" && first >= 0) { continue; }
+		first = if first < 0 || ps[first].family == "*" { i } else { first };
+		var p = 0;
+		var n = 0;
+		var ms = 0;
+		for r in sc { if r.len >= 5 && r[0] == model && r[1] == ps[i].name { n++; p += to_int(r[3]); ms += to_int(r[4]); } }
+		if n == 0 { continue; }
+		let better = best < 0 || p * bn > bp * n || (p * bn == bp * n && (ps[i].steps < ps[best].steps || (ps[i].steps == ps[best].steps && ms * bn < bms * n)));
+		if better { best = i; bp = p; bn = n; bms = ms; }
+	}
+	if best >= 0 { return best, str("replay ", bp, "/", bn, " pass, ", bms / bn, " ms avg"); }
+	return first, str(if first >= 0 { "no replay scores yet, family default" } else { "no profile fits" });
+}

@@ -1,0 +1,3 @@
+fish	Cast a line at a spot	spot
+buy	Buy an item from the shop	item,qty
+balance	Show the wallet balance	

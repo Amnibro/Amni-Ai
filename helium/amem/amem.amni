@@ -3,6 +3,7 @@ import store;
 import dream;
 import travel;
 import durable;
+import harness;
 fn av(i int) byte[>..] { var o byte[>..] = []; if i < arg_count() { arg(i, o); } o }
 fn slurp(p const byte[:]) byte[>..] { var o byte[>..] = []; if p == "-" { read_stdin(o); } else { read_file(p, o); } o }
 fn say(s const byte[:]) { write_stdout(s); }
@@ -26,8 +27,9 @@ fn main() {
 	if c == "ckpt" { if !durable::good(av(3)) || !durable::ckpt(d, av(3), to_int(av(4)), av(5), slurp(av(6))) { say("refused\n"); exit(2); } say(str("checkpointed ", av(3), " step ", av(4), " ", av(5), "\n")); return; }
 	if c == "step" { say(str(durable::step(d, av(3), to_int(av(4))), "\n")); return; }
 	if c == "runstatus" { say(durable::status(d, av(3), to_int(av(4)))); return; }
+	if c == "harness" { var ps = harness::profiles(d); let sys = durable::cfg("AMEM_SYS", "You are an agent. Do the task with exactly one tool call."); let sub = av(3); if sub == "pick" { let i, why = harness::pick(ps, av(5), av(4)); if i < 0 { say(str(why, "\n")); exit(2); } say(str(ps[i].name, " fmt=", ps[i].fmt, " layout=", ps[i].layout, " steps=", ps[i].steps, " (", why, ")\n")); return; } if sub == "record" { let t2 = harness::rows(av(6)); say(harness::record(ps, t2, av(7), av(4), av(5), av(8), sys)); return; } let i = harness::named(ps, av(4)); if i < 0 { say("refused: unknown profile\n"); exit(2); } let t3 = harness::rows(av(5)); say(if sub == "body" { str(harness::body(ps[i], sys, t3, av(6)), "\n") } else { str(harness::call(ps[i].fmt, slurp(av(5))), "\n") }); return; }
 	if c == "context" { say(store::context(d, av(3))); return; }
 	if c == "quarantine" || c == "list" { say(store::listing(d, if c == "list" { "" } else { "quarantine" })); return; }
-	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert|snap|snaps|snapdiff|rollback|fork|lineage|exec|ckpt|step|runstatus <dir> ...\n");
+	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert|snap|snaps|snapdiff|rollback|fork|lineage|exec|ckpt|step|runstatus|harness <dir> ...\n");
 	exit(1);
 }

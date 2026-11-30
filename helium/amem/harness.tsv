@@ -1,0 +1,9 @@
+bonsai-json	bonsai	json	sys-first	7
+bonsai-xml	bonsai	xml	goal-last	7
+bonsai-native	bonsai	native	sys-first	10
+qwen-native	qwen	native	sys-first	13
+qwen-json	qwen	json	goal-first	10
+qwen-xml	qwen	xml	goal-last	10
+gf17-json	gf17	json	goal-last	4
+gf17-xml	gf17	xml	goal-last	4
+default	*	json	sys-first	7
