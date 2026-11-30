@@ -1,0 +1,40 @@
+import os;
+import store;
+import travel;
+import check;
+fn rd(p const byte[:]) byte[>..] { var o byte[>..] = []; read_file(p, o); o }
+fn main() {
+	let d = check::fresh("travel-mem");
+	let w = check::fresh("travel-ws");
+	make_dir(str(w, "/.git"));
+	write_file(str(w, "/.git/HEAD"), "own repo\n");
+	write_file(str(w, "/a.txt"), "v1\n");
+	check::ok("first snapshot", travel::snap(d, w, "turn 1") == "s1");
+	write_file(str(w, "/a.txt"), "v2\n");
+	write_file(str(w, "/b.txt"), "new\n");
+	check::ok("second snapshot", travel::snap(d, w, "turn 2") == "s2");
+	check::ok("workspace .git is never captured", find(travel::g(d, w, "ls-tree -r --name-only s2"), ".git", 0) < 0);
+	let l = travel::snaps(d, w);
+	check::ok("snapshots list in order", find(l, "s1 ", 0) >= 0 && find(l, "turn 2", 0) > find(l, "turn 1", 0));
+	let df = travel::diff(d, w, "s1", "s2");
+	check::ok("diff between snapshots", find(df, "b.txt", 0) >= 0 && find(df, "+v2", 0) >= 0);
+	delete_file(str(w, "/a.txt"));
+	write_file(str(w, "/c.txt"), "later\n");
+	check::ok("diff against the live workspace", find(travel::diff(d, w, "s2", ""), "a.txt", 0) >= 0);
+	check::ok("rollback keeps the current state", travel::rollback(d, w, "s1") == "s3");
+	check::ok("rollback restores files", rd(str(w, "/a.txt")) == "v1\n" && !file_exists(str(w, "/b.txt")) && !file_exists(str(w, "/c.txt")));
+	check::ok("workspace repo untouched", rd(str(w, "/.git/HEAD")) == "own repo\n");
+	check::ok("rollback is reversible", travel::rollback(d, w, "s3") == "s4" && rd(str(w, "/c.txt")) == "later\n" && rd(str(w, "/b.txt")) == "new\n");
+	check::ok("unknown snapshot refused", travel::rollback(d, w, "s99").len == 0 && travel::rollback(d, w, "HEAD").len == 0);
+	check::ok("memory dir as workspace refused", travel::snap(d, d, "").len == 0 && travel::snap(d, "/", "").len == 0);
+	let s = str(w, "/chat.log");
+	write_file(s, "u: hi\na: hello\nu: plan A\na: ok A\n");
+	check::ok("fork at a turn", travel::fork(d, s, 2, str(w, "/b1.log")) && rd(str(w, "/b1.log")) == "u: hi\na: hello\n");
+	check::ok("fork never overwrites", !travel::fork(d, s, 1, str(w, "/b1.log")) && rd(str(w, "/b1.log")) == "u: hi\na: hello\n");
+	check::ok("fork whole session", travel::fork(d, s, 0, str(w, "/b2.log")) && rd(str(w, "/b2.log")) == rd(s));
+	append_file(str(w, "/b1.log"), "u: plan B\n");
+	travel::fork(d, str(w, "/b1.log"), 3, str(w, "/b3.log"));
+	let li = travel::lineage(d, str(w, "/b3.log"));
+	check::ok("lineage walks to the root", find(li, "line 3 from", 0) >= 0 && find(li, "chat.log", 0) > find(li, "b1.log", 0));
+	check::done("travel");
+}
