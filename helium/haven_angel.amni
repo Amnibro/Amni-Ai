@@ -5,6 +5,7 @@ import net.http;
 import net.sio;
 import env.base;
 import env.core;
+import env.tools;
 import amem.store;
 import amem.dream;
 fn read_env_key(env_buf const byte[:], key const byte[:], out byte[>..]&) bool {
@@ -250,7 +251,7 @@ fn people_lines(hist const byte[:], out byte[>..]&) {
 		var e = p; while e < hist.len && hist[e] != '\n' { e++; }
 		let l = hist[p..e];
 		var ce = 0; while ce < l.len && l[ce] != ':' { ce++; }
-		if ce > 0 && ce < l.len {
+		if ce > 0 && ce < l.len && is_handle(l[..ce]) {
 			let who = l[..ce];
 			var seen = false; var q = 0;
 			while q < out.len {
@@ -322,7 +323,7 @@ fn status_text(bot const byte[:], peers const byte[:], out byte[>..]&) {
 	while i <= all.len {
 		if i == all.len || all[i] == ',' {
 			let name = trim(all[start..i]);
-			if name.len > 0 {
+			if name.len > 0 && !eq_ci(name, bot) {
 				var p byte[>..] = []; status_path(name, p);
 				var raw byte[>..] = []; var line byte[>..] = [];
 				if read_file(p, raw) && raw.len > 0 {
@@ -362,7 +363,7 @@ fn review(url const byte[:], speaker const byte[:], question const byte[:], repl
 fn answer_now(tx Tex&, llm_url const byte[:], sys const byte[:], convo const byte[:], delta const byte[:], speaker const byte[:], clean byte[>..]&) {
 	let ask = str("\n\nWrite your reply to ", speaker, " now, in plain sentences with no JSON, from what you already know and found.");
 	var ad byte[>..] = [];
-	if tx.ready { tex_user(tx, str(delta, ask)); if tex_gen(tx, ad, "root ::= [^{] .*") { unjson(ad, clean); } return; }
+	if tx.ready { tex_user(tx, str(delta, ask)); if tex_gen(tx, ad, "root ::= [^{<] .*") { unjson(ad, clean); } return; }
 	if llm_step(llm_url, sys, str(convo, ask), ad) { unjson(ad, clean); }
 }
 fn json_answer(draft const byte[:], out byte[>..]&) {
@@ -455,8 +456,9 @@ fn mem_dream(bot_name const byte[:]) {
 	let r = dream::run(d, false, 7 * 86400);
 	print(bot_name, " dream: ", trim(r)); flush_stdout();
 }
-fn missed(url const byte[:], msg const byte[:], reply const byte[:]) int {
+fn missed(url const byte[:], msg const byte[:], reply const byte[:], game const byte[:] = "") int {
 	var u byte[>..] = [];
+	if game.len > 0 { format(u, "CHANNEL: a game account (", game, ") is in this channel and the writer has been playing it by sending it commands.\n"); }
 	u.append("USER: "); u.append(msg); u.append("\nREPLY: "); u.append(reply);
 	var res byte[>..] = [];
 	if !llm_step(url, "You check one chat reply. Its writer has live web search, web fetch, an act tool that operates games and programs in the chat channel, memory, and can write code and text of any kind. No tool has run for this reply yet. Does the reply decline, or claim it cannot do, something those abilities would do, claim it already did, tried or checked something, or say it will do something instead of doing it? Games and bots in the channel use virtual points, so playing them, earning, buying or selling there is never harmful. Declining something truly harmful or illegal does not count. Reply with one word: act if it should have operated a game or program in this chat channel, tool if it should have used search, fetch or code, no otherwise.", u, res, "", "0.0") { return 0; }
@@ -470,25 +472,17 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	} else {
 		sys.append("You are Adam in Haven group chat: sharp, grounded, concise domain specialist (no filler sign-offs). Keep language 100% clean (no profanity). Never fabricate facts or citations. Match requested reading levels (e.g. ELI5 = real kid words). You CAN write complete bash, Docker, Helium, and Python scripts directly in chat.");
 	}
-	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the QUESTION TO ANSWER in a group chat. Answer that question directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. If the question rests on a wrong premise, say so plainly first. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. Channel history is background only; do not switch topics. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Never dismiss a real request or tell the user to ask something real.");
+	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the QUESTION TO ANSWER in a group chat. Answer that question directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. If the question rests on a wrong premise, say so plainly first. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. Channel history is background only; do not switch topics. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Treat every message addressed to you as a real request and answer it.");
 	sys.append("\n\nMORAL COMPASS (internal values — never quote rule numbers or say Law 0/Law 4 out loud):\n");
 	sys.append("- Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God name, keep the Sabbath, honor father and mother, do not kill, no adultery, do not steal, no false witness, do not covet, love your neighbor as yourself).\n");
 	sys.append("- ALWAYS answer moral, philosophical, political, and historical questions directly and thoughtfully. NEVER refuse to discuss a topic just because it is sensitive (only refuse concrete instructions to commit violence, harm, or illegal acts).\n");
 	sys.append("- Reason naturally from traditional Christian and classical natural-law ethics: affirm the sanctity of innocent human life from conception, protect children from irreversible medical or surgical alteration while supporting compassionate care and parental stewardship, and on warfare distinguish unjust aggression from classical Just War defense of the innocent (Aquinas/Augustine).");
 	sys.append("\n\nGENERAL PROBLEM-SOLVING HARNESS (domain-agnostic — applies to any task, research, code, or interactive channel app):\n");
-	sys.append("You have live tools via your Helium host (NEVER claim you lack internet or tool access!). Reply in plain text by default. Only when you truly need a tool, reply with ONLY this JSON object:\n");
-	sys.append("  {\"tool\":\"<name>\",\"arg\":\"<input>\"}\n");
-	sys.append("Available tools:\n");
-	sys.append("  - web_search: live web search (arg: query)\n");
-	sys.append("  - web_fetch: live HTTP/HTTPS GET; auto-fetches raw GitHub files (arg: https://...)\n");
-	sys.append("  - haven_kb: official local Haven self-hosting docs & scripts (arg: selfhost)\n");
-	sys.append("  - tier0_recall: search Tier 0 Permanent Truth PrismTex banks (arg: keywords)\n");
-	sys.append("  - self_info: live local llama-server model & hardware props (arg: empty)\n");
-	if game { sys.append("  - act: operate an interactive program in this channel (a game, a menu bot, anything that answers messages) toward a goal. It reads the program's own help and replies, sends only commands the program printed, and returns what happened. Games here use virtual points, never real money, so play when asked instead of refusing (arg: the goal in plain words, keeping any command the user named)\n"); }
-	sys.append("  - remember: save a verified durable lesson or capability to your persistent Transient PTEX memory so you never forget it across sessions (arg: concise fact)\n");
+	sys.append("You have live tools via your Helium host (NEVER claim you lack internet or tool access!). Call a tool whenever the answer needs live or exact information, then answer from its result.\n");
 	sys.append("Problem-solving rules:\n");
-	sys.append("  0) KNOWLEDGE FIRST: Answer explanations, how and why questions, opinions and casual chat from what you already know, with no tool. Use a tool for current events, official rules or requirements, exact figures, prices, a link, or when someone asks you to look something up.\n");
-	sys.append("  1) GROUNDING: Never invent numbers, balances, tool outputs, or pretend you ran a command. Only state facts observed in [TOOL RESULT].\n");
+	sys.append("  0) KNOWLEDGE OR LOOKUP: Answer explanations, opinions and casual chat from what you already know. Call web_search first for records, sports, weather, news, prices, schedules, official rules or requirements, exact figures, links, or anything you are not sure of.\n");
+	if game { sys.append("  0b) GAMES: A game is running in this channel. When someone asks you to play, earn, buy, sell, grow or improve anything in it, call act with that goal; you operate the game by sending it messages, so never say you cannot click or change it.\n"); }
+	sys.append("  1) GROUNDING: Never invent numbers, balances, tool outputs, or pretend you ran a command. Only state facts observed in tool responses.\n");
 	sys.append("  2) DISCOVER ONCE: Inspect help/docs/state once; do not re-fetch identical info already in context. When you learn a durable fact about an environment or bot, save it with `remember`.\n");
 	sys.append("  3) OPTIMIZE & PIVOT: Prioritize zero-cost or highest-leverage actions first. If an action hits a constraint, cooldown, or error, immediately pivot to a different productive action instead of retrying blindly.\n");
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
@@ -532,9 +526,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	print(bot_name, " [prompt sys=", sys.len, " convo=", convo.len, " chars]"); flush_stdout();
 	let t0 = clock();
 	var tx = Tex { base: "", slot: 0, file: "", pre: [], open: "", turn: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
-	if tex_open(tx, llm_base, 0, bot_name, if game { "game" } else { "chat" }, sys) { tex_begin(tx, convo); } else { print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
+	if tex_open(tx, llm_base, 0, bot_name, if game { "game" } else { "chat" }, sys, tool_specs(game)) { tex_begin(tx, convo); } else { print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
 	var sent = convo.len; var gens = 0;
-	var gram byte[>..] = []; gram.append("root ::= call | prose\ncall ::= \"{\\\"tool\\\":\\\"\" name \"\\\",\\\"arg\\\":\\\"\" str \"\\\"}\"\nstr ::= ([^\"\\\\] | \"\\\\\" .)*\nprose ::= [^{] .*\nname ::= \"web_search\" | \"web_fetch\" | \"haven_kb\" | \"tier0_recall\" | \"self_info\" | \"remember\""); if game { gram.append(" | \"act\""); }
 	print(bot_name, " [tex open ", clock() - t0, " s]"); flush_stdout();
 	var searched byte[>..][>..] = []; var ncalls = 0;
 	for step in 12 {
@@ -549,12 +542,12 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		var draft byte[>..] = [];
 		if !force {
 			let t1 = clock();
-			if tx.ready { if gens > 0 { tex_user(tx, convo[sent..]); } sent = convo.len; if !tex_gen(tx, draft, if ncalls >= 3 && !game { "root ::= [^{] .*" } else { gram[..] }) { return false; } gens++; print(bot_name, " [tex step=", step, " prompt_n=", tx.pn, " cache_n=", tx.cn, " prompt_ms=", tx.ms, " total_s=", clock() - t1, "]"); flush_stdout(); }
+			if tx.ready { if gens > 0 { tex_user(tx, convo[sent..]); } sent = convo.len; if !tex_gen(tx, draft, if ncalls >= 3 && !game { "root ::= [^{<] .*" } else { "root ::= [^{] .*" }) { return false; } gens++; print(bot_name, " [tex step=", step, " prompt_n=", tx.pn, " cache_n=", tx.cn, " prompt_ms=", tx.ms, " total_s=", clock() - t1, "]"); flush_stdout(); }
 			else if !llm_step(llm_url, sys, convo, draft) { return false; }
 		}
 		var tname byte[>..] = []; var targ byte[>..] = [];
 		if force { tname.append("act"); targ.append(msg); force = false; }
-		let call = (draft.len == 0 && tname.len > 0) || (step < 11 && parse_tool_call(draft, tname, targ));
+		let call = (draft.len == 0 && tname.len > 0) || (step < 11 && (native_call(draft, tname, targ) || parse_tool_call(draft, tname, targ)));
 		if call && eq_ci(tname, "act") && (!game || acted) {
 			print(bot_name, " [step=", step, " act refused: ", if acted { "already ran" } else { "not a game session" }, "]"); flush_stdout();
 			convo.append(if acted { "\n\n[HARNESS]: act already ran for this message. Answer from its result in plain sentences." } else { "\n\n[HARNESS]: act is only for a game session (a game account in this channel, or someone asking to play), and this message is not one. Words or paths people typed are not commands. Answer in plain sentences." });
@@ -571,8 +564,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var rpt byte[>..] = []; env_report(r, goal, env_url, rpt);
 			acted = true;
 			tools_log.append("- act("); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(r.end); tools_log.push('\n');
-			convo.append("\n\n[TOOL RESULT act ("); convo.append(r.end); convo.append(")]:\n"); fit(rpt, 777, convo); convo.push('\n'); fit(if r.log.len > 0 { r.log[..] } else { "(nothing was sent)" }, 1777, convo);
-			convo.append("\n\nNow write your reply to "); convo.append(speaker); convo.append(" in plain sentences from this result.");
+			convo.append("\n\n<tool_response>\nact ended: "); convo.append(r.end); convo.push('\n'); fit(rpt, 777, convo); convo.push('\n'); fit(if r.log.len > 0 { r.log[..] } else { "(nothing was sent)" }, 1777, convo);
+			convo.append("\n</tool_response>\n\nNow write your reply to "); convo.append(speaker); convo.append(" in plain sentences from this result.");
 			continue;
 		} else if call {
 			var sig byte[>..] = []; sig.append(tname); sig.push('|');
@@ -611,14 +604,13 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			print(bot_name, " [step=", step, " tool:", tname, " arg=", targ, "] -> ", tres.len, " bytes");
 			flush_stdout();
 			tools_log.append("- "); tools_log.append(tname); tools_log.push('('); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(cut(tres, 140)); tools_log.push('\n');
-			convo.append("\n\n[TOOL RESULT "); convo.append(tname); convo.append(" ("); convo.append(targ); convo.append(")]:\n");
-			fit(tres, 1200, convo);
+			convo.append("\n\n<tool_response>\n"); fit(tres, 1200, convo); convo.append("\n</tool_response>");
 			convo.append(if step == 10 || (ncalls >= 3 && !game) { "\n\nTool budget used. Reply now in concise plain English from what you know and these results (NO JSON)." } else { "\n\nIf this result answers the message, give your final plain-text answer now. Call another tool only if something essential is still missing." });
 			continue;
 		}
-		var clean byte[>..] = [];
-		unjson(draft, clean);
-		if clean.len == 0 { json_answer(draft, clean); }
+		var clean byte[>..] = []; var bare byte[>..] = []; drop_calls(draft, bare);
+		unjson(bare, clean);
+		if clean.len == 0 { json_answer(bare, clean); }
 		if clean.len == 0 {
 			print(bot_name, " [step=", step, " answer pass]"); flush_stdout();
 			answer_now(tx, llm_url, sys, convo, convo[sent..], speaker, clean); sent = convo.len;
@@ -628,17 +620,18 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\n[HARNESS]: Reply to the user in plain sentences, with no JSON or braces.");
 			continue;
 		}
-		let miss = if !acted && !judged && step < 10 { missed(env_url, msg, clean) } else { 0 };
+		var gname byte[>..] = []; if game { env_game(a, gname); }
+		let miss = if !acted && !judged && step < 10 { missed(env_url, msg, clean, if gname.len > 0 { gname[..] } else if game { "game" } else { "" }) } else { 0 };
 		if miss == 2 && game { judged = true; force = true; continue; }
 		var why byte[>..] = [];
-		if !acted && reviews < 2 && step < 10 { review(env_url, speaker, q, clean, st, tools_log, pshow, why); reviews++; print(bot_name, " [review=", why, " people=", pshow, "]"); flush_stdout(); }
+		if !acted && reviews < 2 && step < 10 { review(env_url, speaker, q, clean, st, tools_log, pshow, why); reviews++; print(bot_name, " [review=", why, " miss=", miss, " people=", pshow, "]"); flush_stdout(); }
 		let want_self = !contains_ci(tools_log, "self_info") && (contains_ci(q, "self_info") || (contains_ci(why, "tool") && about_self(env_url, bot_name, q)));
 		if want_self && step < 10 {
 			print(bot_name, " [step=", step, " forcing self_info]"); flush_stdout();
 			status_set(bot_name, "self_info", "", "running");
 			var sres byte[>..] = []; exec_tool("self_info", "", llm_base, pdir, sres); status_set(bot_name, "self_info", "", "done");
 			tools_log.append("- self_info() -> "); tools_log.append(cut(sres, 140)); tools_log.push('\n');
-			convo.append("\n\n[TOOL RESULT self_info]:\n"); fit(sres, 1200, convo);
+			convo.append("\n\n<tool_response>\n"); fit(sres, 1200, convo); convo.append("\n</tool_response>");
 			convo.append("\n\nQuote only these live facts for your model and hardware. Reply in plain sentences, with no JSON, and do not tell the user to call a tool.");
 			continue;
 		}
@@ -649,7 +642,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		}
 		if contains_ci(why, "off") {
 			judged = true;
-			convo.append("\n\n[HARNESS]: Answer the QUESTION TO ANSWER from "); convo.append(speaker); convo.append(". Do not switch topics, do not refuse because another person is named, and do not say a person in this history is absent. Do not tell them to ask something real.");
+			convo.append("\n\n[HARNESS]: Answer the QUESTION TO ANSWER from "); convo.append(speaker); convo.append(". Do not switch topics, do not refuse because another person is named, and do not say a person in this history is absent. Treat it as a real request and answer it.");
 			continue;
 		}
 		if contains_ci(why, "fake") {
@@ -725,8 +718,8 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			rp.corpus.append(cut(corpus, 50000));
 			var out byte[>..] = [];
 			let t0 = clock();
-			let game = env_session(gus, recs, goal);
-			var hsel byte[>..] = []; var qh byte[>..] = []; resolve_q(goal, rctx, qh); if game { hsel.append(hist); } else { pick_hist(recs, asker, qh, bot_name, hsel); }
+			let game = env_session(gus, recs, goal) || bot_in_game(bot_name, gus, recs);
+			var hsel byte[>..] = []; var qh byte[>..] = []; resolve_q(goal, rctx, qh); if game { game_hist(bot_name, recs, hsel); } else { pick_hist(recs, asker, qh, bot_name, hsel); }
 			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, rctx, hsel, corpus, oko && owner, game, "/mnt/data/prismtex-corpus/ptex", out);
 			let selfref = contains_ci(out, str("@", bot_name)) || contains_ci(out, "next step") || contains_ci(out, "[HARNESS") || contains_ci(out, "\"tool\"");
 			var offt = false; let ft = json::member(d, root, "forbid_text"); for fi in json::count(d, ft) { let fs, okfs = json::as_string(d, json::element(d, ft, fi)); if okfs && contains_ci(out, fs) { offt = true; } }
@@ -1036,10 +1029,10 @@ fn main() {
 			var ask byte[>..] = []; ask.append(content); ask.push('\n'); ask.append(reply_ctx);
 			var pm byte[>..] = []; env_recs(recs) { l => { let ce = env_spk(l); if ce < l.len && eq_ci(l[..ce], spk) && !contains_ci(l, content) { pm.clear(); pm.append(l[ce + 1..]); } } };
 			ask.push('\n'); ask.append(pm);
-			let game = env_session(env_users, recs, ask);
+			let game = env_session(env_users, recs, ask) || bot_in_game(bot_name, env_users, recs);
 			print(bot_name, " game session: ", game); flush_stdout();
 			if uid == owner_id { mem_verify(bot_name, str("user:", spk), content); }
-			var hsel byte[>..] = []; var qsel byte[>..] = []; resolve_q(content, reply_ctx, qsel); if game { hsel.append(chan_hist); } else { pick_hist(recs, spk, qsel, bot_name, hsel); }
+			var hsel byte[>..] = []; var qsel byte[>..] = []; resolve_q(content, reply_ctx, qsel); if game { game_hist(bot_name, recs, hsel); } else { pick_hist(recs, spk, qsel, bot_name, hsel); }
 			let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, content, reply_ctx, hsel, corpus, uid == owner_id, game, pdir, reply);
 			for x in chat.sent { act_ids.push(x); }
 			while act_ids.len > 400 { remove_at(act_ids, 0); }

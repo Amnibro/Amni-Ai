@@ -149,8 +149,9 @@ fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out b
 	true
 }
 struct Tex { base byte[..256], slot int, file byte[..128], pre byte[>..], open byte[..256], turn byte[..256], stop byte[..64], p byte[>..], pn int, cn int, ms real, ready bool }
-fn tex_render(base const byte[:], msgs const byte[:], out byte[>..]&) bool {
-	let r = net::http_json("POST", str(base, "/apply-template"), "", str("{\"messages\":[", msgs, "],\"chat_template_kwargs\":{\"enable_thinking\":false}}"), 17000);
+fn tex_render(base const byte[:], msgs const byte[:], out byte[>..]&, tools const byte[:] = "") bool {
+	var q byte[>..] = []; format(q, "{\"messages\":[", msgs, "]"); if tools.len > 0 { format(q, ",\"tools\":", tools); } q.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+	let r = net::http_json("POST", str(base, "/apply-template"), "", q, 17000);
 	if r.status != 200 { return false; }
 	var d = json::Doc{}; let root, err = json::parse(r.body, d);
 	let p, ok = json::as_string(d, json::member(d, root, "prompt"));
@@ -165,10 +166,10 @@ fn tex_slot(t Tex&, act const byte[:]) bool {
 	var o byte[>..] = [];
 	tex_call(t, str("/slots/", t.slot, "?action=", act), str("{\"filename\":\"", t.file, "\"}"), o)
 }
-fn tex_open(t Tex&, base const byte[:], slot int, bot const byte[:], kind const byte[:], sys const byte[:]) bool {
+fn tex_open(t Tex&, base const byte[:], slot int, bot const byte[:], kind const byte[:], sys const byte[:], tools const byte[:] = "") bool {
 	t.base.clear(); t.base.append(base); t.slot = slot; t.ready = false;
 	var m byte[>..] = []; m.append("{\"role\":\"system\",\"content\":\""); esc_json(sys, m); m.append("\"},{\"role\":\"user\",\"content\":\"@@U7@@\"}");
-	var r1 byte[>..] = []; if !tex_render(base, m, r1) { return false; }
+	var r1 byte[>..] = []; if !tex_render(base, m, r1, tools) { return false; }
 	var r2 byte[>..] = []; if !tex_render(base, "{\"role\":\"system\",\"content\":\"S\"},{\"role\":\"user\",\"content\":\"@@U7@@\"},{\"role\":\"assistant\",\"content\":\"@@A7@@\"},{\"role\":\"user\",\"content\":\"@@V7@@\"}", r2) { return false; }
 	let u = at_of(r1, "@@U7@@"); let a = at_of(r2, "@@A7@@"); let v = at_of(r2, "@@V7@@");
 	if u < 0 || a < 0 || v < a { return false; }

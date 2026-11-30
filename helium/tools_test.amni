@@ -1,0 +1,101 @@
+import env.base;
+import env.core;
+import env.tools;
+import json;
+var passed = 0;
+var total = 0;
+fn expect(label const byte[:], c bool) {
+	total++;
+	if c {
+		passed++;
+		print("ok ", label);
+	} else {
+		print("FAIL ", label);
+	}
+}
+fn main() {
+	check_native_call();
+	check_drop_calls();
+	check_bot_in_game();
+	check_is_command();
+	check_game_hist();
+	check_is_handle();
+	check_tool_specs();
+	print("tools: ", passed, "/", total);
+	if passed != total { exit(1); }
+}
+fn check_native_call() {
+	var name byte[>..] = [];
+	var arg byte[>..] = [];
+	let search = native_call("Let me look.\n<tool_call>\n<function=web_search>\n<parameter=query>\nweather Buffalo NY\n</parameter>\n</function>\n</tool_call>", name, arg);
+	expect("native search", search && name[..] == "web_search" && arg[..] == "weather Buffalo NY");
+	let bare = native_call("<tool_call>\n<function=self_info>\n</function>\n</tool_call>", name, arg);
+	expect("native no param", bare && name[..] == "self_info" && arg.len == 0);
+	let prose = native_call("The sky is blue.", name, arg);
+	expect("prose", !prose);
+	let none = native_call("<tool_call>\n<function=none>\n</function>\n</tool_call>", name, arg);
+	expect("none", !none);
+}
+fn check_drop_calls() {
+	var block_out byte[>..] = [];
+	drop_calls("Sure.\n<tool_call>\n<function=act>\n<parameter=goal>\nplay\n</parameter>\n</function>\n</tool_call>", block_out);
+	expect("drop block", block_out[..] == "Sure.");
+	var open_out byte[>..] = [];
+	drop_calls("Hi <tool_call><function=x>", open_out);
+	expect("drop unclosed", open_out[..] == "Hi");
+}
+fn game_records(a const byte[:], b const byte[:], c const byte[:]) byte[>..] {
+	var out byte[>..] = [];
+	out.append(a);
+	out.push(30);
+	out.append(b);
+	if c.len > 0 {
+		out.push(30);
+		out.append(c);
+	}
+	out
+}
+fn check_bot_in_game() {
+	let playing = game_records("Amnibro: @adam can you play havoc", "Adam: ?money", "havoc: Adam Overview");
+	expect("playing", bot_in_game("Adam", "havoc", playing[..]));
+	let talk = game_records("Amnibro: hi", "Adam: Sure. What's the game goal?", "havoc: menu");
+	expect("only talk", !bot_in_game("Adam", "havoc", talk[..]));
+	let silent = game_records("Adam: ?money", "Amnibro: ok", "");
+	expect("no game answer", !bot_in_game("Adam", "havoc", silent[..]));
+	var stale byte[>..] = [];
+	stale.append(playing[..]);
+	for i in 40 {
+		stale.push(30);
+		stale.append("Amnibro: chat");
+	}
+	expect("stale game", !bot_in_game("Adam", "havoc", stale[..]));
+}
+fn check_is_command() {
+	expect("commands", is_command("?shop 2") && is_command(" !fish") && !is_command("? hi") && !is_command("hello") && !is_command("?"));
+}
+fn check_game_hist() {
+	var recs byte[>..] = [];
+	recs.append("Amnibro: play");
+	recs.push(30);
+	recs.append("Adam: ?money");
+	recs.push(30);
+	recs.append("havoc: Overview\nNet Worth: $5");
+	recs.push(30);
+	recs.append("Adam: I can't click buttons.");
+	var out byte[>..] = [];
+	game_hist("Adam", recs[..], out);
+	expect("game hist", out[..] == "Amnibro: play\nAdam: ?money\nhavoc: Overview\nNet Worth: $5\n");
+}
+fn check_is_handle() {
+	expect("handles", is_handle("GreyHeron767") && is_handle("sn0wdrift") && !is_handle("Net Worth") && !is_handle("⚡ Energy") && !is_handle(""));
+}
+fn check_tool_specs() {
+	let chat = tool_specs(false);
+	var chat_doc = json::Doc {};
+	let chat_root, chat_err = json::parse(chat[..], chat_doc);
+	expect("specs chat", chat_root >= 0 && chat_err.len == 0 && json::count(chat_doc, chat_root) == 6);
+	let game = tool_specs(true);
+	var game_doc = json::Doc {};
+	let game_root, game_err = json::parse(game[..], game_doc);
+	expect("specs game", game_root >= 0 && game_err.len == 0 && json::count(game_doc, game_root) == 7 && find(game[..], "\"act\"") >= 0);
+}

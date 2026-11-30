@@ -1,0 +1,128 @@
+import env.base;
+import env.core;
+fn tool_add(out byte[>..]&, name const byte[:], prop const byte[:], desc const byte[:]) {
+	if out.len > 1 { out.push(','); }
+	format(out, "{\"type\":\"function\",\"function\":{\"name\":\"", name, "\",\"description\":\"");
+	esc_json(desc, out);
+	out.append("\",\"parameters\":{\"type\":\"object\",\"properties\":{");
+	if prop.len > 0 { format(out, "\"", prop, "\":{\"type\":\"string\"}"); }
+	out.append("},\"required\":[");
+	if prop.len > 0 { format(out, "\"", prop, "\""); }
+	out.append("]}}}");
+}
+fn tool_specs(game bool) byte[>..] {
+	var out byte[>..] = [];
+	out.push('[');
+	tool_add(out, "web_search", "query", "Live web search. Use it before answering about records, sports, news, weather, prices, schedules, official rules or requirements, exact figures or links, and whenever you are not sure of a fact.");
+	tool_add(out, "web_fetch", "url", "Fetch a web page or a raw GitHub file by its https URL.");
+	tool_add(out, "haven_kb", "topic", "Official Haven self-hosting docs and scripts. Use the topic selfhost.");
+	tool_add(out, "tier0_recall", "keywords", "Search your permanent knowledge banks by keywords.");
+	tool_add(out, "self_info", "", "Your live language model name, GPU, context size and speed. Call it before saying anything about your own model or hardware.");
+	tool_add(out, "remember", "fact", "Save one verified, durable lesson to your long-term memory.");
+	if game {
+		tool_add(out, "act", "goal", "Operate the game or bot in this chat channel toward a goal. It reads the game's own help, sends only commands the game printed, and returns what happened. Games here use virtual points, never real money, so play whenever asked. Give the goal in plain words and keep any command the user named.");
+	}
+	out.push(']');
+	out
+}
+fn tool_find(s const byte[:], sub const byte[:], from int) int {
+	var i = from;
+	while i + sub.len <= s.len {
+		if starts_with(s[i..], sub) { return i; }
+		i++;
+	}
+	return -1;
+}
+fn native_call(reply const byte[:], name byte[>..]&, arg byte[>..]&) bool {
+	name.clear();
+	arg.clear();
+	let call = tool_find(reply, "<tool_call>", 0);
+	if call < 0 { return false; }
+	let body = call + 11;
+	let func = tool_find(reply, "<function=", body);
+	if func >= 0 {
+		let start = func + 10;
+		let end = tool_find(reply, ">", start);
+		if end < 0 { return false; }
+		name.append(reply[start..end]);
+		let param = tool_find(reply, "<parameter=", end + 1);
+		if param >= 0 {
+			let open = tool_find(reply, ">", param + 11);
+			if open >= 0 {
+				let close = tool_find(reply, "</parameter>", open + 1);
+				if close >= 0 { arg.append(trim(reply[open + 1..close])); }
+			}
+		}
+	}
+	if name.len == 0 || eq_ci(name[..], "none") {
+		name.clear();
+		arg.clear();
+		return false;
+	}
+	return true;
+}
+fn drop_calls(text const byte[:], out byte[>..]&) {
+	var kept byte[>..] = [];
+	var i = 0;
+	while i < text.len {
+		if starts_with(text[i..], "<tool_call>") {
+			let close = tool_find(text, "</tool_call>", i + 11);
+			if close < 0 { break; }
+			i = close + 12;
+			continue;
+		}
+		if starts_with(text[i..], "</tool_call>") {
+			i += 12;
+			continue;
+		}
+		kept.push(text[i]);
+		i++;
+	}
+	out.append(trim(kept[..]));
+}
+fn is_command(text const byte[:]) bool {
+	let said = trim(text);
+	if said.len <= 1 { return false; }
+	let mark = said[0];
+	let next = said[1];
+	let prefixed = mark == '?' || mark == '!' || mark == '/' || mark == '$' || mark == '~' || mark == '.';
+	let letter = (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z');
+	return prefixed && letter;
+}
+fn bot_in_game(bot const byte[:], users const byte[:], recs const byte[:]) bool {
+	var played = false;
+	var total = 0;
+	env_recs(recs) { rec => total++; };
+	var seen = 0;
+	env_recs(recs) { rec =>
+		seen++;
+		let colon = env_spk(rec);
+		if seen > total - 37 && colon > 0 && colon < rec.len {
+			let who = rec[..colon];
+			if played && env_has(users, who, '\n') { return true; }
+			if eq_ci(who, bot) && is_command(rec[colon + 1..]) { played = true; }
+		}
+	};
+	return false;
+}
+fn game_hist(bot const byte[:], recs const byte[:], out byte[>..]&) {
+	env_recs(recs) { rec =>
+		let colon = env_spk(rec);
+		var keep = true;
+		if colon > 0 && colon < rec.len {
+			if eq_ci(rec[..colon], bot) { keep = is_command(rec[colon + 1..]); }
+		}
+		if keep {
+			out.append(rec);
+			out.push('\n');
+		}
+	};
+}
+fn is_handle(name const byte[:]) bool {
+	if name.len < 1 || name.len > 32 { return false; }
+	for c in name {
+		let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+		if !ok { return false; }
+	}
+	return true;
+}
