@@ -1,0 +1,33 @@
+import os;
+import agentkit.sys;
+import agentkit.mcp;
+import agentkit.tools;
+struct Chan { chat byte[>..] = [], cid byte[>..] = [], last int = 0 }
+fn gw_state_file() byte[>..] { getenv_or("AMNI_GW_STATE", home_path(".config/amni/gateway.tsv")) }
+fn gw_allow_file() byte[>..] { getenv_or("AMNI_GW_ALLOW", home_path(".config/amni/gateway-allow.txt")) }
+fn gw_allowed(id const byte[:]) bool { if id.len == 0 { return false; } var t byte[>..] = []; if !read_file(gw_allow_file(), t) { return false; } for ln in split(t, '\n') { if trim(ln) == id { return true; } } false }
+fn gw_allow_add(id const byte[:]) bool { if id.len == 0 { return false; } if gw_allowed(id) { return true; } let f = gw_allow_file(); make_dirs(parent_dir(f)); append_file(f, str(id, "\n")) }
+fn gw_pair(user const byte[:], code const byte[:], out byte[>..]&) bool {
+	let want = getenv_or("AMNI_PAIR_CODE", ""); if want.len == 0 { out.append("pairing disabled"); return false; }
+	if code != want { out.append("pairing refused"); return false; }
+	if !gw_allow_add(user) { out.append("could not save pairing"); return false; } out.append("paired"); true
+}
+fn gw_cid(key const byte[:]) byte[>..] { var o byte[>..] = []; o.append("gw-"); for b in key { o.push(if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' { b } else { '-' }); } o }
+fn gw_load() Chan[>..] { var out Chan[>..] = []; var t byte[>..] = []; if !read_file(gw_state_file(), t) { return out; } for ln in split(t, '\n') { if ln.len == 0 { continue; } let p = split(ln, '\t'); if p.len == 3 { let s, so = parse_int(trim(p[2])); out.push(Chan { chat: str(trim(p[0])), cid: str(trim(p[1])), last: if so { s } else { 0 } }); } } out }
+fn gw_save(cs Chan[>..]&) bool { let f = gw_state_file(); make_dirs(parent_dir(f)); var o byte[>..] = []; for c in cs { o.append(str(c.chat, "\t", c.cid, "\t", c.last, "\n")); } write_file_atomic(f, o) }
+fn gw_session(key const byte[:]) byte[>..] {
+	var cs = gw_load(); var next Chan[>..] = []; var cid byte[>..] = []; var hit = false;
+	for c in cs { if c.chat == key { cid.append(c.cid); next.push(Chan { chat: str(key), cid: str(cid[..]), last: now_s() }); hit = true; } else { next.push(copy(c)); } }
+	if !hit { cid.append(gw_cid(key)); next.push(Chan { chat: str(key), cid: str(cid[..]), last: now_s() }); }
+	gw_save(next); cid
+}
+fn gw_list(out byte[>..]&) { for c in gw_load() { out.append(str(c.chat, "\t", c.cid, "\tlast=", c.last, "\n")); } }
+fn gw_handle(adapter const byte[:], chat const byte[:], user const byte[:], text const byte[:], out byte[>..]&) bool {
+	let key = str(adapter, ":", chat); let tt = trim(text);
+	if !gw_allowed(user) && !gw_allowed(key[..]) {
+		if starts_with(tt, "/pair ") { return gw_pair(user, trim(tt[6..]), out); }
+		out.append("not paired; send: /pair <code>"); return false;
+	}
+	let cid = gw_session(key[..]); var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); var tr byte[>..] = [];
+	let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a helpful assistant replying in a chat."), text, ms, 7, cid[..], tr, out); mcp_close_all(ms); ok
+}
