@@ -1,0 +1,126 @@
+import os;
+import json;
+import base64;
+import net.http;
+import net.ws;
+import agentkit.sys;
+struct Browser { w net::Ws = net::Ws{}, id int = 0, pid byte[>..] = [], port int = 0, dir byte[>..] = [], err byte[>..] = [] }
+fn br_env_int(name const byte[:], dflt int) int { let v, ok = parse_int(getenv_or(name, "")); if ok && v > 0 { v } else { dflt } }
+fn br_now_ms() int { time_ns() / 1000000 }
+fn br_shq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for c in s { if c == '\'' { o.append("'\\''"); } else { o.push(c); } } o.push('\''); o }
+fn br_pump_open(b Browser&, ms int) bool { let dl = br_now_ms() + ms; var st = net::ws_pump(b.w); while st == net::WS_CONNECTING && br_now_ms() < dl { sleep_ms(10); st = net::ws_pump(b.w); } st == net::WS_OPEN }
+fn page_ws(body const byte[:], out byte[>..]&) bool {
+	var d = json::Doc{}; let r, e = json::parse(body, d); if e.len != 0 { return false; }
+	var got = false;
+	json::each(d, r) { t => if !got && jstr(d, json::member(d, t, "type")) == "page" { out.append(jstr(d, json::member(d, t, "webSocketDebuggerUrl"))); got = true; } };
+	got
+}
+fn cdp(b Browser&, method const byte[:], params const byte[:], out byte[>..]&) bool {
+	out.clear();
+	b.id++; let myid = b.id;
+	var req byte[>..] = []; req.append("{\"id\":"); req.append(str(myid)); req.append(",\"method\":"); jq(req, method); req.append(",\"params\":"); req.append(if params.len > 0 { params } else { "{}" }); req.push('}');
+	if !net::ws_send(b.w, req, false) { out.append("ws send failed"); return false; }
+	let dl = br_now_ms() + 30000;
+	while br_now_ms() < dl {
+		net::ws_pump(b.w);
+		var msg byte[>..] = [];
+		while net::ws_next(b.w, msg) != 0 {
+			var d = json::Doc{}; let r, e = json::parse(msg, d);
+			if e.len == 0 && jint(d, json::member(d, r, "id"), -1) == myid {
+				let err = json::member(d, r, "error");
+				if err >= 0 { out.append(jstr(d, json::member(d, err, "message"))); return false; }
+				let res = json::member(d, r, "result"); out.append(if res >= 0 { jtext(d, res) } else { "{}" }); return true;
+			}
+			msg.clear();
+		}
+		sleep_ms(5);
+	}
+	out.append("cdp timeout on "); out.append(method); false
+}
+fn br_launch() Browser, bool {
+	let port = br_env_int("AMNI_BROWSER_PORT", 0);
+	let dir = str(getenv_or("AMNI_BROWSER_DIR", home_path(".local/share/ami-atex/browser")), "/u", time_ns());
+	make_dirs(dir);
+	let bin = getenv_or("AMNI_BROWSER_BIN", "google-chrome");
+	run_command(str(bin, " --headless=new --disable-gpu --no-sandbox --remote-debugging-port=", port, " --user-data-dir=", br_shq(dir), " --no-first-run --no-default-browser-check about:blank >", br_shq(str(dir, "/log")), " 2>&1 & echo $! > ", br_shq(str(dir, "/pid"))));
+	var pid byte[>..] = []; var pt = 0; while pt < 50 && pid.len == 0 { sleep_ms(20); read_file(str(dir, "/pid"), pid); pt++; }
+	var dp byte[>..] = []; var dpt = 0; while dpt < 150 && dp.len == 0 { sleep_ms(50); read_file(str(dir, "/DevToolsActivePort"), dp); dpt++; }
+	let nl = find(dp, "\n", 0); let lv, lok = parse_int(if nl > 0 { dp[..nl] } else { trim(dp) });
+	var wsurl byte[>..] = []; var tries = 0;
+	while lok && tries < 100 && wsurl.len == 0 {
+		let r = net::http_fetch("GET", str("http://127.0.0.1:", lv, "/json"), "", "", 2000);
+		if r.status == 200 { page_ws(r.body, wsurl); }
+		if wsurl.len == 0 { sleep_ms(100); tries++; }
+	}
+	var b = Browser{ w: net::ws_open(wsurl, ""), pid: str(trim(pid)), port: if lok { lv } else { 0 }, dir: str(dir) };
+	if wsurl.len == 0 { b.err.append("chrome did not expose a page target"); return b, false; }
+	if !br_pump_open(b, 7000) { b.err.append(str("websocket did not open: ", b.w.err)); return b, false; }
+	var o byte[>..] = []; cdp(b, "Page.enable", "", o); cdp(b, "Runtime.enable", "", o);
+	return b, true;
+}
+fn br_wait_ready(b Browser&, ms int) { let dl = br_now_ms() + ms; while br_now_ms() < dl { var o byte[>..] = []; if br_eval(b, "document.readyState", o) && contains(o, "complete") { return; } sleep_ms(50); } }
+fn br_navigate(b Browser&, url const byte[:], out byte[>..]&) bool {
+	var p byte[>..] = []; p.append("{\"url\":"); jq(p, url); p.push('}');
+	if !cdp(b, "Page.navigate", p, out) { return false; }
+	if contains(out, "\"errorText\"") { return false; }
+	br_wait_ready(b, 15000); true
+}
+fn br_eval(b Browser&, expr const byte[:], out byte[>..]&) bool {
+	var p byte[>..] = []; p.append("{\"expression\":"); jq(p, expr); p.append(",\"returnByValue\":true}");
+	var res byte[>..] = []; if !cdp(b, "Runtime.evaluate", p, res) { out.clear(); out.append(res); return false; }
+	var d = json::Doc{}; let r, e = json::parse(res, d);
+	let ex = json::member(d, r, "exceptionDetails");
+	if ex >= 0 { out.clear(); out.append("eval threw: "); out.append(jstr(d, json::member(d, json::member(d, ex, "exception"), "description"))); return false; }
+	let v = json::member(d, json::member(d, r, "result"), "value");
+	out.clear(); out.append(if v >= 0 { jtext(d, v) } else { "null" }); true
+}
+fn br_click(b Browser&, selector const byte[:], out byte[>..]&) bool {
+	var ex byte[>..] = []; ex.append("JSON.stringify((()=>{const e=document.querySelector("); jq(ex, selector); ex.append(");if(!e)return null;const r=e.getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)];})())");
+	var rc byte[>..] = []; if !br_eval(b, ex, rc) { out.clear(); out.append(rc); return false; }
+	if trim(rc) == "null" { out.clear(); out.append("no element for "); out.append(selector); return false; }
+	var d1 = json::Doc{}; let r1, e1 = json::parse(rc, d1); let inner, ok = json::as_string(d1, r1);
+	var arr byte[>..] = []; arr.append(if ok { inner } else { rc });
+	var d2 = json::Doc{}; let r3, e3 = json::parse(arr, d2);
+	let x = jint(d2, json::element(d2, r3, 0), 0); let y = jint(d2, json::element(d2, r3, 1), 0);
+	var o byte[>..] = [];
+	var mm byte[>..] = []; mm.append("{\"type\":\"mouseMoved\",\"x\":"); mm.append(str(x)); mm.append(",\"y\":"); mm.append(str(y)); mm.push('}'); cdp(b, "Input.dispatchMouseEvent", mm, o);
+	var mp byte[>..] = []; mp.append("{\"type\":\"mousePressed\",\"x\":"); mp.append(str(x)); mp.append(",\"y\":"); mp.append(str(y)); mp.append(",\"button\":\"left\",\"buttons\":1,\"clickCount\":1}");
+	if !cdp(b, "Input.dispatchMouseEvent", mp, o) { out.clear(); out.append(o); return false; }
+	var mr byte[>..] = []; mr.append("{\"type\":\"mouseReleased\",\"x\":"); mr.append(str(x)); mr.append(",\"y\":"); mr.append(str(y)); mr.append(",\"button\":\"left\",\"buttons\":0,\"clickCount\":1}");
+	out.clear(); cdp(b, "Input.dispatchMouseEvent", mr, out)
+}
+fn br_type(b Browser&, selector const byte[:], text const byte[:], out byte[>..]&) bool {
+	var ex byte[>..] = []; ex.append("(()=>{const e=document.querySelector("); jq(ex, selector); ex.append(");if(!e)return false;e.focus();return true})()");
+	var fc byte[>..] = []; if !br_eval(b, ex, fc) { out.clear(); out.append(fc); return false; }
+	if trim(fc) != "true" { out.clear(); out.append("no element for "); out.append(selector); return false; }
+	var p byte[>..] = []; p.append("{\"text\":"); jq(p, text); p.push('}');
+	out.clear(); cdp(b, "Input.insertText", p, out)
+}
+fn br_snapshot(b Browser&, out byte[>..]&) bool {
+	var o byte[>..] = []; cdp(b, "Accessibility.enable", "", o);
+	var res byte[>..] = []; if !cdp(b, "Accessibility.getFullAXTree", "", res) { out.clear(); out.append(res); return false; }
+	out.clear();
+	var d = json::Doc{}; let r, e = json::parse(res, d);
+	var n = 0;
+	json::each(d, json::member(d, r, "nodes")) { nd =>
+		if n < 200 {
+			let role = jstr(d, json::member(d, json::member(d, nd, "role"), "value"));
+			let name = jstr(d, json::member(d, json::member(d, nd, "name"), "value"));
+			if role.len > 0 && role != "none" && role != "generic" && (name.len > 0 || role == "link" || role == "button") { out.append(role); if name.len > 0 { out.append(" \""); out.append(cut_utf8(name, 120)); out.push('"'); } out.push('\n'); n++; }
+		}
+	};
+	true
+}
+fn br_screenshot(b Browser&, path const byte[:], out byte[>..]&) bool {
+	var res byte[>..] = []; if !cdp(b, "Page.captureScreenshot", "{\"format\":\"png\"}", res) { out.clear(); out.append(res); return false; }
+	var d = json::Doc{}; let r, e = json::parse(res, d);
+	let data = jstr(d, json::member(d, r, "data"));
+	if data.len == 0 { out.clear(); out.append("no screenshot data"); return false; }
+	var raw byte[>..] = []; if !base64::decode(raw, data) { out.clear(); out.append("bad base64"); return false; }
+	if !write_file(path, raw) { out.clear(); out.append("could not write "); out.append(path); return false; }
+	out.clear(); out.append(str("wrote ", raw.len, " bytes to ", path)); true
+}
+fn br_close(b Browser&) {
+	net::ws_close(b.w, 1000);
+	if b.pid.len > 0 { run_command(str("kill ", b.pid, " 2>/dev/null")); }
+}
