@@ -1,0 +1,22 @@
+import os;
+import agentkit.sys;
+fn doc_guide() byte[>..] { str("# Amni Agentkit User Guide\n", "## Getting started\n", "- Run `amni chat \"your question\"` to ask the agent a single question.\n", "- Start the terminal UI with `amni tui` for an interactive session with slash commands.\n", "## Messaging\n", "- `amni gateway pair <user> <code>` pairs a chat account, then `amni gateway recv <adapter> <chat> <user> <text>` routes an inbound message through the agent.\n", "- `amni voice turn <audio> <reply>` transcribes a voice note, answers it and speaks the reply.\n", "## Skills and recipes\n", "- `amni skills list` and `amni skills view <name>` browse installed skills; `amni curator list` shows usage and staleness.\n", "- `amni recipe list` and `amni recipe run <name>` launch bundled prompt and tool recipes.\n", "## Automation\n", "- `amni cron add <schedule> <goal>` schedules a recurring goal; `amni fleet run <machine> <task>` runs work across your machines.\n", "## Devices\n", "- `amni hw register <name> <path> <ro|rw>` adds a peripheral, then `amni hw read` and `amni hw write` use it under its approval tier.\n", "## Packaging\n", "- `amni pkg <dir>` writes a Docker image, launchers and signing notes for a distributable bundle.\n") }
+fn doc_md2html(md const byte[:], out byte[>..]&) {
+	out.append("<!doctype html><html><head><meta charset=\"utf-8\"><title>Amni Agentkit User Guide</title><style>body{font-family:system-ui;max-width:48rem;margin:2rem auto;padding:0 1rem;line-height:1.5}code{background:#f0f0f0;padding:.1em .3em;border-radius:3px}</style></head><body>");
+	var inlist = false;
+	for ln in split(md, '\n') {
+		if starts_with(ln, "## ") { if inlist { out.append("</ul>"); inlist = false; } out.append(str("<h2>", ln[3..], "</h2>")); }
+		else if starts_with(ln, "# ") { if inlist { out.append("</ul>"); inlist = false; } out.append(str("<h1>", ln[2..], "</h1>")); }
+		else if starts_with(ln, "- ") { if !inlist { out.append("<ul>"); inlist = true; } out.append(str("<li>", ln[2..], "</li>")); }
+		else if ln.len > 0 { if inlist { out.append("</ul>"); inlist = false; } out.append(str("<p>", ln, "</p>")); }
+	}
+	if inlist { out.append("</ul>"); } out.append("</body></html>");
+}
+fn doc_site(dir const byte[:], out byte[>..]&) bool {
+	if dir.len == 0 { out.append("output dir required"); return false; }
+	make_dirs(dir); let md = doc_guide();
+	if !write_file(str(dir, "/index.md"), md[..]) { out.append("write guide failed"); return false; }
+	var html byte[>..] = []; doc_md2html(md[..], html);
+	if !write_file(str(dir, "/index.html"), html[..]) { out.append("write html failed"); return false; }
+	out.append(str("wrote user guide to ", dir, "/index.md and ", dir, "/index.html")); true
+}
