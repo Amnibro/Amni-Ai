@@ -1,0 +1,13 @@
+import os;
+import agentkit.sys;
+import agentkit.mcp;
+import agentkit.llm;
+import agentkit.tools;
+fn pl_plan(task const byte[:], out byte[>..]&) bool { llm_chat(llm_url(), "You are a software architect. Given a task, output a short numbered plan of concrete file edits. Do not write code.", task, "", out) }
+fn pl_run(task const byte[:], out byte[>..]&) bool {
+	var plan byte[>..] = []; if !pl_plan(task, plan) { out.append("planning failed"); return false; }
+	out.append(str("Plan:\n", plan, "\n"));
+	var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); var tr byte[>..] = []; var ans byte[>..] = [];
+	let ok = agent_chat(llm_url(), "You are the editor. Execute the approved plan step by step using tools and make the edits.", str(task, "\n\nApproved plan:\n", plan[..]), ms, 7, str("plan-", now_s()), tr, ans); mcp_close_all(ms);
+	out.append(str("Result:\n", ans)); ok
+}
