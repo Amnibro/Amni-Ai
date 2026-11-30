@@ -66,3 +66,14 @@ Every message of a tool-loop run is appended to `$AMNI_CTX_DIR/<id>.jsonl` (defa
 `agentkit chat` prints its context id on stderr. From any shell, `agentkit ctl <id> stop` ends the run and `agentkit ctl <id> redirect <text>` hands the model new instructions. Both are checked before every model call and between tool calls; the remaining calls of a cut turn are answered as skipped so the transcript stays valid.
 
 Budgets: `AMNI_TOOL_STEPS` (default 7), `AMNI_TOOL_TOKENS` (completion tokens) and `AMNI_TOOL_SECONDS`. At 70% of any of them the model is told to wrap up; at the limit it gets one last turn with tools off and must answer with what it has and what is left.
+
+## Terminal with risk tiers and backends
+
+The `terminal` tool and `agentkit term` run shell commands behind a propose-then-confirm gate. Each command is classified: clearly destructive patterns (`rm -rf /`, `mkfs`, `dd of=/dev/...`, fork bombs) are refused even with confirmation; read-only commands (`AMNI_TERM_SAFE`) run at once; everything that writes, installs or pushes waits for the owner.
+
+Approval carries a tier: `once` runs just this command, `session` allows that program for the session (`AMNI_TERM_SESSION`), `always` persists it in `grants.jsonl` so the model never asks again for it. Grants are keyed by program and backend, so approving `git` on `local` never covers `rm` or another host.
+
+Backends share one interface, selectable per call: `local` (default), `docker:<container>` / `podman:<container>` (runs `<engine> exec -i <container> sh -lc ...`), and `ssh:<host>` (`ssh -o BatchMode=yes <host> sh -lc ...`). Commands are single-quote escaped before wrapping. State lives in `$AMNI_TERM_DIR` (default `~/.local/share/ami-atex/term`).
+
+- `agentkit term run <backend> <command>`
+- `agentkit term confirm <token> once|session|always | cancel <token> | pending | grants`

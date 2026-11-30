@@ -5,6 +5,7 @@ import agentkit.sessions;
 import agentkit.cron;
 import agentkit.tools;
 import agentkit.context;
+import agentkit.terminal;
 var PASS = 0;
 var FAILS = 0;
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
@@ -230,8 +231,38 @@ fn test_control() {
 	var w = Budget{ steps: 99, secs: 1, t0: time_ns() - 2000000000 };
 	check("budget seconds", budget_check(w, 1, note));
 }
+fn test_terminal() {
+	check("term classify low", risk_of("ls -la /tmp") == "low" && risk_of("git status") == "low");
+	check("term classify high", risk_of("rm foo.txt") == "high" && risk_of("git push origin main") == "high" && risk_of("pip install x") == "high" && risk_of("echo hi > f") == "high");
+	check("term classify medium", risk_of("python run.py") == "medium" && risk_of("make test") == "medium");
+	check("term refuses destructive", risk_of("rm -rf /") == "refuse" && risk_of("dd if=/dev/zero of=/dev/sda") == "refuse" && risk_of(":(){ :|:& };:") == "refuse");
+	check("term word0 strips path", word0("/usr/bin/git status") == "git" && word0("FOO=1 ls") == "FOO=1");
+	var o byte[>..] = [];
+	check("term docker wrap", term_wrap("docker:box", "echo hi", o) && o == "docker exec -i 'box' sh -lc 'echo hi'");
+	check("term ssh wrap", term_wrap("ssh:user@host", "ls", o) && o == "ssh -o BatchMode=yes 'user@host' sh -lc 'ls'");
+	check("term wrap needs target", !term_wrap("docker", "ls", o) && !term_wrap("rsh:x", "ls", o));
+	check("term wrap quotes injection", term_wrap("ssh:h", "echo it's $(id)", o) && contains(o, "'echo it'\\''s $(id)'"));
+	check("term low runs at once", term_run("", "echo hello-run", o) && contains(o, "hello-run"));
+	check("term destructive refused", !term_run("", "rm -rf /", o) && contains(o, "destructive"));
+	check("term high needs approval", !term_run("", "touch /tmp/agentkit-test-term/made", o) && contains(o, "needs approval") && contains(o, "term confirm"));
+	var tk byte[>..] = []; var tt byte[>..] = []; read_file(pending_path(), tk);
+	var pd = json::Doc{}; let pr, pe = json::parse(split(tk, '\n')[0], pd); tt.append(jstr(pd, json::member(pd, pr, "token")));
+	check("term confirm once runs", term_confirm(tt, "once", o) && file_exists("/tmp/agentkit-test-term/made"));
+	check("term once did not grant", !covered("touch", "") && !term_confirm(tt, "once", o));
+	check("term confirm always grants", term_run("", "touch /tmp/agentkit-test-term/a", o) == false);
+	tk.clear(); read_file(pending_path(), tk); var td = json::Doc{}; let r2, e2 = json::parse(split(tk, '\n')[0], td); var t2 byte[>..] = []; t2.append(jstr(td, json::member(td, r2, "token")));
+	check("term grant applied", term_confirm(t2, "always", o) && covered("touch", "") && term_run("", "touch /tmp/agentkit-test-term/b", o) && file_exists("/tmp/agentkit-test-term/b"));
+	check("term bad tier refused", term_run("", "chmod 700 /tmp/agentkit-test-term/a", o) == false);
+	tk.clear(); read_file(pending_path(), tk); var td2 = json::Doc{}; let r3, e3 = json::parse(split(tk, '\n')[0], td2); var t3 byte[>..] = []; t3.append(jstr(td2, json::member(td2, r3, "token")));
+	check("term tier validated", !term_confirm(t3, "forever", o) && contains(o, "tier must be"));
+	check("term cancel", term_cancel(t3) && !term_cancel(t3));
+	check("term confirm unknown token", !term_confirm("term_nope", "once", o) && contains(o, "no such pending"));
+	check("term session grant isolated", term_run("", "mv /tmp/agentkit-test-term/a /tmp/agentkit-test-term/c", o) == false);
+	tk.clear(); read_file(pending_path(), tk); var ts = json::Doc{}; let r4, e4 = json::parse(split(tk, '\n')[0], ts); var t4 byte[>..] = []; t4.append(jstr(ts, json::member(ts, r4, "token")));
+	check("term session covers", term_confirm(t4, "session", o) && grant_match(session_path(), "mv", "") && !grant_match(grants_path(), "mv", ""));
+}
 fn main() {
-	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -239,6 +270,7 @@ fn main() {
 	test_tools();
 	test_context();
 	test_control();
+	test_terminal();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }
