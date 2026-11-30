@@ -4,9 +4,9 @@ import .store;
 import .dream;
 import .sphere;
 namespace skills;
-=== -2d1c93fd878b0cf0
+=== -51d7aea275252aa4
 struct Word { text byte[], node int, r real = 2.0 }
-struct Skill { key byte[], ctx byte[], task byte[], did byte[], got byte[], cat byte[], words Word[] }
+struct Skill { key byte[], id byte[], ctx byte[], task byte[], did byte[], got byte[], kind byte[], wins int, losses int, cat byte[], words Word[] }
 === -5b23ed6cf328537d
 fn stem(w const byte[:]) const byte[:] {
 	if w.len > 3 && w[w.len - 1] == 's' { return w[..w.len - 1]; }
@@ -164,7 +164,7 @@ fn dir_of(base const byte[:], out byte[>..]&) {
 		if read_file(source[..], data) { write_file(target[..], data[..]); }
 	}
 }
-=== 788bfc1ae7c08a46
+=== -739a9b4199504e59
 fn cut_fields(text const byte[:], sep byte, out const byte[:][>..]&) {
 	var start = 0;
 	for i in text.len + 1 {
@@ -178,64 +178,83 @@ fn latest(d const byte[:]) Skill[>..] {
 	let facts = store::load(d);
 	var keys const byte[:][>..] = [];
 	var values const byte[:][>..] = [];
+	var lives bool[>..] = [];
+	var idbuf byte[>..] = [];
+	var starts int[>..] = [];
+	var ends int[>..] = [];
 	for f in facts {
-		if f.state[..] == "live" && f.key.len >= 6 && f.key[..6] == "skill." {
+		if f.key.len >= 6 && f.key[..6] == "skill." {
 			keys.push(f.key[..]);
 			values.push(f.val[..]);
+			lives.push(f.state[..] == "live");
+			starts.push(idbuf.len);
+			format(idbuf, f.id);
+			ends.push(idbuf.len);
 		}
 	}
 	var out Skill[>..] = [];
-	var kept const byte[:][>..] = [];
+	var met const byte[:][>..] = [];
 	for back in keys.len {
 		let i = keys.len - 1 - back;
 		var seen = false;
-		for k in kept {
+		for k in met {
 			if k == keys[i] {
 				seen = true;
 				break;
 			}
 		}
 		if seen { continue; }
+		met.push(keys[i]);
+		if !lives[i] { continue; }
 		var parts const byte[:][>..] = [];
 		cut_fields(values[i], '\t', parts);
-		if parts.len != 4 { continue; }
+		if parts.len != 4 && parts.len != 7 { continue; }
+		var kind byte[>..] = [];
+		var wins = 0;
+		var losses = 0;
+		if parts.len == 7 {
+			kind.append(parts[4]);
+			let w, wok = parse_int(parts[5]);
+			let l, lok = parse_int(parts[6]);
+			if wok { wins = w; }
+			if lok { losses = l; }
+		} else {
+			kind.append("how");
+		}
 		var names const byte[:][>..] = [];
 		cut_fields(keys[i], '.', names);
 		var cat byte[>..] = [];
 		if names.len > 2 { cat.append(names[2]); }
 		let ws = words(parts[1], false);
-		kept.push(keys[i]);
-		out.push(Skill { key: copy(keys[i]), ctx: copy(parts[0]), task: copy(parts[1]), did: copy(parts[2]), got: copy(parts[3]), cat: copy(cat), words: copy(ws) });
+		out.push(Skill { key: copy(keys[i]), id: copy(idbuf[starts[i]..ends[i]]), ctx: copy(parts[0]), task: copy(parts[1]), did: copy(parts[2]), got: copy(parts[3]), kind: copy(kind), wins: wins, losses: losses, cat: copy(cat), words: copy(ws) });
 	}
 	return out;
 }
-=== 2cdf68e90f76b44f
-fn has_text(text const byte[:], sub const byte[:]) bool {
-	for i in text.len - sub.len + 1 {
-		if text[i..i + sub.len] == sub { return true; }
-	}
-	return false;
+=== 67c79d3a95b508e3
+fn vals(ctx const byte[:], task const byte[:], did const byte[:], got const byte[:], kind const byte[:], wins int, losses int) byte[>..] {
+	var value byte[>..] = [];
+	value.append(ctx);
+	value.push('\t');
+	value.append(task[..min(task.len, 200)]);
+	value.push('\t');
+	value.append(did[..min(did.len, 400)]);
+	value.push('\t');
+	value.append(got[..min(got.len, 240)]);
+	value.push('\t');
+	value.append(kind);
+	value.push('\t');
+	format(value, wins);
+	value.push('\t');
+	format(value, losses);
+	return value;
 }
-fn failed(got const byte[:]) bool {
-	var low byte[>..] = [];
-	for c in got { low.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }); }
-	let signs = "could not|couldn't|can't|cannot|unable to|not sure|don't know|do not know|no results|failed|error|didn't give|did not give|didn't find|did not find|wasn't able|was not able|try again|no information|not available|";
-	var start = 0;
-	for i in signs.len {
-		if signs[i] == '|' {
-			if has_text(low[..], signs[start..i]) { return true; }
-			start = i + 1;
-		}
-	}
-	return false;
-}
-=== -dc551e5b20cb976
+=== -46fe3fca1bb4d1f9
 fn slug(task const byte[:], out byte[>..]&) {
 	var gap = false;
-	for raw in task[..min(task.len, 40)] {
-		let c = if raw >= 'A' && raw <= 'Z' { raw + 32 } else { raw };
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
-			out.push(c);
+	for c in task[..min(task.len, 40)] {
+		let low = if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+		if (low >= 'a' && low <= 'z') || (low >= '0' && low <= '9') {
+			out.push(low);
 			gap = false;
 		} else if !gap {
 			out.push('_');
@@ -243,24 +262,27 @@ fn slug(task const byte[:], out byte[>..]&) {
 		}
 	}
 }
-fn learn(base const byte[:], ctx const byte[:], asked const byte[:], did const byte[:], got const byte[:], src const byte[:]) bool {
+fn learn(base const byte[:], ctx const byte[:], asked const byte[:], did const byte[:], got const byte[:], src const byte[:], kind const byte[:], keys byte[>..]&) bool {
 	let tidied = tidy(asked);
 	let task = tidied[..];
-	if did.len == 0 || failed(got) { return false; }
+	if did.len == 0 { return false; }
 	let ws = words(task, true);
 	if ws.len == 0 { return false; }
 	var dir byte[>..] = [];
 	dir_of(base, dir);
-	let short_task = task[..min(task.len, 200)];
-	let short_did = did[..min(did.len, 400)];
-	let short_got = got[..min(got.len, 240)];
 	var key byte[>..] = [];
+	var old byte[>..] = [];
 	var patched = false;
+	var wins = 0;
+	var losses = 0;
 	let known = latest(dir[..]);
 	for s in known {
-		if s.ctx[..] == ctx && score(ws, s.words) >= 0.7 {
-			if s.task[..] == short_task && s.did[..] == short_did && s.got[..] == short_got { return false; }
+		if s.ctx[..] == ctx && s.kind[..] == kind && score(ws, s.words) >= 0.7 {
 			key.append(s.key[..]);
+			wins = s.wins;
+			losses = s.losses;
+			let before = vals(s.ctx[..], s.task[..], s.did[..], s.got[..], s.kind[..], s.wins, s.losses);
+			old.append(before[..]);
 			patched = true;
 			break;
 		}
@@ -269,29 +291,25 @@ fn learn(base const byte[:], ctx const byte[:], asked const byte[:], did const b
 		key.append("skill.");
 		category(ws, key);
 		key.push('.');
+		if kind == "pitfall" { key.append("pit_"); }
 		slug(task, key);
 	}
-	var value byte[>..] = [];
-	value.append(ctx);
-	value.push('\t');
-	value.append(short_task);
-	value.push('\t');
-	value.append(short_did);
-	value.push('\t');
-	value.append(short_got);
+	keys.append(key[..]);
+	keys.push('\n');
+	let value = vals(ctx, task, did, got, kind, wins, losses);
+	if patched && old[..] == value[..] { return false; }
 	store::put(dir[..], key[..], value[..], src);
-	var message byte[>..] = [];
-	message.append("skill ");
-	message.append(key[..]);
-	message.append(" from ");
-	message.append(src);
-	dream::commit(dir[..], message[..]);
-	print("skills: ", if patched { "patched " } else { "learned " }, key);
+	var msg byte[>..] = [];
+	format(msg, "skill ", key[..], " from ", src);
+	dream::commit(dir[..], msg[..]);
+	var verb byte[>..] = [];
+	verb.append(if patched { "patched " } else { "learned " });
+	print("skills: ", verb[..], kind, " ", key[..]);
 	flush_stdout();
 	return true;
 }
-=== -2b404744961121cf
-fn recall(base const byte[:], ctx const byte[:], text const byte[:], out byte[>..]&) int {
+=== -3d1a1b30025f1925
+fn recall(base const byte[:], ctx const byte[:], text const byte[:], out byte[>..]&, keys byte[>..]&) int {
 	let tidied = tidy(text);
 	let ws = words(tidied[..], true);
 	var dir byte[>..] = [];
@@ -302,7 +320,7 @@ fn recall(base const byte[:], ctx const byte[:], text const byte[:], out byte[>.
 		var fit = -1.0;
 		if s.ctx[..] == "chat" || s.ctx[..] == ctx {
 			let v = score(ws, s.words);
-			if v >= 0.35 { fit = v; }
+			if v >= 0.35 { fit = v * ((s.wins + 1) as real) / ((s.wins + s.losses + 2) as real); }
 		}
 		scores.push(fit);
 	}
@@ -324,14 +342,75 @@ fn recall(base const byte[:], ctx const byte[:], text const byte[:], out byte[>.
 				out.append(s.cat[..]);
 				out.append("] asked: ");
 				out.append(s.task[..]);
-				out.append(" | worked: ");
-				out.append(s.did[..]);
+				if s.kind[..] == "pitfall" {
+					out.append(" | went wrong: ");
+					out.append(s.got[..]);
+					out.append(" | next time: ");
+					out.append(s.did[..]);
+				} else {
+					out.append(" | worked: ");
+					out.append(s.did[..]);
+				}
 				out.push('\n');
+				keys.append(s.key[..]);
+				keys.push('\n');
+				break;
 			}
 			at++;
 		}
 		scores[pick] = -1.0;
 		count++;
+	}
+	return count;
+}
+=== -4ca9ad56e31ddc41
+fn credit(base const byte[:], keys const byte[:], won bool) int {
+	var dir byte[>..] = [];
+	dir_of(base, dir);
+	let known = latest(dir[..]);
+	var lines const byte[:][>..] = [];
+	cut_fields(keys, '\n', lines);
+	var count = 0;
+	for line, i in lines {
+		if line.len == 0 { continue; }
+		var seen = false;
+		for k in i {
+			if lines[k] == line {
+				seen = true;
+				break;
+			}
+		}
+		if seen { continue; }
+		for s in known {
+			if s.key[..] != line { continue; }
+			var wins = s.wins;
+			var losses = s.losses;
+			if won { wins += 1; } else { losses += 1; }
+			if losses >= 3 && losses > 2 * wins {
+				let facts = store::load(dir[..]);
+				for f in facts {
+					let id = str(f.id);
+					if f.key[..] == line && id[..] == s.id[..] {
+						store::mark(dir[..], f.id, "retired", "");
+						break;
+					}
+				}
+				print("skills: retired ", s.key[..]);
+			} else {
+				let value = vals(s.ctx[..], s.task[..], s.did[..], s.got[..], s.kind[..], wins, losses);
+				store::put(dir[..], s.key[..], value[..], "env:critic");
+			}
+			count++;
+			break;
+		}
+	}
+	if count > 0 {
+		var msg byte[>..] = [];
+		msg.append("credit ");
+		msg.append(if won { "win" } else { "loss" });
+		format(msg, " to ", count, " skills");
+		dream::commit(dir[..], msg[..]);
+		flush_stdout();
 	}
 	return count;
 }
