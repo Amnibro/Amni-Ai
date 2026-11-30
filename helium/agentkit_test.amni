@@ -439,6 +439,13 @@ fn test_providers() {
 	let body = prov_inject_model("{\"messages\":[]}", "gpt-4o-mini");
 	check("inject model into body", starts_with(body[..], "{\"model\":\"gpt-4o-mini\",") && contains(body[..], "messages"));
 }
+fn test_chat() {
+	let url = getenv_or("AMNI_LLM_URL", ""); if url.len == 0 { return; }
+	var ms Mcp[>..] = []; var tr byte[>..] = []; var o byte[>..] = [];
+	let ok = agent_chat(url, "You are a test assistant.", "say the answer", ms, 3, "chattest", tr, o);
+	check("chat returns true on a final answer", ok);
+	check("chat out carries the model content", o == "the answer is 4");
+}
 fn main() {
 	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -456,6 +463,7 @@ fn main() {
 	test_config();
 	test_screen();
 	test_providers();
+	test_chat();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");

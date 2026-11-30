@@ -175,7 +175,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		json::each(d, tc) { t => let f = json::member(d, t, "function"); add_call(d, f, calls.len, calls); let id = jstr(d, json::member(d, t, "id")); if id.len > 0 { calls[calls.len - 1].id.clear(); calls[calls.len - 1].id.append(id); } };
 		let via_native = calls.len > 0;
 		if !via_native { fenced_calls(content, calls); }
-		if calls.len == 0 || last { var fin byte[>..] = []; fin.append(content); var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); ctx_add(c, msg("assistant", fin)); out.append(if fin.len > 0 { fin } else { str("stopped at the budget without a final answer") }); return fin.len > 0; }
+		if calls.len == 0 || last { var fin byte[>..] = []; fin.append(content); var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); ctx_add(c, msg("assistant", fin)); let had = fin.len > 0; out.append(if had { fin } else { str("stopped at the budget without a final answer") }); return had; }
 		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); ctx_add(c, a); }
 		else { ctx_add(c, msg("assistant", content)); }
 		var obs byte[>..] = [];
