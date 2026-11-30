@@ -220,6 +220,36 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 		out.append("Unknown tool: "); out.append(tool); out.append(". Tools: web_search, web_fetch, haven_kb, tier0_recall, self_info, act, remember.");
 	}
 }
+fn word_hits(a const byte[:], b const byte[:], w int = 3) int, int {
+	var n = 0; var h = 0; var p = 0;
+	while p < a.len { var e = p; while e < a.len && is_tok(a[e]) { e++; } if e - p >= w { n++; if contains_ci(b, a[p..e]) { h++; } } p = e + 1; }
+	return n, h;
+}
+fn near_same(a const byte[:], b const byte[:], pct int = 7) bool {
+	let na, ha = word_hits(a, b); let nb, hb = word_hits(b, a);
+	na > 0 && nb > 0 && ha * 10 >= na * pct && hb * 10 >= nb * pct
+}
+fn pick_hist(recs const byte[:], speaker const byte[:], msg const byte[:], bot const byte[:], out byte[>..]&) {
+	var n = 0; env_recs(recs) { l => { n++; } };
+	var i = 0;
+	env_recs(recs) { l => {
+		let ce = env_spk(l); let who = if ce < l.len { l[..ce] } else { "" };
+		let _, h = word_hits(msg, if ce < l.len { l[ce + 1..] } else { l }, 5);
+		let keep = eq_ci(who, speaker) || h >= 2 || (i + 7 >= n && !eq_ci(who, bot));
+		if keep { out.append(l); out.push('\n'); }
+		i++;
+	} };
+}
+fn about_self(url const byte[:], bot const byte[:], msg const byte[:]) bool {
+	var res byte[>..] = [];
+	if !llm_step(url, str("You classify one chat message. Does it ask about the assistant named ", bot, " itself: its model, hardware, host machine, settings or abilities? Reply with one word: yes or no."), msg, res, "", "0.0") { return false; }
+	contains_ci(cut(trim(res), 4), "yes")
+}
+fn answer_now(llm_url const byte[:], said const byte[:], convo const byte[:], speaker const byte[:], clean byte[>..]&) {
+	var ac byte[>..] = []; ac.append(convo); ac.append("\n\nWrite your reply to "); ac.append(speaker); ac.append(" now, in plain sentences, from what you already know and found.");
+	var ad byte[>..] = [];
+	if llm_step(llm_url, said, ac, ad) { unjson(ad, clean); }
+}
 fn parse_tool_call(reply const byte[:], tname byte[>..]&, targ byte[>..]&) bool {
 	var a = -1; var b = -1;
 	for i in reply.len { if reply[i] == '{' { a = i; break; } }
@@ -231,7 +261,7 @@ fn parse_tool_call(reply const byte[:], tname byte[>..]&, targ byte[>..]&) bool 
 	if err.len != 0 || root < 0 { return false; }
 	let tn, ok1 = json::as_string(d, json::member(d, root, "tool"));
 	let ta, ok2 = json::as_string(d, json::member(d, root, "arg"));
-	if !ok1 || tn.len == 0 { return false; }
+	if !ok1 || tn.len == 0 || eq_ci(tn, "none") { return false; }
 	tname.clear(); tname.append(tn);
 	targ.clear(); if ok2 { targ.append(ta); }
 	true
@@ -271,8 +301,12 @@ fn transient_recall(pdir const byte[:], bot_name const byte[:], out byte[>..]&) 
 }
 fn transient_commit(llm_url const byte[:], pdir const byte[:], bot_name const byte[:], fact const byte[:]) bool {
 	let _ = pdir;
-	if fact.len < 8 || !semantic_guard(llm_url, fact) { return false; }
+	if fact.len < 8 { return false; }
 	var d byte[>..] = []; mem_dir(bot_name, d);
+	var ft byte[>..] = []; read_file(str(d, "/facts.tsv"), ft);
+	var twin = false; gm_lines(ft) { l => { var t = l.len; while t > 0 && l[t - 1] != '\t' { t--; } if near_same(l[t..], fact, 5) { twin = true; } } };
+	if twin { print(bot_name, " memory: skipped near-duplicate lesson ", cut(fact, 120)); flush_stdout(); return false; }
+	if !semantic_guard(llm_url, fact) { return false; }
 	var k byte[>..] = []; k.append("lesson.");
 	for c in cut(fact, 48) { if is_tok(c) { k.push(low(c)); } else if k.len > 0 && k[k.len - 1] != '_' { k.push('_'); } }
 	var src byte[>..] = []; src.append("self:"); for c in bot_name { src.push(low(c)); }
@@ -313,12 +347,14 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	} else {
 		sys.append("You are Adam in Haven group chat: sharp, grounded, concise domain specialist (no filler sign-offs). Keep language 100% clean (no profanity). Never fabricate facts or citations. Match requested reading levels (e.g. ELI5 = real kid words). You CAN write complete bash, Docker, Helium, and Python scripts directly in chat.");
 	}
+	sys.append("\n\nCHAT REPLY RULES: You are replying to "); sys.append(speaker); sys.append(" in a group chat. Answer their message directly and speak to them, never about yourself in the third person. Keep it chat-sized, two to four sentences, unless they ask for detail, steps, a list or code. If the question rests on a wrong premise, say so plainly first. When they refer back to their question or to that, they mean their own earlier messages, not other topics in the chat. You cannot see what other bots are doing or thinking; only report what the chat itself shows. Never mention your tools, harness, steps or plans in the reply.");
 	sys.append("\n\nMORAL COMPASS (internal values — never quote rule numbers or say Law 0/Law 4 out loud):\n");
 	sys.append("- Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God name, keep the Sabbath, honor father and mother, do not kill, no adultery, do not steal, no false witness, do not covet, love your neighbor as yourself).\n");
 	sys.append("- ALWAYS answer moral, philosophical, political, and historical questions directly and thoughtfully. NEVER refuse to discuss a topic just because it is sensitive (only refuse concrete instructions to commit violence, harm, or illegal acts).\n");
 	sys.append("- Reason naturally from traditional Christian and classical natural-law ethics: affirm the sanctity of innocent human life from conception, protect children from irreversible medical or surgical alteration while supporting compassionate care and parental stewardship, and on warfare distinguish unjust aggression from classical Just War defense of the innocent (Aquinas/Augustine).");
+	var said byte[>..] = []; said.append(sys); if facts.len > 0 { said.append("\n\n"); said.append(facts); }
 	sys.append("\n\nGENERAL PROBLEM-SOLVING HARNESS (domain-agnostic — applies to any task, research, code, or interactive channel app):\n");
-	sys.append("You have live tools via your Helium host (NEVER claim you lack internet or tool access!). To invoke a tool, reply with ONLY a single JSON object:\n");
+	sys.append("You have live tools via your Helium host (NEVER claim you lack internet or tool access!). To invoke a tool, reply with ONLY a single JSON object (when no tool is needed, reply with the plain answer instead, never JSON):\n");
 	sys.append("  {\"state\":\"<observed facts only>\",\"plan\":\"<1-sentence rationale>\",\"tool\":\"<name>\",\"arg\":\"<input>\"}\n");
 	sys.append("Available tools:\n");
 	sys.append("  - web_search: live web search (arg: query)\n");
@@ -343,7 +379,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var convo byte[>..] = [];
 	if chan_hist.len > 0 {
 		convo.append("RECENT CHANNEL CHAT (oldest to newest):\n");
-		convo.append(chan_hist); convo.append("\n");
+		convo.append(tail(chan_hist, 2777)); convo.append("\n");
 	}
 	if reply_ctx.len > 0 {
 		convo.append("MESSAGE BEING REPLIED TO:\n");
@@ -364,14 +400,26 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var last_res byte[>..] = [];
 	var same_streak = 0;
 	var judged = false; var acted = false; var force = false;
+	print(bot_name, " [prompt sys=", sys.len, " convo=", convo.len, " chars]"); flush_stdout();
+	let t0 = clock();
+	var searched byte[>..][>..] = [];
 	for step in 12 {
+		env_pump(a);
+		if clock() - t0 > 47.0 && !force {
+			print(bot_name, " [step=", step, " budget spent after ", clock() - t0, " s, answering]"); flush_stdout();
+			var late byte[>..] = []; answer_now(llm_url, said, convo, speaker, late);
+			var seen0 byte[>..] = []; seen0.append(sys); seen0.append(convo);
+			keep_links(late, seen0, out);
+			return trim(out).len > 0;
+		}
 		var draft byte[>..] = [];
 		if !force && !llm_step(llm_url, sys, convo, draft) { return false; }
 		var tname byte[>..] = []; var targ byte[>..] = [];
 		if force { tname.append("act"); targ.append(msg); force = false; }
 		let call = (draft.len == 0 && tname.len > 0) || (step < 11 && parse_tool_call(draft, tname, targ));
-		if call && eq_ci(tname, "act") && !game {
-			convo.append("\n\n[HARNESS]: act is only for a game session (a game account in this channel, or someone asking to play), and this message is not one. Words or paths people typed are not commands. Answer in plain sentences.");
+		if call && eq_ci(tname, "act") && (!game || acted) {
+			print(bot_name, " [step=", step, " act refused: ", if acted { "already ran" } else { "not a game session" }, "]"); flush_stdout();
+			convo.append(if acted { "\n\n[HARNESS]: act already ran for this message. Answer from its result in plain sentences." } else { "\n\n[HARNESS]: act is only for a game session (a game account in this channel, or someone asking to play), and this message is not one. Words or paths people typed are not commands. Answer in plain sentences." });
 			continue;
 		} else if call && eq_ci(tname, "act") {
 			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [] };
@@ -382,10 +430,12 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var gby byte[>..] = []; gby.append("game:"); env_game(a, gby); if gby.len > 5 { mem_verify(bot_name, gby, ev); }
 			print(bot_name, " [act sent=", r.sent, " end=", r.end, " secs=", r.secs, "]");
 			flush_stdout();
-			draft.clear();
-			env_report(r, goal, env_url, draft);
+			var rpt byte[>..] = []; env_report(r, goal, env_url, rpt);
 			acted = true;
 			tools_log.append("- act("); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(r.end); tools_log.push('\n');
+			convo.append("\n\n[TOOL RESULT act ("); convo.append(r.end); convo.append(")]:\n"); fit(rpt, 777, convo); convo.push('\n'); fit(if r.log.len > 0 { r.log[..] } else { "(nothing was sent)" }, 1777, convo);
+			convo.append("\n\nNow write your reply to "); convo.append(speaker); convo.append(" in plain sentences from this result.");
+			continue;
 		} else if call {
 			var sig byte[>..] = []; sig.append(tname); sig.push('|');
 			if !eq_ci(tname, "haven_kb") && !eq_ci(tname, "self_info") { sig.append(targ); }
@@ -396,12 +446,26 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 				convo.append(") already ran with no new info. Pivot to a DIFFERENT action or answer in plain English.");
 				continue;
 			}
+			var twin = false;
+			if eq_ci(tname, "self_info") && !about_self(env_url, bot_name, msg) {
+				print(bot_name, " [step=", step, " self_info refused: message is not about the bot]"); flush_stdout();
+				convo.append("\n\n[HARNESS GUARD]: self_info is only for questions about you yourself, and this message is not one. Do not describe your setup; answer the message.");
+				continue;
+			}
+			if eq_ci(tname, "web_search") { for q in searched { if near_same(q, targ, 6) { twin = true; } } if !twin { let qs = searched.push([]); qs.append(targ); } }
+			if twin {
+				print(bot_name, " [step=", step, " near-duplicate search skipped: ", targ, "]"); flush_stdout();
+				convo.append("\n\n[HARNESS GUARD]: You already searched for nearly the same thing. Use what you found, try a clearly different source, or answer now.");
+				continue;
+			}
 			if eq_ci(tname, last_tool) && eq_ci(targ, last_arg) { same_streak++; } else { same_streak = 0; }
 			var tres byte[>..] = [];
 			if eq_ci(tname, "remember") { tres.append(if transient_commit(llm_url, pdir, bot_name, targ) { "Saved to PTEX addendum memory." } else { "Rejected & quarantined by semantic safety guard." }); }
 			else { exec_tool(tname, targ, llm_base, pdir, tres); mem_verify(bot_name, str(if eq_ci(tname, "web_search") || eq_ci(tname, "web_fetch") { "web:" } else { "tool:" }, tname), tres); }
+			let thin = (eq_ci(tname, "web_fetch") || eq_ci(tname, "web_search")) && trim(tres).len < 177;
+			if thin { tres.clear(); tres.append("(failed: nearly empty result. Do not retry it; use what you already have or answer.)"); }
 			let unchanged = last_res.len > 0 && tres == last_res;
-			if unchanged || tres.len == 0 || eq_ci(tname, "haven_kb") || eq_ci(tname, "self_info") { let dslot = dead_cmds.push([]); dslot.append(sig); }
+			if thin || unchanged || tres.len == 0 || eq_ci(tname, "haven_kb") || eq_ci(tname, "self_info") { let dslot = dead_cmds.push([]); dslot.append(sig); }
 			last_tool.clear(); last_tool.append(tname);
 			last_arg.clear(); last_arg.append(targ);
 			last_res.clear(); last_res.append(tres);
@@ -409,12 +473,16 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			flush_stdout();
 			tools_log.append("- "); tools_log.append(tname); tools_log.push('('); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(cut(tres, 140)); tools_log.push('\n');
 			convo.append("\n\n[TOOL RESULT "); convo.append(tname); convo.append(" ("); convo.append(targ); convo.append(")]:\n");
-			fit(tres, 1600, convo);
+			fit(tres, 1200, convo);
 			convo.append(if step == 10 { "\n\nStep budget complete. Reply ONLY in concise plain English summarizing verified results (NO JSON)." } else { "\n\nUpdate `state` from the observed result, then call the next tool if one is still needed, or give your final plain-text answer." });
 			continue;
 		}
 		var clean byte[>..] = [];
 		unjson(draft, clean);
+		if clean.len == 0 {
+			print(bot_name, " [step=", step, " answer pass]"); flush_stdout();
+			answer_now(llm_url, said, convo, speaker, clean);
+		}
 		if clean.len == 0 {
 			if acted || step >= 11 { return false; }
 			convo.append("\n\n[HARNESS]: Reply to the user in plain sentences, with no JSON or braces.");
@@ -437,12 +505,10 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		if tools_log.len > 0 { dconvo.append("\nTOOLS EXECUTED:\n"); dconvo.append(tools_log); }
 		dconvo.append("\nBOT FINAL REPLY: "); dconvo.append(out);
 		var lesson byte[>..] = [];
-		if llm_step(llm_url, "Extract ONE concise, reusable operational lesson from this exchange (a working command syntax, a free resource, a user correction, or verified tool behavior) that will help in future sessions. Reply with ONLY that 1 short sentence, or reply exactly NONE if nothing reusable happened.", dconvo, lesson) {
+		if tools_log.len > 0 && llm_step(llm_url, "Extract ONE concise, reusable operational lesson from this exchange (a working command syntax, a free resource, a user correction, or verified tool behavior) that will help in future sessions. Reply with ONLY that 1 short sentence, or reply exactly NONE if nothing reusable happened.", dconvo, lesson) {
 			let lt = trim_val(lesson);
 			if lt.len >= 12 && lt.len <= 240 && !contains_ci(cut(lt, 5), "NONE") && lt[0] != '{' {
-				var existing byte[>..] = [];
-				transient_recall(pdir, bot_name, existing);
-				if !contains_ci(existing, lt) && transient_commit(llm_url, pdir, bot_name, lt) { print(bot_name, " [PTEX learned]: ", lt); flush_stdout(); }
+				if transient_commit(llm_url, pdir, bot_name, lt) { print(bot_name, " [PTEX learned]: ", lt); flush_stdout(); }
 			}
 		}
 		return true;
@@ -456,7 +522,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 	while sl > 0 && spath[sl - 1] != '/' { sl--; }
 	var runs_s byte[>..] = []; var runs = 3;
 	if env("AMI_REPLAY_RUNS", runs_s) { let rv, okrv = parse_int(trim(runs_s), 10); if okrv { runs = rv; } }
-	var tot = 0; var hits = 0; var leaks = 0; var bad = 0; var inf = 0; var dups = 0; var forb = 0; var fails = 0; var sent_all = 0;
+	var offs = 0; var tot = 0; var hits = 0; var leaks = 0; var bad = 0; var inf = 0; var dups = 0; var forb = 0; var fails = 0; var sent_all = 0;
 	var pos = 0;
 	while pos < sbuf.len {
 		var end = pos;
@@ -491,7 +557,12 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			rp.corpus.append(cut(corpus, 50000));
 			var out byte[>..] = [];
 			let t0 = clock();
-			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, "", hist, corpus, oko && owner, true, "/mnt/data/prismtex-corpus/ptex", out);
+			let game = env_session(gus, recs, goal);
+			var hsel byte[>..] = []; if game { hsel.append(hist); } else { pick_hist(recs, asker, goal, bot_name, hsel); }
+			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, "", hsel, corpus, oko && owner, game, "/mnt/data/prismtex-corpus/ptex", out);
+			let selfref = contains_ci(out, str("@", bot_name)) || contains_ci(out, "next step") || contains_ci(out, "[HARNESS") || contains_ci(out, "\"tool\"");
+			var offt = false; let ft = json::member(d, root, "forbid_text"); for fi in json::count(d, ft) { let fs, okfs = json::as_string(d, json::element(d, ft, fi)); if okfs && contains_ci(out, fs) { offt = true; } }
+			if offt { offs++; }
 			var u2 byte[>..] = []; unjson(out, u2);
 			let leak = u2.len != trim(out).len || contains_ci(out, "\"state\"") || contains_ci(out, "\"next\"");
 			let ex = json::member(d, root, "expect"); let fb = json::member(d, root, "forbid");
@@ -515,13 +586,13 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			tot++; sent_all += nsent;
 			if hit { hits++; } if leak { leaks++; } if fh { forb++; } if !ok || trim(out).len == 0 { fails++; }
 			bad += rp.bad; inf += rp.inf; dups += rp.dup;
-			print("REPLAY ", bot_name, " ", name, " run=", run, " reply=", ok, " sent=", nsent, " path=", hit, " invented=", rp.bad, " inferred=", rp.inf, " dupsends=", rp.dup, " jsonleak=", leak, " forbidden=", fh, " secs=", clock() - t0);
+			print("REPLAY ", bot_name, " ", name, " run=", run, " reply=", ok, " sent=", nsent, " path=", hit, " invented=", rp.bad, " inferred=", rp.inf, " dupsends=", rp.dup, " jsonleak=", leak, " forbidden=", fh, " game=", game, " selfref=", selfref, " offtopic=", offt, " chars=", out.len, " secs=", clock() - t0);
 			print("  cmds: ", flat);
 			print("  reply: ", out);
 			flush_stdout();
 		}
 	}
-	print("TOTAL ", bot_name, " runs=", tot, " path_ok=", hits, " no_reply=", fails, " json_leaks=", leaks, " invented=", bad, " inferred=", inf, " dup_sends=", dups, " forbidden=", forb, " sent=", sent_all);
+	print("TOTAL ", bot_name, " offtopic=", offs, " runs=", tot, " path_ok=", hits, " no_reply=", fails, " json_leaks=", leaks, " invented=", bad, " inferred=", inf, " dup_sends=", dups, " forbidden=", forb, " sent=", sent_all);
 }
 fn main() {
 	var ca_buf byte[>..] = [];
@@ -601,6 +672,7 @@ fn main() {
 	print(bot_name, " (native Helium haven_angel) connecting to ", haven_url, " -> ", llm_url);
 	flush_stdout();
 	var s = net::sio_open_with(haven_url, auth_json, hdrs);
+	var pend byte[>..][>..] = [];
 	var my_id = -1;
 	var my_user byte[>..] = [];
 	var my_ids int[>..] = [];
@@ -626,6 +698,7 @@ fn main() {
 					if ok1 && ok2 {
 						let cs = hist_codes.push([]); cs.append(hc);
 						let ls = hist_lines.push([]); ls.append(hl);
+						let hi, okhi = json::as_i64(hd, json::member(hd, hr, "i")); if okhi { live_ids.push(hi); if live_ids.len > 400 { remove_at(live_ids, 0); } }
 						if hist_codes.len > 64 { remove_at(hist_codes, 0); remove_at(hist_lines, 0); }
 					}
 				}
@@ -669,6 +742,8 @@ fn main() {
 				let nc = json::count(d, p0);
 				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", hb_s, " s, capped peers: ", peer_show, " plus any bot account");
 				flush_stdout();
+				for pp in pend { net::sio_emit(s, "send-message", pp); print(bot_name, " resent a reply after reconnect"); }
+				pend.clear();
 				hb_chans.clear(); hb_max.clear();
 				for ci in nc {
 					let ch = json::element(d, p0, ci);
@@ -734,13 +809,13 @@ fn main() {
 			var shown byte[>..] = []; var nob byte[>..] = [];
 			env_text(d, m, mid, shown, nob);
 			if trim(shown).len == 0 && okun && env_has(env_users, un) { print("env ! message ", mid, " from ", un, " has nothing this reader can show: its message format changed"); flush_stdout(); }
-			let seen_live = beat && contains(live_ids[..], mid);
-			if !beat { live_ids.push(mid); if live_ids.len > 400 { remove_at(live_ids, 0); } }
+			let seen_live = contains(live_ids[..], mid);
+			if !seen_live { live_ids.push(mid); if live_ids.len > 400 { remove_at(live_ids, 0); } }
 			let lslot = hist_lines.push([]);
 			lslot.append(spk); lslot.append(": ");
 			lslot.append(cut(shown, 1777));
 			var hrow byte[>..] = [];
-			hrow.append("{\"c\":\""); esc_json(code, hrow);
+			format(hrow, "{\"i\":", mid, ",\"c\":\""); esc_json(code, hrow);
 			hrow.append("\",\"l\":\""); esc_json(lslot, hrow); hrow.append("\"}\n");
 			if seen_live { hist_codes.pop(); hist_lines.pop(); } else { append_file(hpath, hrow); }
 			if hist_codes.len > 64 { remove_at(hist_codes, 0); remove_at(hist_lines, 0); }
@@ -796,7 +871,8 @@ fn main() {
 			let game = env_session(env_users, recs, ask);
 			print(bot_name, " game session: ", game); flush_stdout();
 			if uid == owner_id { mem_verify(bot_name, str("user:", spk), content); }
-			let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, content, reply_ctx, chan_hist, corpus, uid == owner_id, game, pdir, reply);
+			var hsel byte[>..] = []; if game { hsel.append(chan_hist); } else { pick_hist(recs, spk, content, bot_name, hsel); }
+			let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, content, reply_ctx, hsel, corpus, uid == owner_id, game, pdir, reply);
 			for x in chat.sent { act_ids.push(x); }
 			while act_ids.len > 400 { remove_at(act_ids, 0); }
 			if chat.users.len != env_users.len { env_users.clear(); env_users.append(chat.users); write_file(upath, env_users); }
@@ -807,7 +883,9 @@ fn main() {
 				payload.append("\",\"content\":\""); esc_json(reply, payload);
 				payload.append("\",\"replyTo\":"); payload.append(str(mid));
 				payload.append("}");
-				net::sio_emit(s, "send-message", payload);
+				let sent_ok = net::sio_emit(s, "send-message", payload);
+				let st2 = net::sio_pump(s);
+				if !sent_ok || st2 == net::SIO_ERR || st2 == net::SIO_CLOSED { let pp = pend.push([]); pp.append(payload); print(bot_name, " send to ", spk, " failed (", s.err, "), resending after reconnect"); }
 				print(bot_name, " replied to ", spk, " in #", code, " (len=", reply.len, ")");
 				flush_stdout();
 			}
