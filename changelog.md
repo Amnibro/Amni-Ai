@@ -14,6 +14,9 @@
 - The pre-reply check now sends the bot to play when someone asks it to play, points out what it has not done in the game, asks how it will reach a goal there, or asks about its standing; a plan or a status from memory no longer passes. Picked with a 10-case eval against the judge model (10 of 10, was 8 of 10).
 - The grader now sees which commands the game run really sent (`GAME COMMANDS SENT BY act`), so a true report of the run is no longer marked down for differing from what the bot said earlier, and a reply that claims actions outside that list, or says it did not play when it did, is marked down. The chat model also gets the latest actions of a long run instead of the oldest.
 - The repeat guard treats a command sent with different arguments as the same command when the reply is identical three times in a row.
+- After a game run the progress note written from RUN FACTS is posted as the reply. In the first live run the chat model had rewritten a correct note (net worth up from $10,528 to $29,234) into "I don't know what my net worth is".
+- A command that answered earlier in the run and then got no reply is tried once more before the run may end; two silences still hold it back. Chat timestamp markup such as `<t:1796077618:t>` is no longer read as a game number.
+- A single silent reply no longer bars a command from the one-word guess budget in later runs (only a refusal from the game does); the live run had saved the mine command that way. The run report says in everyday words why it stopped.
 - Replay: `helium/env/replay_game.jsonl` with a simulated game in `helium/env/havoc_sim.jsonl`; a scenario may name its script with `rows`.
 
 ## 2026-11-30 HAVEN-CHAT-LAYOUT: Haven angels see the whole recent chat as real chat turns
