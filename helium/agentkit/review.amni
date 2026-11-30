@@ -1,0 +1,5 @@
+import os;
+import agentkit.sys;
+import agentkit.llm;
+import agentkit.gitwork;
+fn rv_review(dir const byte[:], out byte[>..]&) bool { var a byte[>..] = []; vcs_git(dir, "add -A", a); var df byte[>..] = []; vcs_git(dir, "diff --cached", df); if df.len == 0 { out.append("no staged changes to review"); return false; } llm_chat(llm_url(), "You are a senior code reviewer. Review this diff for bugs, security issues and style problems. List concrete findings concisely.", str("Diff:\n", df[..]), "", out) }
