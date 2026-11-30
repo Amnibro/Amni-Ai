@@ -40,6 +40,7 @@ import agentkit.codeintel;
 import agentkit.approval;
 import agentkit.planboard;
 import agentkit.know;
+import agentkit.research;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -705,6 +706,16 @@ fn test_approval() {
 	check("on-request asks high", appr_decide("high")[..] == "ask");
 	check("refuse denies", appr_decide("refuse")[..] == "deny");
 }
+fn test_research() {
+	write_file(str(tb(), "/src1.txt"), "Amni-AI ships as a single Helium binary.");
+	write_file(str(tb(), "/src2.txt"), "Hermes is Anthropic agent product.");
+	var srcs byte[>..][>..] = []; var a byte[>..] = []; a.append(str(tb(), "/src1.txt")); srcs.push(copy(a)); var b byte[>..] = []; b.append(str(tb(), "/src2.txt")); srcs.push(copy(b));
+	var o byte[>..] = []; let ok = rs_run("what is Amni-AI", srcs, o);
+	check("research synthesizes from sources", ok && contains(o, "the answer is 4"));
+	check("research appends numbered citations", contains(o, "Sources:") && contains(o, "[1] ") && contains(o, "[2] ") && contains(o, "src1.txt") && contains(o, "src2.txt"));
+	var hb byte[>..] = []; check("research fetches http sources", rs_fetch(getenv_or("AMNI_LLM_URL", ""), hb) && contains(hb, "choices"));
+	var mb byte[>..] = []; check("research reports a missing source", !rs_fetch(str(tb(), "/does-not-exist.txt"), mb));
+}
 fn test_know() {
 	run_command(str("rm -f ", tb(), "/know.tsv"));
 	kn_add("agentkit", "web", "ships as a single Helium binary");
@@ -770,6 +781,7 @@ fn main() {
 	test_approval();
 	test_planboard();
 	test_know();
+	test_research();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
