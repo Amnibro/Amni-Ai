@@ -1,6 +1,6 @@
 import os;
-import store;
-import check;
+import .store;
+import .check;
 fn main() {
 	let d = check::fresh("store");
 	let bare = check::fresh("bare");

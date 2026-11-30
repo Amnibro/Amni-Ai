@@ -4,7 +4,7 @@ Backend stays multifunctional; frontend just sees `{answer, tier, tokens, skill_
 import os,re,time,json,ast
 from pathlib import Path
 from typing import Optional,Dict,Any,List,Tuple
-from amni.serve.skills import SkillRegistry,default_registry
+from amni.serve.skills import SkillRegistry,default_registry,_SHELL_ALLOW,_CHART_STOP
 from amni.serve.conversation import ConversationStore,Conversation,detect_personal
 from amni.serve.conversation_atlas import ConversationAtlas
 from amni.storage.local_profile import LocalProfile
@@ -22,12 +22,14 @@ _PORTF_RE=re.compile(r'(?i)\b(holdings?|portfolio|positions?|balance|account|equ
 _BARE_TICK_RE=re.compile(r'(\$?)([A-Za-z]{2,5})\s*[?.!]*$')
 _DIR_READ_RE=re.compile(r"\b(?:read|list|show|open|browse|explore|scan\s+through|look\s+(?:in|at|through)|ls|dir|what(?:'s|\s+is)?\s+in|what\s+kind\s+of\s+files?\s+(?:are\s+)?in)\s+(?:me\s+)?(?:the\s+)?(?:contents?\s+of\s+)?(?:directory|folder|dir|path)\s+[\'\"`]?(.+?)[\'\"`]?(?:\s+and\s+\b.*)?\s*$",re.IGNORECASE)
 _FILE_WRITE_RE=re.compile(r'\b(?:write|save|create)\s+(?:file\s+|the\s+file\s+)?[\'"`]?([\w\-./\\]+\.\w+)[\'"`]?',re.IGNORECASE)
-_SHELL_RE=re.compile(r'\b(?:run|exec(?:ute)?|shell)\s*[:;]?\s*`?(?!\s*(?:the|it|this|that|these|those|a|an|my|your|our|them|again|once|now|tests?|files?|scripts?|code|programs?|asserts?|everything|all)\b)([^`\n]+)`?',re.IGNORECASE)
+_SHELL_RE=re.compile(r'\b(?:run|exec(?:ute)?|shell)\b\s*[:;]?\s*`?(?!\s*(?:the|it|this|that|these|those|a|an|my|your|our|them|again|once|now|tests?|files?|scripts?|code|programs?|asserts?|everything|all)\b)([^`\n]+)`?',re.IGNORECASE)
 _CODE_RE=re.compile(r'\b(?:edit|patch|replace|change)\s+.*\bin\b\s+[\'"`]?([\w\-./\\]+\.\w+)[\'"`]?',re.IGNORECASE)
-_SCAN_RE=re.compile(r'\b(?:use\s+)?(?:scan|ingest|study|learn\s+from|index|absorb)(?:\s+skill)?[\s:]+(?:(?:the|a|this|that|file|files|directory|directories|folder|folders|dir|path|contents?\s+of)\s+)*[\'"`]?([\w\-./:\\\\*?]+)[\'"`]?',re.IGNORECASE)
+_SCAN_RE=re.compile(r'\b(?:use\s+)?(?:scan|ingest|study|learn\s+from|index|absorb)(?:\s+skill)?[\s:]+(?:(?:the|a|this|that|my|file|files|directory|directories|folder|folders|dir|path|contents?\s+of)\s+)*[\'"`]?([\w\-./:\\\\*?~]+)[\'"`]?',re.IGNORECASE)
+_SCAN_PATH_RE=re.compile(r'[/\\~*]|^\.{1,2}$|^[A-Za-z]:|\.[A-Za-z]\w{0,5}$')
+_SCAN_KNOWN_RE=re.compile(r'\bmy\s+(downloads|documents|desktop|pictures|music|videos|home)\b|\b(downloads|documents|desktop|pictures|music|videos|home)\s+(?:folder|directory|dir)\b',re.IGNORECASE)
 _EXPR_EXTRACT=re.compile(r'([\d.]+(?:\s*(?:[+\-*/^x×]|times|plus|minus|over|divided\s+by)\s*[\d.]+)+)',re.IGNORECASE)
 _USER_FACT_RE=re.compile(r"\b(?:my\s+name\s+is|i\s+am\s+(?:called|named)|call\s+me)\s+([A-Z][a-zA-Z'\-]{1,30})|my\s+favorite\s+([a-z ]{3,30})\s+is\s+([A-Za-z0-9 '\-]{1,40})|i\s+(?:like|love|prefer)\s+([A-Za-z0-9 '\-]{2,40})|i\s+(?:live|am\s+based|reside|am\s+located)\s+(?:in|at|near|around)\s+([A-Z][A-Za-z0-9 ',\-]{2,80})|i'?m\s+(?:from|in)\s+([A-Z][A-Za-z0-9 ',\-]{2,80})|i\s+(?:work|am\s+working|am)\s+(?:at|for|on)\s+([A-Za-z0-9 '&,\-]{2,80})|i'?m\s+a\s+([a-z][a-zA-Z '\-]{2,60})|my\s+(?:job|role|title|occupation)\s+is\s+([A-Za-z0-9 '\-]{2,60})",re.IGNORECASE)
-_INTROSPECT_RE=re.compile(r'\b(?:what\s+can\s+(?:you|adam)\s+do|what\s+are\s+(?:your|adam\'?s?)\s+(?:capabilities|abilities|skills|features)|who\s+are\s+you|what\s+are\s+you|introduce\s+yourself|tell\s+me\s+about\s+(?:yourself|adam)|what\s+is\s+adam|how\s+do\s+you\s+(?:work|remember|learn)|list\s+(?:your\s+)?(?:skills|capabilities|tools)|help\b)',re.IGNORECASE)
+_INTROSPECT_RE=re.compile(r'\b(?:(?:what\s+(?:else\s+)?can\s+(?:you|adam)\s+do(?:\s+for\s+me)?|who\s+are\s+you|what\s+are\s+you|what\s+is\s+adam|how\s+do\s+you\s+(?:work|remember|learn))(?=\s*[?.!]*\s*$)|what\s+are\s+(?:your|adam\'?s?)\s+(?:capabilities|abilities|skills|features)|introduce\s+yourself|tell\s+me\s+about\s+(?:yourself|adam)|list\s+(?:your\s+)?(?:skills|capabilities|tools))|^\s*help(?:\s+me)?\s*[?.!]*\s*$',re.IGNORECASE)
 _COT_SKIP_CATEGORIES={'greeting','creative','calc_result','time_result','file_result','scan_result','introspect','personal'}
 _COT_GENERIC=('Solve this with hyper-effective problem solving. Show your work concisely:\n'
               '1. RESTATE: in one sentence, what is being asked?\n'
@@ -105,23 +107,32 @@ _EXPLAIN_RE=re.compile(r"\b(?:explain|how\s+(?:do|does|would|can|should)\s+(?:yo
 _HAS_CONCRETE_CALC_RE=re.compile(r"\d+(?:\.\d+)?\s*[+\-*/^]\s*\d|\bsolve\s+for\b|=\s*\?|\bfind\s+(?:the\s+)?(?:value|result|answer)\b|\bcompute\s+\d")
 _FACT_LOOKUP_RE=re.compile(r'^\s*(?:what(?:\'s| is| are| was)|who(?:\'s| is| are| was)|when(?:\'s| is| was)|where(?:\'s| is)|which|tell me (?:the|what|who)|give me the|how many)\b',re.IGNORECASE)
 _NONCODE_CODE_PHRASE=re.compile(r'\b(?:zip|area|postal|promo|coupon|discount|gift|access|error|status|country|dialing|barcode|qr|pin|cheat|redeem|activation|product|reference|booking|confirmation|tracking|swift|routing|morse|color|colour|secret|vault|launch)\s+code\b',re.IGNORECASE)
-def _pick_cot(category:str,message:str)->str:
+_COT_KIND_ON=frozenset(('code','math','debug','design','reasoning','explain'))
+def _cot_kind(category:str,message:str)->str:
     m=message.lower()
     _factlookup=bool(_FACT_LOOKUP_RE.match(message)) or bool(_NONCODE_CODE_PHRASE.search(message))
     _explain=bool(_EXPLAIN_RE.search(message)) and not bool(_HAS_CONCRETE_CALC_RE.search(message))
     _codephrase=not _factlookup and any(k in m for k in ('write a function','write code','implement','how do i write','write a program','code for','algorithm to','python function','javascript function','rust function','make me code','give me code','generate code','create code','make code'))
-    if any(k in m for k in (' debug','debugging','bug','why is my','why does my','why won','not working','broken','error','crash','hang','leak','slow','flak')):return _COT_DEBUG
-    if _codephrase:return _make_code_cot(_detect_code_lang(message))
-    if any(k in m for k in ('design a','design the','architect','how would you build','how to build a','scale to','system to handle','rate limit','queue','pipeline architecture')):return _COT_DESIGN
-    if _explain:return _COT_EXPLAIN
-    if not _factlookup and category=='code':return _make_code_cot(_detect_code_lang(message))
-    if any(k in m for k in ('solve for','calculate','compute the','equation','derivative','integral','probability','optimize','minimize','maximize','prove that','theorem','formula for')):return _COT_MATH
-    if category=='reasoning':return _COT_REASONING
-    return _COT_GENERIC
+    if any(k in m for k in (' debug','debugging','bug','why is my','why does my','why won','not working','broken','error','crash','hang','leak','slow','flak')):return 'debug'
+    if _codephrase:return 'code'
+    if any(k in m for k in ('design a','design the','architect','how would you build','how to build a','scale to','system to handle','rate limit','queue','pipeline architecture')):return 'design'
+    if _explain:return 'explain'
+    if not _factlookup and category=='code':return 'code'
+    if any(k in m for k in ('solve for','calculate','compute the','equation','derivative','integral','probability','optimize','minimize','maximize','prove that','theorem','formula for')):return 'math'
+    if category=='reasoning':return 'reasoning'
+    return 'generic'
+def _pick_cot(category:str,message:str)->str:
+    from amni.serve.prompt_budget import use_compact_prompt,compact_cot
+    kind=_cot_kind(category,message)
+    if use_compact_prompt():return compact_cot(kind)
+    if kind=='code':return _make_code_cot(_detect_code_lang(message))
+    return {'math':_COT_MATH,'debug':_COT_DEBUG,'design':_COT_DESIGN,'reasoning':_COT_REASONING,'explain':_COT_EXPLAIN}.get(kind,_COT_GENERIC)
 def _needs_cot(category:str,message:str)->bool:
     if category in _COT_SKIP_CATEGORIES:return False
     if len(message.split())<4:return False
-    return True
+    if _FACT_LOOKUP_RE.match(message):return False
+    kind=_cot_kind(category,message)
+    return category in _COT_KIND_ON or kind in _COT_KIND_ON
 _PY_BLOCK_RE=re.compile(r'```(?:python|py)?\s*\n(.+?)```',re.DOTALL|re.IGNORECASE)
 _ASSERT_RE=re.compile(r'(?:^|\n)\s*`?(assert\s+[^\n`]+?)`?\s*(?=\n|$)',re.MULTILINE)
 def _extract_python_blocks(text:str)->List[str]:
@@ -315,11 +326,11 @@ class AmniAgent:
             self.scheduler=AdamScheduler(skill_registry=self.skills,adam=self.adam,start_thread=True)
         except Exception as e:print(f'[AmniAgent] AdamScheduler init failed (autonomous jobs disabled): {e}',flush=True);self.scheduler=None
         try:
-            from amni.serve.learning_daemon import LearningDaemon
+            from amni.serve.learning_angel import LearningAngel
             import os as _os_env
             _ld_disabled=bool(_os_env.environ.get('AMNI_NO_LEARNING_DAEMON'))
-            self.learning_daemon=LearningDaemon(adam=self.adam,skill_registry=self.skills,coach_atlas=self.coach_atlas,start_thread=not _ld_disabled,config={'enabled':not _ld_disabled})
-        except Exception as e:print(f'[AmniAgent] LearningDaemon init failed (24/7 learning disabled): {e}',flush=True);self.learning_daemon=None
+            self.learning_daemon=LearningAngel(adam=self.adam,skill_registry=self.skills,coach_atlas=self.coach_atlas,start_thread=not _ld_disabled,config={'enabled':not _ld_disabled})
+        except Exception as e:print(f'[AmniAgent] LearningAngel init failed (24/7 learning disabled): {e}',flush=True);self.learning_daemon=None
         try:
             from amni.serve.memory_bus import MemoryBus
             _al=getattr(self.adam,'adam',None);_lut=getattr(_al,'lut',None)
@@ -448,7 +459,7 @@ class AmniAgent:
         _m=re.search(r"\b(?:top\s+)?news(?:\s+about|\s+on|\s+regarding)?\s+([\w\s\-]{2,60})\??$|\bwhat'?s\s+(?:happening|new)\s+(?:in|with|about)\s+([\w\s\-]{2,60})\??$",msg,re.IGNORECASE)
         if _m and self.skills.has('news'):return ('news',{'query':(_m.group(1) or _m.group(2) or '').strip(' ?.,!')})
         _m=re.search(r"\b(?:stock|share|quote)\s+(?:price\s+)?(?:for|of)?\s*\$?([A-Z]{1,5}(?:[,\s]+[A-Z]{1,5}){0,5})\b",msg,re.IGNORECASE)
-        if _m and self.skills.has('stock'):return ('stock',{'symbols':re.sub(r'\s+',',',_m.group(1).upper())})
+        if _m and self.skills.has('stock') and re.split(r'[,\s]+',_m.group(1))[0].lower() not in _CHART_STOP:return ('stock',{'symbols':re.sub(r'\s+',',',_m.group(1).upper())})
         if self.skills.has('stock'):
             from amni.serve.skills import ticker_intent as _tick
             _ti=_tick(msg)
@@ -573,13 +584,14 @@ class AmniAgent:
         if m and self.skills.has('code_edit'):
             find_m=re.search(r"(?:replace|change|find)\s+[\"'`]([^\"'`]+)[\"'`]\s+(?:with|to)\s+[\"'`]([^\"'`]+)[\"'`]",msg,re.IGNORECASE)
             if find_m:return ('code_edit',{'path':m.group(1),'find':find_m.group(1),'replace':find_m.group(2)})
-        m=_SCAN_RE.search(msg)
-        if m and self.skills.has('scan'):
-            args={'path':m.group(1)}
+        m=_SCAN_RE.search(msg);_sp=m.group(1).rstrip(',!?') if m else '';_kd=_SCAN_KNOWN_RE.search(msg) if m else None
+        _sp=os.path.expanduser(_sp) if _SCAN_PATH_RE.search(_sp) else (str(Path.home()/('' if (_kd.group(1) or _kd.group(2)).lower()=='home' else (_kd.group(1) or _kd.group(2)).capitalize())) if _kd else '')
+        if _sp and self.skills.has('scan'):
+            args={'path':_sp}
             if 'distill' in msg.lower() or 'distilled' in msg.lower():args['distill']=True
             return ('scan',args)
-        m=_SHELL_RE.search(msg)
-        if m and self.skills.has('shell'):return ('shell',{'cmd':m.group(1).strip()})
+        m=_SHELL_RE.search(msg);_cmd=re.sub(r'(?i)\s+(?:in|on|under)\s+(?:my\s+|the\s+)?home(?:\s+(?:dir|directory|folder))?\s*[?.!]*$',' '+str(Path.home()),m.group(1).strip()) if m else ''
+        if m and self.skills.has('shell') and ('`' in m.group(0) or (_cmd.split() or [''])[0].lower() in _SHELL_ALLOW|{x.strip().lower() for x in os.environ.get('AMNI_SHELL_EXTRA_ALLOW','').split(',') if x.strip()}):return ('shell',{'cmd':_cmd})
         try:
             from amni.serve import intent_classifier as _ic_mod
             _ic=_ic_mod._GLOBAL
@@ -596,6 +608,9 @@ class AmniAgent:
         if m and self.skills.has('web'):return ('web',{'query':msg})
         return None
     def _extract_correction(self,prev_q,prev_a,message):
+        cor=ConversationNotes.extract_corrected_answer(message)
+        if cor:return cor
+        if len((message or '').split())<12:return None
         try:
             prompt=f'Prior question: {prev_q}\nMy previous answer: {prev_a}\nUser now says: {message}\nIs the user correcting my previous answer? If yes, give the corrected answer. Output ONLY JSON: {{"is_correction": true or false, "corrected_answer": "one-sentence correct answer or empty"}}'
             r=self.adam.chat_persona(prompt,system='You are a strict JSON extractor. Output ONLY a JSON object, no prose.',max_new_tokens=160,do_sample=False)
@@ -607,34 +622,35 @@ class AmniAgent:
             return (o.get('corrected_answer') or '').strip() if o.get('is_correction') and (o.get('corrected_answer') or '').strip() else None
         except Exception:return None
     def _trading_turn(self,message,conv,brief,t0):
-        from amni.serve.skills import options_command as _optcmd,chart_command as _chcmd,_extract_ticker as _extk,_fmt_options as _optfmt,_CHART_STOP as _stop,ticker_intent as _tick,_TICKER_XSTOP as _xstop
+        from amni.serve.skills import options_command as _optcmd,chart_command as _chcmd,_fmt_options as _optfmt,_CHART_STOP as _stop,ticker_intent as _tick,_TICKER_XSTOP as _xstop
         sid=conv.session_id;persona=self.personas.for_session(sid) if self.use_persona else _PERSONA_PRESETS['neutral']
         if re.search(r"(?i)\b(weather|forecast|temperature|humidity|raining|snowing|umbrella|sunny|cloudy|degrees|celsius|fahrenheit)\b",message) and not re.search(r"(?i)[\$]|\b(option|opt|call|put|strike|spread|chart|ticker|stock|share|azno|p-?term|reversal|calls?|puts?)\b",message):return None
         _oc=_optcmd(message);_ch=_chcmd(message);active=self._active_sym.get(sid)
-        _tr=re.search(r"(?i)\b(buy|sell|bull|bear|bullish|bearish|calls?|puts?|option|opt|opts|signal|reversal|p-?term|target|entry|exit|position|long|longer|short|trade|trading|strike|expiry|spread|hit-?rate|swing|leaps?|scalp|intraday|weekly|chart|plot|graph|ticker|stocks?|shares?|azno|invest|market|price\s+action|overview)\b",message)
+        _tr=re.search(r"(?i)\b(buy|sell|bull|bear|bullish|bearish|calls?|puts?|option|opt|opts|signal|reversal|p-?term|target|entry|exit|position|(?<!how\s)long|longer|short|trade|trading|strike|expiry|spread|hit-?rate|swing|leaps?|scalp|intraday|weekly|chart|plot|graph|ticker|stocks?|shares?|azno|invest|market|price\s+action|overview)\b",message)
         _dollar=re.search(r"\$([A-Za-z]{1,5})\b",message)
         if _PORTF_RE.search(message) and not _dollar and not re.search(r'\b[A-Z]{2,5}\b',message):return None
         _follow=bool(active) and bool(re.search(r"(?i)\b(it|this|that|now|look|looking|think|thoughts?|how'?s\s+(?:it|this|that)|what\s+about|still|update|moving|move|worth|enter|good|bad)\b",message))
         _bw=_BARE_TICK_RE.fullmatch(message.strip())
         _bare=_bw.group(2).upper() if _bw and (_bw.group(1) or _bw.group(2).isupper() or active) and _bw.group(2).upper() not in _xstop and _bw.group(2).lower() not in _stop else None
-        _ti=_tick(message)
-        if not (_oc or _ch or _tr or _dollar or _follow or _ti or _bare):return None
+        _ti=_tick(message);_look=re.search(r"(?i:\bhow(?:'s|\s+is|\s+are))\s+\$?([A-Z]{2,5})\s+(?i:looking|doing|moving|trending|setting\s+up)\b",message);_look=_look if (_look and _look.group(1) not in _xstop and _look.group(1).lower() not in _stop) else None
+        _az=re.search(r"(?i)\b(?:azno|p-?term|tickers?|symbols?|options?|opts?)\b",message);_lo=re.search(r"(?i)\b(?:azno|p-?term|read|signal|chart|options?|opts?|calls?|puts?)\s+(?:on|for|of|about)\s+\$?([a-z]{1,5})\b|\b(?:ticker|symbol)[\s:]+\$?([a-z]{1,5})\b",message) if _az else None;_lo=(_lo.group(1) or _lo.group(2)).upper() if _lo else None;_lo=_lo if (_lo and _lo not in _xstop and _lo.lower() not in _stop) else None
+        if not (_oc or _ch or _tr or _dollar or _follow or _ti or _bare or _look):return None
         want_chart=bool(_ch) or bool(_ti and re.search(r"(?i)\b\d+\s?(?:m|min|h|hr|hour|d|day|w|wk)\b",message)) or bool(re.search(r"(?i)\b(chart|plot|graph|show\s+me|pull\s+up|send)\b",message))
         _overview=bool(re.search(r"(?i)\b(overview|all\s+(?:the\s+)?(?:time\s?frames?|tfs?|horizons?)|multi[\s-]?(?:tf|time|frame)|across\s+(?:time|frames?|horizons?)|short\s+and\s+long|full\s+picture|every\s+time\s?frame|big\s+picture)\b",message))
-        _et=_extk(message);_et=_et if (_et and _et not in _xstop) else None;_up=next((w for w in re.findall(r"\b([A-Z]{2,5})\b",message) if w.lower() not in _stop and w not in _xstop),None);tk=None
+        _up=next((w for w in re.findall(r"\b([A-Z]{2,5})\b",message) if w.lower() not in _stop and w not in _xstop),None);tk=None
         if _dollar:tk=_dollar.group(1).upper()
         elif _bare:tk=_bare
         elif _up:tk=_up
         elif _oc:tk=_oc[0]
         elif _ch and _ch[0]:tk=_ch[0]
-        elif _tr and _et:tk=_et
         elif _ti:tk=_ti[0]
-        elif active:tk=active[0]
-        elif _et:tk=_et
-        if not tk and re.search(r"(?i)\b(meant|mean|correction|actually|ticker|symbol|stocks?|shares?|company)\b",message):
+        elif _lo:tk=_lo
+        elif active and (_follow or _az or (_tr and not re.fullmatch(r"(?i)long|longer|short|intraday|weekly|stocks?|shares?|invest|market|price\s+action|overview",_tr.group(1)))):tk=active[0]
+        if not tk and re.search(r"(?i)\b(meant|mean|correction|actually|ticker|symbol)\b",message):
             for _hm in reversed([_t.get('content') or '' for _t in conv.turns[:-1] if _t.get('role')=='user'][-4:]):
                 _hti=_tick(_hm);_hc=_hti[0] if _hti else next((w for w in re.findall(r'\b([A-Z]{2,5})\b',_hm) if w not in _xstop and w.lower() not in _stop),None)
                 if _hc:tk=_hc;break
+        if not tk and not _az:return None
         if not tk:
             _ask=tone_atlas.wrap("Which ticker are you eyeing? Send me a symbol like TSLA or NVDA and I'll pull the Azno read.",'introspect',persona,seed=message)
             conv.append('assistant',_ask,{'tier':'tier0_azno_ask','persona':persona.name})
@@ -679,9 +695,9 @@ class AmniAgent:
         out={'answer':ans,'tier':_tier,'tokens':_tok,'session_id':sid,'skill_calls':calls,'wall_s':round(time.time()-t0,3),'persona':persona.name,'category':'trading'}
         if imgs:out['images']=imgs
         return out
-    def chat(self,message:str,session_id:Optional[str]=None,use_skills:bool=True,writeback:bool=True,brief:bool=False)->Dict[str,Any]:
+    def chat(self,message:str,session_id:Optional[str]=None,use_skills:bool=True,writeback:bool=True,brief:bool=False,owner:bool=False)->Dict[str,Any]:
         t0=time.time()
-        conv=self.store.get(session_id)
+        conv=self.store.get(session_id);__import__('amni.serve.user_memory',fromlist=['bind']).bind(session=conv.session_id)
         conv.append('user',message)
         if getattr(self,'learning_daemon',None) is not None:
             try:self.learning_daemon.signal_user_activity()
@@ -694,6 +710,9 @@ class AmniAgent:
                     pq,pa=turns[-3].get('content',''),turns[-2].get('content','')
                     cor=self._extract_correction(pq,pa,message) if (pq and pa) else None
                     if cor:
+                        if getattr(self,'notes',None) is not None:
+                            try:self.notes.add_correction(wrong_q=pq,wrong_a=pa,corrected_text=cor,session_id=getattr(conv,'session_id',None))
+                            except Exception:pass
                         _r=bus.record_learning(pq,cor,kind="correction",provenance="user:Anthony",exactness="exact",supersedes=pa)
                         print(f'[AmniAgent] correction captured (stored={_r.get("stored")} recall_ok={_r.get("recall_ok")} homes={_r.get("homes")}) -> {cor[:80]}',flush=True)
                         if not _r.get('recall_ok'):print(f'[AmniAgent] WARN correction verify-after-write did not confirm; wrong answer still suppressed via ledger',flush=True)
@@ -736,12 +755,12 @@ class AmniAgent:
             if det is None:det=self._detect_skill(message)
             if det is not None:
                 name,args=det
-                r=self.skills.call(name,args,ctx={'adam':self.adam,'agent':self,'conv':conv,'store':self.store,'coach_atlas':self.coach_atlas,'personal_atlas':self.personal_atlas,'scheduler':getattr(self,'scheduler',None),'learning_daemon':getattr(self,'learning_daemon',None),'knowledge_graph':getattr(self,'knowledge_graph',None),'task_registry':getattr(self,'task_registry',None),'vision':getattr(self,'vision',None),'file_watcher':getattr(self,'file_watcher',None)})
+                r=self.skills.call(name,args,ctx={'owner':owner,'adam':self.adam,'agent':self,'conv':conv,'store':self.store,'coach_atlas':self.coach_atlas,'personal_atlas':self.personal_atlas,'scheduler':getattr(self,'scheduler',None),'learning_daemon':getattr(self,'learning_daemon',None),'knowledge_graph':getattr(self,'knowledge_graph',None),'task_registry':getattr(self,'task_registry',None),'vision':getattr(self,'vision',None),'file_watcher':getattr(self,'file_watcher',None)})
                 skill_calls.append({'skill':name,'args':args,'result':r.to_dict()})
                 if r.ok:
                     skill_answer=self._format_skill_output(name,r.output)
                     skill_images=list((r.output or {}).get('images') or []) if isinstance(r.output,dict) else []
-                    used_tier=f'tier0_skill_{name}'
+                    used_tier=f'tier0_skill_{name}' if skill_answer is not None else used_tier
                 else:
                     try:
                         from amni.serve.skill_failures import record as _sfrec
@@ -772,12 +791,14 @@ class AmniAgent:
             _tier='tier0_atex_canonical' if _cv is not None else 'tier0_introspect'
             conv.append('assistant',wrapped,{'tier':_tier,'skill_calls':skill_calls,'tokens':0,'persona':persona.name,'category':'introspect'})
             return {'answer':wrapped,'tier':_tier,'tokens':0,'session_id':conv.session_id,'skill_calls':skill_calls,'wall_s':round(time.time()-t0,3),'persona':persona.name,'category':'introspect'}
-        history_pairs=conv.history_pairs(n=12) if len(conv.turns)>1 else []
+        from amni.serve.prompt_budget import history_turns as _hturns
+        _hn=_hturns()
+        history_pairs=conv.history_pairs(n=_hn) if len(conv.turns)>1 else []
         atlas_recall=self.atlas.recall(message,session_id=conv.session_id,k=3,include_global=True) if self.atlas is not None else []
         for r in atlas_recall:
             pair=(r['user'],r['assistant'])
             if pair not in history_pairs:history_pairs=[pair]+history_pairs
-        history_pairs=history_pairs[-12:]
+        history_pairs=history_pairs[-_hn:]
         user_facts=self._extract_user_facts(conv,extra_user_msgs=[r.get('user','') for r in atlas_recall])
         try:
             _bus=getattr(self,'memory_bus',None);_gf=_bus.grounding_fact(message) if _bus is not None else None
@@ -786,14 +807,21 @@ class AmniAgent:
         is_private=detect_personal(message) or conv.has_personal(n=20) or any(r.get('is_personal') for r in atlas_recall)
         category=tone_atlas.classify_intent(message)
         raw_ans='';tier='?';tokens=0
+        try:
+            _bus=getattr(self,'memory_bus',None)
+            if _bus is not None:
+                _lv,_lh,_lc=_bus.learned_override(message)
+                if _lv:raw_ans=_lv;tier=_lh;tokens=0
+        except Exception:pass
         sl=getattr(self.adam,'sem_lut',None)
-        if sl is not None and not history_pairs:
+        if sl is not None and not raw_ans and not is_private:
             try:
                 eff_margin=sl.auto_margin() if hasattr(sl,'auto_margin') else 0.08
                 hit=sl.lookup_soft(message,margin=eff_margin) if hasattr(sl,'lookup_soft') else None
-                if hit:raw_ans=hit;tier='tier1_5_semantic_lesson';tokens=0
+                _bus=getattr(self,'memory_bus',None)
+                if hit and not (_bus is not None and _bus.is_suppressed(hit)):raw_ans=hit;tier='tier1_5_semantic_lesson';tokens=0
             except Exception:pass
-        if not raw_ans and not history_pairs and not is_private:
+        if not raw_ans and not is_private:
             lut=getattr(getattr(self.adam,'adam',None),'lut',None)
             if lut is not None and hasattr(lut,'lookup'):
                 try:
@@ -802,10 +830,7 @@ class AmniAgent:
                 except Exception:pass
         apply_cot=_needs_cot(category,message) and not brief
         cot_scaffold=_pick_cot(category,message) if apply_cot else ''
-        cot_tag={'_COT_CODE':'code','_COT_MATH':'math','_COT_DEBUG':'debug','_COT_DESIGN':'design','_COT_REASONING':'reasoning'}.get(_pick_cot(category,message).split('\n')[0],'generic') if apply_cot else ''
-        if apply_cot:
-            first_line=cot_scaffold.split('\n')[0]
-            cot_tag='code' if 'Code task' in first_line else ('math' if 'Math problem' in first_line else ('debug' if 'Debugging' in first_line else ('design' if 'System design' in first_line else ('reasoning' if 'Reasoning question' in first_line else 'generic'))))
+        cot_tag=_cot_kind(category,message) if apply_cot else ''
         if not raw_ans and persona.name!='Adam' and self.use_persona and hasattr(self.adam,'chat_persona'):
             sys_p=persona.system_prompt(message)
             try:
@@ -909,7 +934,7 @@ class AmniAgent:
             preface=(f'[User facts]\n{facts_block}\n\n' if facts_block else '')+(f'[Prior turns]\n{hist_block}\n\n' if hist_block else '')
             framed=f'{preface}[New Question]\n{message}' if preface else message
             if apply_cot:framed=f'{cot_scaffold}\nQuery: {framed}'
-            effective_writeback=writeback and not is_private and not history_pairs
+            effective_writeback=writeback and not is_private and not detect_personal(message,'egress') and not history_pairs
             fb=self.adam.ask(framed,writeback=effective_writeback)
             raw_ans=fb.get('answer') or '';tier=fb.get('tier','?')+(f'_cot_{cot_tag}' if apply_cot else '');tokens=fb.get('tokens',0)
         wrapped=tone_atlas.wrap(raw_ans,category,persona,seed=message)
@@ -927,7 +952,7 @@ class AmniAgent:
             try:self.atlas.record(conv.session_id,message,wrapped,is_personal=is_private)
             except Exception as e:print(f'[AmniAgent] atlas record failed: {e}',flush=True)
         return {'answer':wrapped,'tier':tier,'tokens':tokens,'session_id':conv.session_id,'skill_calls':skill_calls,'wall_s':round(time.time()-t0,3),'persona':persona.name,'category':category,'is_private':is_private}
-    def _format_skill_output(self,name:str,out:Any)->str:
+    def _format_skill_output(self,name:str,out:Any)->Optional[str]:
         if name=='image_gen':return f"🎨 I couldn't paint that one — {out.get('error')}" if (not isinstance(out,dict) or out.get('error') or not out.get('images')) else (out.get('summary') or f'🎨 generated an image for: {out.get("prompt","your prompt")}')+' — sending it your way!'
         if name=='time':return f'currently {out.get("iso")} local time'
         if name=='calc':return f'{out.get("value")}' if out.get('value') is not None else f'(calc error: {out.get("error")})'
@@ -1154,7 +1179,7 @@ class AmniAgent:
         if isinstance(out,dict) and 'widget' in out:
             _wd=out.get('widget') or {};_t=str(_wd.get('title') or name).strip()
             return out.get('summary') or out.get('text') or out.get('message') or f'Pulled your {_t.lower()} — details are in the card above.'
-        return json.dumps(out,default=str)[:1000]
+        return None if (isinstance(out,dict) and out.get('error')) else json.dumps(out,default=str)[:1000]
     def _introspect_answer(self,persona:Optional[Persona]=None)->str:
         skills=[s['name'] for s in self.list_skills()]
         n=len(self.adam.sem_lut._raw) if hasattr(self.adam,'sem_lut') and self.adam.sem_lut is not None else 0

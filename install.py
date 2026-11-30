@@ -212,6 +212,8 @@ def main():
     init_cmd=[py(),'-m','amni.cli','init','--non-interactive']
     if args.skip_model:init_cmd.append('--skip-model')
     run(init_cmd,env=env)
+    step('Seeding Ami/Adam ATEX knowledge base')
+    run_soft([py(),'-m','amni.serve.kb_tools','seed'],env=env)
     step('6/6 Launching Adam')
     if args.no_launch:
         print(f'  Setup complete. Run: {py()} -m amni.cli serve --port {args.port} --default-persona {args.persona}',flush=True)

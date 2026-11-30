@@ -144,6 +144,9 @@ _MEMORY_RECALL_RE=re.compile(r"\b(?:do\s+you\s+remember(?:\s+what|\s+we|\s+our)|
 _INTROSPECT_NO_WEB_RE=re.compile(r"\b(?:what\s+can\s+you\s+do|what\s+are\s+(?:your|adam'?s?)\s+(?:capabilities|abilities|skills|features|tools)|who\s+are\s+you|what\s+are\s+you|introduce\s+yourself|tell\s+me\s+about\s+(?:yourself|adam)|how\s+do\s+you\s+(?:work|remember|learn)|list\s+(?:your\s+)?(?:skills|capabilities|tools)|hi\b|hello\b|hey\b|sup\b|yo\b|greetings|good\s+(?:morning|evening|afternoon|night)|thank(?:s|\s+you)|thx\b|how\s+are\s+you|how'?s\s+it\s+going)",re.IGNORECASE)
 _NEEDS_FRESH_INFO_RE=re.compile(r"\b(?:weather|forecast|temperature|raining|snowing|sunny|news|headlines|stock\s+price|stocks?|market|exchange\s+rate|crypto|bitcoin|score|game\s+(?:tonight|today|score|result)|sports?|(?:who\s+won|who'?s\s+playing)|election|polls?|current\s+price|today'?s|right\s+now|currently|happening\s+(?:now|today)|recent|latest)\b",re.IGNORECASE)
 _CFG=load_config()
+if _CFG.get('gen_backend'):os.environ.setdefault('AMNI_GEN_BACKEND',str(_CFG['gen_backend']))
+if _CFG.get('active_gguf'):os.environ.setdefault('AMNI_ACTIVE_GGUF',str(_CFG['active_gguf']))
+if _CFG.get('active_ray'):os.environ.setdefault('AMNI_RAY_PACK',str(_CFG['active_ray']))
 def _port_pids(port:int):
     pids=[]
     try:
@@ -226,15 +229,16 @@ def main():
     ap.add_argument('--audit-log',default='logs/agent_skill_calls.jsonl')
     ap.add_argument('--workdir',default=None,help='Primary skill workdir (defaults to cwd). Use --root for additional roots.')
     ap.add_argument('--root',action='append',default=[],help='Additional allowed root for file_*/code_edit/scan/shell. Repeatable.')
-    ap.add_argument('--unrestricted-files',action='store_true',help='Drop workdir gating and allow file ops on ANY drive. Use with care.')
+    ap.add_argument('--unrestricted-files',action='store_true',help='Drop workdir gating and allow file ops on ANY drive. Only honoured with AMNI_UNRESTRICTED_FILES=1 and AMNI_AUTH_TOKEN set.')
     ap.add_argument('--web-restricted',action='store_true',default=bool(os.environ.get('AMNI_WEB_RESTRICTED')),help='Limit web crawler to the 255-domain trusted-source allowlist (Wikipedia, StackOverflow, .gov, .edu, major dev docs and news). Default is unrestricted — any DDG result is fair game.')
     ap.add_argument('--seed',action='store_true',help='seed lessons with default bank if file missing')
-    ap.add_argument('--cors',action='store_true',help='enable permissive CORS for dev')
+    ap.add_argument('--cors',action='store_true',help='enable CORS for localhost origins plus AMNI_CORS_ORIGINS (comma list)')
     ap.add_argument('--persona-bank',default='experiences/personas.json',help='Persona store path (learned personas + per-session map)')
     ap.add_argument('--default-persona',default=None,help='Default persona name (preset or learned). e.g. rikku, yoda, neutral')
     ap.add_argument('--no-persona',action='store_true',help='Disable persona layer entirely (raw Adam responses)')
     args=ap.parse_args();os.environ.setdefault('AMNI_SELF_URL',f'http://127.0.0.1:{args.port}')
-    if not _bake_usable(args.bake):
+    _ray=os.environ.get('AMNI_GEN_BACKEND','').lower()=='ray';args.bake=args.bake or ('bakes/_ray_none' if _ray else None);args.model=args.model or (args.bake if _ray else None)
+    if not _bake_usable(args.bake) and os.environ.get('AMNI_GEN_BACKEND','').lower()!='ray':
         _disc=_discover_bake(args.bake)
         if not _disc:
             print(f'[amni_serve] FATAL: no usable bake found.\n  Tried: {args.bake!r} (auto-scanned $AMNI_BAKE_PATHS, <repo>/bakes, ./bakes, ~/amni-bakes, ~/.amni-ai/bakes — a usable bake dir needs config.json plus manifest.json or bake_manifest.json).\n  Run `python install.py` to fetch the GF(17) bake from Hugging Face, or pass --bake <bake-dir> --model <model-dir>.',flush=True)
@@ -242,7 +246,7 @@ def main():
         print(f'[amni_serve] configured bake {args.bake!r} unusable — auto-discovered usable bake: {_disc}',flush=True)
         if not _bake_usable(args.model):args.model=_disc
         args.bake=_disc
-    if not args.model or not Path(args.model).exists() or not (Path(args.model)/'config.json').exists():
+    if not _ray and (not args.model or not Path(args.model).exists() or not (Path(args.model)/'config.json').exists()):
         if Path(args.bake).exists() and (Path(args.bake)/'config.json').exists():
             print(f'[amni_serve] model dir unset/invalid — using bake as model: {args.bake}',flush=True);args.model=args.bake
         else:
@@ -309,6 +313,9 @@ def main():
             _warmup_state['coding']=True
         _th.Thread(target=_bg_warmup,daemon=True).start()
     else:_warmup_state['done']=True;_warmup_state['coding']=True
+    from amni.serve import serve_policy as _sp,retention as _ret
+    _AUTH_TOKEN=_sp.load_token();args.root,args.unrestricted_files,_uwhy=_sp.resolve_roots(args.root,args.unrestricted_files,_AUTH_TOKEN,args.workdir)
+    if _uwhy:print(f'[amni_serve] {_uwhy}',flush=True)
     skills=default_registry(workdir=args.workdir,roots=args.root,audit_log=args.audit_log,unrestricted=args.unrestricted_files)
     store=ConversationStore(root=args.conv_root)
     personas=PersonaStore(adam=adam,bank_path=args.persona_bank)
@@ -338,33 +345,15 @@ def main():
             try:d=_egress(d) if isinstance(d,str) else d
             except Exception:pass
             return _JR(status_code=exc.status_code,content={'detail':d},headers=getattr(exc,'headers',None))
-    if args.cors:
-        from fastapi.middleware.cors import CORSMiddleware
-        app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
-    _AUTH_TOKEN=(os.environ.get('AMNI_AUTH_TOKEN') or '').strip()
-    if not _AUTH_TOKEN:
-        _atf=(os.environ.get('AMNI_AUTH_TOKEN_FILE') or '').strip()
-        if _atf and Path(_atf).exists():
-            try:_AUTH_TOKEN=Path(_atf).read_text(encoding='utf-8').strip()
-            except Exception:_AUTH_TOKEN=''
+    _pol=_sp.install(app,cors=args.cors,token=_AUTH_TOKEN)
+    print(f'[amni_serve] serve policy: {_pol}',flush=True)
+    _ret.start_background(conv_root=args.conv_root)
     if _AUTH_TOKEN:
-        import hmac as _hmac
-        from fastapi.responses import JSONResponse as _AuthJR
-        _AUTH_OPEN={'/','/unified','/jarvis','/hud','/healthz','/manifest.webmanifest','/sw.js','/favicon.ico'}
-        _AUTH_OPEN_PFX=('/assets/','/icons/')
-        @app.middleware('http')
-        async def _auth_gate(request,call_next):
-            p=request.url.path
-            if request.method=='OPTIONS' or p in _AUTH_OPEN or any(p.startswith(x) for x in _AUTH_OPEN_PFX):return await call_next(request)
-            t=request.headers.get('x-amni-token','')
-            if not t:
-                _h=request.headers.get('authorization','')
-                if _h[:7].lower()=='bearer ':t=_h[7:].strip()
-            if not t:t=request.query_params.get('token','') or request.cookies.get('amni_token','')
-            if t and _hmac.compare_digest(t,_AUTH_TOKEN):return await call_next(request)
-            return _AuthJR(status_code=401,content={'error':'unauthorized','auth_required':True,'hint':'Adam access token required (X-Amni-Token header, ?token=, or amni_token cookie).'})
         print('[amni_serve] AUTH GATE ON — token required for everything but the app shell + /healthz',flush=True)
-    else:print('[amni_serve] auth gate OFF — set AMNI_AUTH_TOKEN before exposing Adam beyond localhost (it can run shell/file/PC ops)',flush=True)
+    else:
+        _bind=str(getattr(args,'host',DEFAULT_HOST) or DEFAULT_HOST)
+        if _bind not in ('127.0.0.1','localhost','::1') and os.environ.get('AMNI_ALLOW_INSECURE_BIND','0')!='1':raise SystemExit(f'[amni_serve] refusing to bind {_bind} without AMNI_AUTH_TOKEN (set AMNI_ALLOW_INSECURE_BIND=1 to override)')
+        print('[amni_serve] auth gate OFF — localhost-only posture',flush=True)
     class ChatRequest(BaseModel):
         message:str
         session_id:Optional[str]=None
@@ -388,7 +377,7 @@ def main():
         if len(req.message or '')>_MAX_INPUT_CHARS:raise HTTPException(status_code=413,detail=f'message too large ({len(req.message)} chars > {_MAX_INPUT_CHARS}); split it up')
         if req.client_lat is not None:agent._client_lat=req.client_lat
         if req.client_lon is not None:agent._client_lon=req.client_lon
-        try:return agent.chat(req.message,session_id=req.session_id,use_skills=req.use_skills,writeback=req.writeback)
+        try:return agent.chat(req.message,session_id=req.session_id,use_skills=req.use_skills,writeback=req.writeback,owner=True)
         finally:agent._client_lat=None;agent._client_lon=None
     @app.post('/chat/stream')
     async def chat_stream(req:ChatRequest,request:Request):
@@ -473,7 +462,13 @@ def main():
                 try:agent.profile.update_from_message(req.message)
                 except Exception as _pe:print(f'[amni_serve] /chat/stream profile update failed: {_pe}',flush=True)
             if getattr(agent,'notes',None) is not None and prior_a and ConversationNotes.is_correction(req.message):
-                try:agent.notes.add_correction(wrong_q=prior_q,wrong_a=prior_a,corrected_text=req.message,session_id=conv.session_id)
+                try:
+                    _cor=ConversationNotes.extract_corrected_answer(req.message) or req.message
+                    agent.notes.add_correction(wrong_q=prior_q,wrong_a=prior_a,corrected_text=_cor,session_id=conv.session_id)
+                    _bus=getattr(agent,'memory_bus',None)
+                    if _bus is not None and prior_q and _cor:
+                        _bus.record_learning(prior_q,_cor,kind='correction',provenance='user:Anthony',exactness='exact',supersedes=prior_a)
+                    yield f'event: learned\ndata: {_json.dumps({"q":(prior_q or "")[:160],"answer":_cor[:200]})}\n\n'
                 except Exception as _ce:print(f'[amni_serve] /chat/stream correction capture failed: {_ce}',flush=True)
             _skill_match=agent._detect_skill(req.message) if hasattr(agent,'_detect_skill') else None
             if _skill_match:
@@ -484,9 +479,8 @@ def main():
                 _sk_persona=agent.personas.for_session(conv.session_id) if agent.use_persona else None
                 _sk_persona_name=_sk_persona.name if _sk_persona else 'Adam'
                 try:
-                    _sr=skills.call(_sname,_sargs,ctx={'adam':adam,'conv':conv})
-                    if _sr.ok:
-                        _formatted=agent._format_skill_output(_sname,_sr.output)
+                    _sr=skills.call(_sname,_sargs,ctx={'owner':True,'adam':adam,'conv':conv})
+                    if _sr.ok and (_formatted:=agent._format_skill_output(_sname,_sr.output)) is not None:
                         _sk_cat=tone_atlas.classify_intent(req.message,skill_used=_sname) if hasattr(tone_atlas,'classify_intent') else 'factual'
                         _wrapped=tone_atlas.wrap(_formatted,_sk_cat,_sk_persona,seed=req.message) if _sk_persona and hasattr(tone_atlas,'wrap') else _formatted
                         yield f'event: meta\ndata: {_json.dumps({"session_id":conv.session_id,"persona":_sk_persona_name,"skill":_sname,"category":_sk_cat})}\n\n'
@@ -495,7 +489,7 @@ def main():
                         for ch in [_wrapped[i:i+48] for i in range(0,len(_wrapped),48)]:yield f'event: token\ndata: {_json.dumps(ch)}\n\n'
                         conv.append('assistant',_wrapped,{'tier':f'tier0_skill_{_sname}','persona':_sk_persona_name,'category':_sk_cat,'skill':_sname})
                         yield f'event: done\ndata: {_json.dumps({"tier":f"tier0_skill_{_sname}","wall_s":round(time.time()-t0,3),"persona":_sk_persona_name})}\n\n';return
-                    else:
+                    elif not _sr.ok:
                         _err=str(getattr(_sr,'error','') or 'no data returned')
                         _emsg=f"I tried the **{_sname}** skill but it couldn't return live data ({_err}). I won't make up values — please retry, or check the STATUS panel's skill-failures."
                         yield f'event: meta\ndata: {_json.dumps({"session_id":conv.session_id,"persona":_sk_persona_name,"skill":_sname,"skill_error":True})}\n\n'
@@ -524,10 +518,11 @@ def main():
                 yield f'event: disambiguate\ndata: {_json.dumps({"reason":"I answered from what I know — want me to check the web for the latest instead?","options":[{"label":"\U0001F310 Search the web","send":"search the web for: "+req.message[:200]}]})}\n\n'
             _profile_authoritative=(_intent_label=='profile_about_me') or bool(_PROFILE_AUTHORITATIVE_RE.search(req.message))
             _memory_recall=(_intent_label=='memory_recall') or bool(_MEMORY_RECALL_RE.search(req.message))
-            apply_cot=_needs_cot(category,req.message) and persona and persona.name!='Adam'
+            apply_cot=_needs_cot(category,req.message) and persona and persona.name!='Adam' and os.environ.get('AMNI_GEN_BACKEND','').lower()!='ray'
             if _profile_authoritative or _memory_recall:apply_cot=False
             from amni.serve.conversation import detect_personal as _dp
-            _hist_n=int(os.environ.get('AMNI_HISTORY_TURNS','12'))
+            from amni.serve.prompt_budget import history_turns as _hturns,use_compact_prompt as _ucp
+            _hist_n=_hturns()
             history_pairs=conv.history_pairs(n=_hist_n) if len(conv.turns)>1 else []
             _skip_atlas=_profile_authoritative or _memory_recall or (_intent_label=='introspection') or (_intent_label=='math_calc')
             atlas_recall=[] if _skip_atlas else (agent.atlas.recall(req.message,session_id=conv.session_id,k=3,include_global=True) if getattr(agent,'atlas',None) is not None else [])
@@ -536,12 +531,15 @@ def main():
                 if pair[0] and pair[1] and pair not in history_pairs:history_pairs=[pair]+history_pairs
             history_pairs=history_pairs[-_hist_n:]
             user_facts=agent._extract_user_facts(conv,extra_user_msgs=[r.get('user','') for r in atlas_recall],profile_only=(_intent_label=='profile_about_me')) if hasattr(agent,'_extract_user_facts') else []
-            user_facts=['The current local date and time is '+time.strftime('%A, %B %d, %Y at %I:%M %p',time.localtime())+'. Use this exact value for any date, time, "today", "now", or current-year reasoning — never guess or invent a date. For live system stats (CPU/memory/disk) or weather, rely on the tool widgets, never fabricate numbers.']+user_facts
-            is_private=_dp(req.message) or conv.has_personal(n=20) or any(r.get('is_personal') for r in atlas_recall)
+            if _ucp():
+                user_facts=['Local now: '+time.strftime('%A, %B %d, %Y %I:%M %p',time.localtime())+'.']+user_facts
+            else:
+                user_facts=['The current local date and time is '+time.strftime('%A, %B %d, %Y at %I:%M %p',time.localtime())+'. Use this exact value for any date, time, "today", "now", or current-year reasoning — never guess or invent a date. For live system stats (CPU/memory/disk) or weather, rely on the tool widgets, never fabricate numbers.']+user_facts
+            is_private=_dp(req.message) or conv.has_personal(n=20) or any(r.get('is_personal') for r in atlas_recall);_egress_private=is_private or _dp(req.message,'egress')
             try:_doc_facts=__import__('amni.serve.docread',fromlist=['facts']).facts(conv.session_id,req.message)
             except Exception as _dre:_doc_facts=[];print(f'[serve] docread skipped: {_dre}',flush=True)
             if _doc_facts:
-                user_facts=user_facts[:1]+_doc_facts+user_facts[1:];is_private=True
+                user_facts=user_facts[:1]+_doc_facts+user_facts[1:];is_private=True;_egress_private=True
                 yield f'event: doc_grounding\ndata: {_json.dumps({"passages":len(_doc_facts)})}\n\n'
             sl=getattr(adam,'sem_lut',None)
             _has_correction=False
@@ -550,7 +548,7 @@ def main():
             try:
                 _is_fresh=(_intent_label=='needs_fresh_info') or bool(_NEEDS_FRESH_INFO_RE.search(req.message)) or bool(_RESEARCH_WEB_RE.search(req.message))
                 _is_introsp=(_intent_label in ('greeting','introspection')) or bool(_INTROSPECT_NO_WEB_RE.search(req.message))
-                if (not is_private) and skills.has('web') and _is_fresh and not _is_introsp:
+                if (not _egress_private) and skills.has('web') and _is_fresh and not _is_introsp:
                     _enriched_pre=_enrich_web_query(req.message,conv,getattr(agent,'profile',None))
                     yield f'event: status\ndata: {_json.dumps({"stage":"web"})}\n\n'
                     yield f'event: web_lookup\ndata: {_json.dumps({"trigger":"pre_fetch","query":_enriched_pre[:200],"enriched_from":req.message[:80]})}\n\n'
@@ -568,6 +566,16 @@ def main():
                             yield f'event: web_supplement_done\ndata: {_json.dumps({"chars":len(_pw_ans),"sources_n":len(_pw_srcs),"phase":"pre_fetch"})}\n\n'
             except Exception as _pwe:print(f'[serve] pre-web error: {_pwe}',flush=True)
             try:
+                _bus=getattr(agent,'memory_bus',None)
+                if _bus is not None and not _profile_authoritative and not _memory_recall and not _persona_query and not is_private:
+                    _lv,_lh,_lc=_bus.learned_override(req.message)
+                    if _lv and not _pre_web_supplemented:
+                        _bump('lut_hits')
+                        for ch in [_lv[i:i+48] for i in range(0,len(_lv),48)]:yield f'event: token\ndata: {_json.dumps(ch)}\n\n'
+                        conv.append('assistant',_lv,{'tier':_lh,'persona':persona_name,'category':category})
+                        yield f'event: done\ndata: {_json.dumps({"tier":_lh,"wall_s":round(time.time()-t0,3)})}\n\n';return
+            except Exception as _lre:print(f'[amni_serve] learned override skipped: {_lre}',flush=True)
+            try:
                 if getattr(agent,'notes',None) is not None:
                     _msg_norm=req.message.strip().lower()
                     for _c in (agent.notes.data.get('corrections') or [])[-20:]:
@@ -575,7 +583,7 @@ def main():
             except Exception:_has_correction=False
             try:
                 eff=sl.auto_margin() if sl and hasattr(sl,'auto_margin') else 0.08
-                hit=sl.lookup_soft(req.message,margin=eff) if (sl and hasattr(sl,'lookup_soft') and not history_pairs and not is_private and not _has_correction and not _profile_authoritative and not _memory_recall and not _persona_query) else None
+                hit=sl.lookup_soft(req.message,margin=eff) if (sl and hasattr(sl,'lookup_soft') and not is_private and not _has_correction and not _profile_authoritative and not _memory_recall and not _persona_query) else None
             except Exception:hit=None
             if hit is None and sl is not None and hasattr(sl,'lookup_soft') and os.environ.get('AMNI_FEDERATION_ONDEMAND','1')!='0' and not is_private and not _memory_recall and not _profile_authoritative and not _persona_query:
                 try:
@@ -614,7 +622,7 @@ def main():
                 with open(_ppf,'a',encoding='utf-8') as _ppfh:_ppfh.write(_ppj.dumps({'ts':time.time(),'to_gen_ms':round((time.time()-t0)*1000,1),'facts_n':len(user_facts),'hist_n':len(history_pairs),'pre_web':bool(_pre_web_supplemented),'cot':bool(apply_cot),'cat':category})+'\n')
             except Exception:pass
             yield f'event: status\ndata: {_json.dumps({"stage":"reasoning" if apply_cot else "writing"})}\n\n'
-            _genstream=adam.chat_persona_stream(req.message,system=sys_p,history=history_pairs,facts=user_facts,is_private=is_private,max_new_tokens=max_new,do_sample=True)
+            _genstream=__import__('amni.serve.user_memory',fromlist=['bound']).bound(adam.chat_persona_stream(req.message,system=sys_p,history=history_pairs,facts=user_facts,is_private=is_private,max_new_tokens=max_new,do_sample=True),request.headers.get('x-amni-user') or None,conv.session_id)
             try:
                 for chunk in _genstream:
                     full.append(chunk);_out_bytes+=len(chunk.encode('utf-8') if isinstance(chunk,str) else chunk)
@@ -763,7 +771,7 @@ def main():
                         except Exception as e:yield f'event: exec\ndata: {_json.dumps({"error":_egress(str(e))})}\n\n'
             _introspect_no_web=(_intent_label in ('greeting','introspection')) or bool(_INTROSPECT_NO_WEB_RE.search(req.message))
             _needs_fresh_info=(_intent_label=='needs_fresh_info') or bool(_NEEDS_FRESH_INFO_RE.search(req.message)) or bool(_RESEARCH_WEB_RE.search(req.message))
-            if (not is_private) and skills.has('web') and not _memory_recall and not _profile_authoritative and not _introspect_no_web and not _pre_web_supplemented and (raw_final or final) and _UNCERTAIN_RE.search(raw_final or final or ''):
+            if (not _egress_private) and skills.has('web') and not _memory_recall and not _profile_authoritative and not _introspect_no_web and not _pre_web_supplemented and (raw_final or final) and _UNCERTAIN_RE.search(raw_final or final or ''):
                 _enriched_q=_enrich_web_query(req.message,conv,getattr(agent,'profile',None))
                 if len(_enriched_q.split())<4:
                     yield f'event: web_supplement_skipped\ndata: {_json.dumps({"reason":"query too vague even after enrichment","query":_enriched_q})}\n\n'
@@ -790,7 +798,7 @@ def main():
             if getattr(agent,'atlas',None) is not None and final and final.strip():
                 try:agent.atlas.record(conv.session_id,req.message,final,is_personal=is_private)
                 except Exception as _re:print(f'[amni_serve] /chat/stream atlas record failed: {_re}',flush=True)
-            if (not is_private) and (not history_pairs) and final and len(final.strip())>=20 and category not in ('greeting','introspect') and 'block' not in tier_final and '_promoted' not in tier_final:
+            if (not _egress_private) and (not history_pairs) and final and len(final.strip())>=20 and category not in ('greeting','introspect') and 'block' not in tier_final and '_promoted' not in tier_final:
                 try:adam.teach(req.message,final)
                 except Exception as _te:print(f'[amni_serve] /chat/stream lesson writeback failed: {_te}',flush=True)
             yield f'event: done\ndata: {_json.dumps({"tier":tier_final,"wall_s":round(time.time()-t0,3),"persona":persona_name,"category":category})}\n\n'
@@ -804,7 +812,7 @@ def main():
         if len(req.question or '')+len(req.answer or '')>_MAX_INPUT_CHARS:raise HTTPException(status_code=413,detail=f'teach payload too large (>{_MAX_INPUT_CHARS} chars)')
         try:
             from amni.serve.conversation import detect_personal as _dp
-            if _dp(req.question) or _dp(req.answer):
+            if _dp(req.question,'egress') or _dp(req.answer,'egress'):
                 return {'taught':False,'rejected':'personal/PII detected — lessons are PTEX-stored and federation-eligible, so personal data must not enter. Keep it in a local session instead.'}
         except Exception:pass
         _bus=getattr(agent,'memory_bus',None)
@@ -913,7 +921,43 @@ def main():
         gated=_iter_counters['quality_gated'] or 0
         tests_total=_iter_counters['tests_passed']+_iter_counters['tests_failed']
         base['iter_rates']={'perturb_success_rate':round(total_perturb/attempted,3),'quality_gate_fire_rate':round(gated/max(promoted+gated,1),3),'tests_pass_rate':round(_iter_counters['tests_passed']/max(tests_total,1),3),'hint_inject_rate':round(_iter_counters['hint_injected']/max(_iter_counters['perturb_attempted'],1),3)}
+        try:
+            from amni.inference.gguf_catalog import status as _gs
+            from amni.serve.gguf_runtime import health as _gh,backend_name as _bn
+            base['model']={'backend':_bn(),'gguf':_gs(),'runtime':_gh()}
+        except Exception:pass
         return base
+    @app.get('/models')
+    def list_models():
+        from amni.inference.gguf_catalog import status as _gs
+        from amni.serve.gguf_runtime import health as _gh,backend_name as _bn
+        from amni.utils.model_resolver import model_roster,active_model_name
+        return {'active':active_model_name(),'backend':_bn(),'runtime':_gh(),'gguf':_gs(),'roster':model_roster()}
+    class _ActivateReq(BaseModel):
+        id:Optional[str]=None
+        path:Optional[str]=None
+        backend:str='gguf'
+        model:str='qwen38-27b-aggressive'
+    @app.post('/models/activate')
+    def activate_model(req:_ActivateReq):
+        from amni.inference.gguf_catalog import list_ggufs
+        from amni.serve.gguf_runtime import activate,RAY_MODEL
+        path=req.path
+        if not path and req.id:
+            hit=next((m for m in list_ggufs() if m['id']==req.id),None)
+            if hit is None:raise HTTPException(status_code=404,detail=f'unknown model {req.id!r}')
+            path=hit['path']
+        path=path or (__import__('amni.compute.ray_field',fromlist=['DEFAULT_PACK']).DEFAULT_PACK if req.backend=='ray' else None)
+        model=req.model if req.backend!='ray' or req.model!='qwen38-27b-aggressive' else RAY_MODEL
+        if not path:raise HTTPException(status_code=400,detail='need id or path')
+        if req.backend=='bake':
+            os.environ['AMNI_GEN_BACKEND']='bake'
+            try:
+                from amni.bootstrap import load_config,save_config
+                cfg=load_config();cfg['gen_backend']='bake';save_config(cfg)
+            except Exception:pass
+            return {'ok':True,'backend':'bake','path':path}
+        return activate(path,backend=req.backend,model=model)
     @app.get('/stats/iter')
     def stats_iter():return dict(_iter_counters)
     @app.post('/stats/iter/reset')
@@ -934,7 +978,13 @@ def main():
         if _HUD_PATH.exists():return HTMLResponse(_HUD_PATH.read_text(encoding='utf-8'))
         return HTMLResponse(f'<html><body style="font-family:system-ui;padding:40px;background:#0a0a14;color:#e2e8f0"><h1>Adam</h1><p>HUD file not found at <code>{_HUD_PATH}</code>.</p></body></html>',status_code=200)
     @app.get('/healthz')
-    def health():return {'status':'ok','lessons_n':len(adam.sem_lut._raw),'skills_n':len(skills.list_skills()),'version':APP_VERSION,'warmup':_warmup_state,'auth_required':bool(_AUTH_TOKEN)}
+    def health():
+        _m={'backend':os.environ.get('AMNI_GEN_BACKEND','bake'),'gguf':os.environ.get('AMNI_ACTIVE_GGUF') or ''}
+        try:
+            from amni.inference.gguf_catalog import status as _gs
+            _m['gguf_catalog']=_gs()
+        except Exception:pass
+        return {'status':'ok','lessons_n':len(adam.sem_lut._raw),'skills_n':len(skills.list_skills()),'version':APP_VERSION,'warmup':_warmup_state,'auth_required':bool(_AUTH_TOKEN),'model':_m}
     @app.get('/manifest.webmanifest')
     def _pwa_manifest():
         from fastapi.responses import JSONResponse as _MJR
@@ -964,6 +1014,7 @@ def main():
         return {'ok':True,'branch':branch,'behind':nb,'ahead':na,'current':cur_sha,'remote':rem_sha,'update_available':nb>0,'dirty':bool((dirty.stdout or '').strip()) if dirty else False,'incoming':[l for l in (log.stdout or '').splitlines() if l][:5],'fetch_ok':bool(fetch and fetch.returncode==0),'version':APP_VERSION}
     @app.post('/update/apply')
     def _update_apply():
+        if os.environ.get('AMNI_ALLOW_UPDATE_APPLY','0')!='1':return {'ok':False,'error':'update/apply disabled; set AMNI_ALLOW_UPDATE_APPLY=1 (and run with auth) to enable'}
         head=_git('rev-parse','--abbrev-ref','HEAD')
         if head is None or head.returncode!=0:return {'ok':False,'error':'not a git repo or git unavailable'}
         branch=(head.stdout or '').strip() or 'main'
@@ -1101,7 +1152,7 @@ def main():
     def list_skills():return {'skills':skills.list_skills()}
     @app.post('/skills/{name}')
     def call_skill(name:str,req:SkillRequest):
-        r=skills.call(name,req.args,ctx={'adam':adam,'agent':agent,'personas':personas,'store':store,'conv':None,'coach_atlas':getattr(agent,'coach_atlas',None),'personal_atlas':getattr(agent,'personal_atlas',None),'scheduler':getattr(agent,'scheduler',None),'learning_daemon':getattr(agent,'learning_daemon',None),'knowledge_graph':getattr(agent,'knowledge_graph',None),'task_registry':getattr(agent,'task_registry',None),'vision':getattr(agent,'vision',None),'file_watcher':getattr(agent,'file_watcher',None)})
+        r=skills.call(name,req.args,ctx={'owner':True,'adam':adam,'agent':agent,'personas':personas,'store':store,'conv':None,'coach_atlas':getattr(agent,'coach_atlas',None),'personal_atlas':getattr(agent,'personal_atlas',None),'scheduler':getattr(agent,'scheduler',None),'learning_daemon':getattr(agent,'learning_daemon',None),'knowledge_graph':getattr(agent,'knowledge_graph',None),'task_registry':getattr(agent,'task_registry',None),'vision':getattr(agent,'vision',None),'file_watcher':getattr(agent,'file_watcher',None)})
         if not r.ok:raise HTTPException(status_code=400,detail=r.to_dict())
         return r.to_dict()
     import re as _re_sid

@@ -1,7 +1,7 @@
 import os;
 import json;
-import store;
-import dream;
+import .store;
+import .dream;
 namespace harness;
 struct Prof { name byte[>..], family byte[>..], fmt byte[>..], layout byte[>..], steps int }
 fn low(s const byte[:]) byte[>..] { var o byte[>..] = []; for c in s { o.push(if c >= 'A' && c <= 'Z' { (c as int + 32) as! byte } else { c }); } o }

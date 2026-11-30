@@ -1,0 +1,12 @@
+# Haven angels: native tool calling (v1)
+- [x] Reproduce: Adam answers live-fact questions from memory and refuses Havoc follow-ups ("I don't have a GUI", "ask me to build something real").
+- [x] Rule out slot KV restore, context checkpoints and the bonsai9b-amni-v1 LoRA (identical temp-0 output; same tool-decision scores with LoRA on and off).
+- [x] Root cause: the plain-text `{"tool":..,"arg":..}` protocol in the system prompt is never chosen by Ternary Bonsai 2 9B; the chat template's own `<tool_call>` format is.
+- [x] A/B on real Haven questions: tool decisions 6/16 with the JSON protocol, 10/16 with native tools.
+- [x] `helium/env/tools.gold` -> `env/tools.amni`: `tool_specs`, `native_call`, `drop_calls`, `is_command`, `bot_in_game`, `game_hist`, `is_handle`.
+- [x] `helium/tools_test.gold` -> `tools_test.amni`: 15/15.
+- [x] `env/base.amni`: `tex_render`/`tex_open` render the tools block into the disk-cached prefix.
+- [x] `haven_angel.amni`: native tool specs, `<tool_response>` results, call stripping before reply cleanup, `[^{<]` grammar for answer-only steps, game follow-ups detected from the bot's own recent commands, people list limited to real handles, positive wording in place of "ask something real".
+- [x] Replay scenarios for the Havoc net-worth follow-ups and Helium hello world.
+- [x] Replay on the test server: 12/12 runs clean (0 off topic, 0 forbidden, 0 JSON leaks); all Havoc follow-ups call act; live-fact questions call web_search.
+- [x] Deploy to adam-angel and ami-angel.

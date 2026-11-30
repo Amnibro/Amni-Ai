@@ -1,0 +1,306 @@
+=== -53d61853ab556f19
+import os;
+import binary;
+import gfx.zlib;
+namespace sphere;
+=== 2f3894988d746e60
+let WORD_SLOTS = 524288;
+let COUNT_SLOTS = 262144;
+var load_tried bool = false;
+var load_ok bool = false;
+var word_key u32[>..];
+var word_val i32[>..];
+var px f32[>..];
+var py f32[>..];
+var pz f32[>..];
+var cells i32[>..];
+var tan_src i32[>..];
+var tan_dst i32[>..];
+var count_key u32[>..];
+var count_val int[>..];
+fn word_slot(h int) int {
+	var s = h % WORD_SLOTS;
+	while word_val[s] >= 0 && (word_key[s] as int) != h { s = (s + 1) % WORD_SLOTS; }
+	s
+}
+fn count_slot(h int) int {
+	var s = h % COUNT_SLOTS;
+	while count_val[s] >= 0 && (count_key[s] as int) != h { s = (s + 1) % COUNT_SLOTS; }
+	s
+}
+=== -1ddc423f54fb916
+fn whash(w const byte[:]) int {
+	var h = 0;
+	for c in w { h = (h * 83492791 + (c as int) + 1) & 4294967295; }
+	h
+}
+=== -156b21a6cc8b1ba1
+fn le(b const byte[:], at int, n int) int {
+	var v = 0;
+	for i in n { v = v | ((b[at + i] as int) << (8 * i)); }
+	v
+}
+fn npy_data(npy const byte[:], out byte[>..]&) bool {
+	if npy.len < 10 { return false; }
+	let major = npy[6] as int;
+	var start = 0;
+	if major == 1 {
+		start = 10 + le(npy, 8, 2);
+	} else if (major == 2 || major == 3) && npy.len >= 12 {
+		start = 12 + le(npy, 8, 4);
+	} else {
+		return false;
+	}
+	if start > npy.len { return false; }
+	out.append(npy[start..npy.len]);
+	return true;
+}
+fn npz_entry(zip const byte[:], name const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var at = 0;
+	while at + 30 <= zip.len && zip[at] == 'P' && zip[at + 1] == 'K' && zip[at + 2] == 3 && zip[at + 3] == 4 {
+		let method = le(zip, at + 8, 2);
+		var csize = le(zip, at + 18, 4);
+		var usize = le(zip, at + 22, 4);
+		let name_len = le(zip, at + 26, 2);
+		let extra_len = le(zip, at + 28, 2);
+		let extra = at + 30 + name_len;
+		let data = extra + extra_len;
+		if data > zip.len { return false; }
+		if csize == 4294967295 {
+			var p = extra;
+			while p + 4 <= data {
+				let id = le(zip, p, 2);
+				let size = le(zip, p + 2, 2);
+				if id == 1 && size >= 16 && p + 20 <= data {
+					usize = le(zip, p + 4, 8);
+					csize = le(zip, p + 12, 8);
+					break;
+				}
+				p += 4 + size;
+			}
+		}
+		if csize < 0 || csize > zip.len - data { return false; }
+		if zip[at + 30..extra] == name {
+			if method == 0 { return npy_data(zip[data..data + csize], out); }
+			if method != 8 { return false; }
+			var raw byte[>..] = [];
+			if !zlib::inflate_raw(zip[data..data + csize], raw) || raw.len != usize { return false; }
+			return npy_data(raw[..], out);
+		}
+		at = data + csize;
+	}
+	return false;
+}
+=== -6bb98147ac758ad0
+import math;
+fn env_var(name const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var all byte[>..] = [];
+	if !read_file("/proc/self/environ", all) { return false; }
+	var start = 0;
+	for i in all.len + 1 {
+		if i == all.len || all[i] == 0 {
+			let entry = all[start..i];
+			if entry.len > name.len && entry[name.len] == '=' && entry[0..name.len] == name {
+				out.append(entry[name.len + 1..entry.len]);
+				return true;
+			}
+			start = i + 1;
+		}
+	}
+	return false;
+}
+fn le_f32(b const byte[:], at int) real {
+	let u = le(b, at, 4);
+	let e = (u >> 23) & 255;
+	let m = u & 8388607;
+	let mag = if e == 0 { (m as real) * pow(2.0, -149.0) } else { ((m + 8388608) as real) * pow(2.0, (e - 150) as real) };
+	if u >= 2147483648 { -mag } else { mag }
+}
+fn load_counts(path const byte[:]) {
+	count_key.resize(COUNT_SLOTS, 0);
+	count_val.resize(COUNT_SLOTS, -1);
+	var zip byte[>..] = [];
+	if !read_file(path, zip) { return; }
+	var hashes byte[>..] = [];
+	var counts byte[>..] = [];
+	if !npz_entry(zip[..], "word_hash.npy", hashes) { return; }
+	if !npz_entry(zip[..], "counts.npy", counts) { return; }
+	let n = min(hashes.len / 4, counts.len / 8);
+	for i in n {
+		let h = le(hashes[..], 4 * i, 4);
+		let s = count_slot(h);
+		count_key[s] = h as u32;
+		count_val[s] = le(counts[..], 8 * i, 8);
+	}
+}
+fn load_sphere() bool {
+	let began = clock();
+	var path byte[>..] = [];
+	if !env_var("AMI_SPHERE", path) || path.len == 0 {
+		path.clear();
+		var home byte[>..] = [];
+		env_var("HOME", home);
+		path.append(home[..]);
+		path.append("/ai/Amni-Ai/data/concepts/sphere.npz");
+	}
+	var cooc byte[>..] = [];
+	if !env_var("AMI_COOC", cooc) || cooc.len == 0 {
+		cooc.clear();
+		var cut = 0;
+		for i in path.len { if path[i] == '/' { cut = i + 1; } }
+		cooc.append(path[0..cut]);
+		cooc.append("cooc_graph.npz");
+	}
+	var zip byte[>..] = [];
+	if !read_file(path[..], zip) { return false; }
+	var hashes byte[>..] = [];
+	var nodes byte[>..] = [];
+	var xyz byte[>..] = [];
+	var cell_ids byte[>..] = [];
+	var srcs byte[>..] = [];
+	var dsts byte[>..] = [];
+	if !npz_entry(zip[..], "word_hash.npy", hashes) { return false; }
+	if !npz_entry(zip[..], "word_node.npy", nodes) { return false; }
+	if !npz_entry(zip[..], "xyz.npy", xyz) { return false; }
+	if !npz_entry(zip[..], "cell_id_1024.npy", cell_ids) { return false; }
+	if !npz_entry(zip[..], "tangent_src.npy", srcs) { return false; }
+	if !npz_entry(zip[..], "tangent_dst_gf.npy", dsts) { return false; }
+	let words_total = hashes.len / 4;
+	if nodes.len / 4 != words_total { return false; }
+	word_key.resize(WORD_SLOTS, 0);
+	word_val.resize(WORD_SLOTS, -1);
+	for i in words_total {
+		let h = le(hashes[..], 4 * i, 4);
+		let s = word_slot(h);
+		word_key[s] = h as u32;
+		word_val[s] = le(nodes[..], 4 * i, 4) as! i32;
+	}
+	let node_total = xyz.len / 12;
+	for i in node_total {
+		let x = le_f32(xyz[..], 12 * i);
+		let y = le_f32(xyz[..], 12 * i + 4);
+		let z = le_f32(xyz[..], 12 * i + 8);
+		let length = sqrt(x * x + y * y + z * z);
+		let scale = if length > 0.0 { 1.0 / length } else { 0.0 };
+		px.push((x * scale) as f32);
+		py.push((y * scale) as f32);
+		pz.push((z * scale) as f32);
+	}
+	for i in cell_ids.len / 4 { cells.push(le(cell_ids[..], 4 * i, 4) as! i32); }
+	let tangent_total = min(srcs.len / 4, dsts.len / 6);
+	var keys int[>..] = [];
+	for i in tangent_total {
+		var dst = 0;
+		var place = 1;
+		for k in 6 {
+			dst += (dsts[6 * i + k] as int) * place;
+			place *= 17;
+		}
+		keys.push((le(srcs[..], 4 * i, 4) << 32) | dst);
+	}
+	sort(keys[..]);
+	for key in keys {
+		tan_src.push((key >> 32) as! i32);
+		tan_dst.push((key & 4294967295) as! i32);
+	}
+	load_counts(cooc[..]);
+	var line byte[>..] = [];
+	format(line, "sphere: ", words_total, " words, ", node_total, " nodes, ", tangent_total, " tangents, ", clock() - began, " s\n");
+	append_file("/dev/stdout", line[..]);
+	return true;
+}
+fn load() bool {
+	if load_tried { return load_ok; }
+	load_tried = true;
+	load_ok = load_sphere();
+	return load_ok;
+}
+=== -0a162401b30aedc
+fn node_of(w const byte[:]) int {
+	if !load() { return -1; }
+	let s = word_slot(whash(w));
+	return word_val[s] as int;
+}
+=== -36750b1109d1385
+fn count_of(w const byte[:]) int {
+	if !load() { return 0; }
+	let s = count_slot(whash(w));
+	return max(count_val[s], 0);
+}
+=== 3899003d05750b30
+fn dot(a int, b int) real {
+	(px[a] as real) * (px[b] as real) + (py[a] as real) * (py[b] as real) + (pz[a] as real) * (pz[b] as real)
+}
+=== -4d72031b87d273f3
+fn cell_index(u real, n int) int {
+	clamp(floor((u + 1.0) * ((n as real) * 0.5)) as int, 0, n - 1)
+}
+fn cell(a int, n int) int {
+	let x = px[a] as real;
+	let y = py[a] as real;
+	let z = pz[a] as real;
+	let ax = abs(x);
+	let ay = abs(y);
+	let az = abs(z);
+	var face = 0;
+	var u = 0.0;
+	var v = 0.0;
+	if ax >= ay && ax >= az {
+		face = if x >= 0.0 { 0 } else { 1 };
+		u = y / ax;
+		v = z / ax;
+	} else if ay >= az {
+		face = if y >= 0.0 { 2 } else { 3 };
+		u = x / ay;
+		v = z / ay;
+	} else {
+		face = if z >= 0.0 { 4 } else { 5 };
+		u = x / az;
+		v = y / az;
+	}
+	return face * n * n + cell_index(u, n) * n + cell_index(v, n);
+}
+=== 709b0288864c43b1
+fn radius(a int) real {
+	var best real[21] = [-2.0; 21];
+	for b in px.len {
+		let c = dot(a, b);
+		if c > best[0] {
+			var i = 0;
+			while i < 20 && best[i + 1] < c {
+				best[i] = best[i + 1];
+				i++;
+			}
+			best[i] = c;
+		}
+	}
+	return best[21 - clamp(px.len, 1, 21)];
+}
+=== 4cbfdb24569546ae
+fn leads_to(a int, b int) bool {
+	let want = cells[b];
+	var lo = 0;
+	var hi = tan_src.len;
+	while lo < hi {
+		let mid = (lo + hi) / 2;
+		if (tan_src[mid] as int) < a {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	while lo < tan_src.len && (tan_src[lo] as int) == a {
+		if tan_dst[lo] == want { return true; }
+		lo++;
+	}
+	return false;
+}
+fn tangent(a int, b int) bool {
+	leads_to(a, b) || leads_to(b, a)
+}
+=== 083708cfc06f2202
+fn near(a int, b int, ra real) bool {
+	a == b || tangent(a, b) || dot(a, b) >= ra
+}
