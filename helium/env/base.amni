@@ -148,7 +148,7 @@ fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out b
 	out.append(cut(content, 1800));
 	true
 }
-struct Tex { base byte[..256], slot int, file byte[..128], pre byte[>..], open byte[..256], turn byte[..256], stop byte[..64], p byte[>..], pn int, cn int, ms real, ready bool }
+struct Tex { base byte[..256], slot int, file byte[..128], pre byte[>..], open byte[..256], turn byte[..256], said byte[..256], stop byte[..64], p byte[>..], pn int, cn int, ms real, ready bool }
 fn tex_render(base const byte[:], msgs const byte[:], out byte[>..]&, tools const byte[:] = "") bool {
 	var q byte[>..] = []; format(q, "{\"messages\":[", msgs, "]"); if tools.len > 0 { format(q, ",\"tools\":", tools); } q.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}}");
 	let r = net::http_json("POST", str(base, "/apply-template"), "", q, 17000);
@@ -176,6 +176,7 @@ fn tex_open(t Tex&, base const byte[:], slot int, bot const byte[:], kind const 
 	t.pre.clear(); t.pre.append(r1[..u]);
 	t.open.clear(); t.open.append(r1[u + 6..]);
 	t.turn.clear(); t.turn.append(r2[a + 6..v]);
+	t.said.clear(); t.said.append(r2[at_of(r2, "@@U7@@") + 6..a]);
 	t.stop.clear(); for c in t.turn { if c == '\n' { break; } t.stop.push(c); }
 	var h u64 = 1469598103934665603; for c in t.pre { h = (h ^ c) * 1099511628211; }
 	t.file.clear(); format(t.file, lower(bot), "-", kind, ".bin"); var tf byte[>..] = []; if env("AMI_TEX_FILE", tf) && tf.len > 0 { t.file.clear(); t.file.append(tf); }
