@@ -15,3 +15,5 @@ Goal: Adam and Ami play a channel game the way a person would: read help, open t
 - [x] Watch the next live game run in the journal: `env think` times, `env + late reply`, no "connection dropped". Live 2026-11-30: 22 commands, socket stayed up through 62 s thinks, net worth $10,528 to $29,234.
 - [x] Post the run report as the reply (the chat model's rewrite lost the result).
 - [x] Retry a command once when it answered earlier and then went silent; skip chat timestamp markup in game facts.
+- [x] Second live run 2026-11-30: reply attribution in a shared channel (another player's balance was read as Adam's), command counts for the grader, color markup, cents rounding, no stuck lesson on a time or step limit.
+- [ ] Watch a live run on that build with another player active in the channel.

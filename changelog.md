@@ -17,6 +17,8 @@
 - After a game run the progress note written from RUN FACTS is posted as the reply. In the first live run the chat model had rewritten a correct note (net worth up from $10,528 to $29,234) into "I don't know what my net worth is".
 - A command that answered earlier in the run and then got no reply is tried once more before the run may end; two silences still hold it back. Chat timestamp markup such as `<t:1796077618:t>` is no longer read as a game number.
 - A single silent reply no longer bars a command from the one-word guess budget in later runs (only a refusal from the game does); the live run had saved the mine command that way. The run report says in everyday words why it stopped.
+- Shared channels: a game reply is taken as the bot's only when it answers one of the bot's own commands; a reply linked to another message, or an unlinked one that follows another player's command, is left out. In the second live run another player's "You now have $220,687" was read as Adam's balance. `--selftest` covers the attribution cases.
+- The grader sees how many times each command was sent (`?fish x16`), color markup is removed from game text before any model reads it, number changes are rounded to cents, and a run that ends on the time or step limit no longer records its last command as stuck.
 - Replay: `helium/env/replay_game.jsonl` with a simulated game in `helium/env/havoc_sim.jsonl`; a scenario may name its script with `rows`.
 
 ## 2026-11-30 HAVEN-CHAT-LAYOUT: Haven angels see the whole recent chat as real chat turns
