@@ -11,6 +11,8 @@ Reads `mcpServers` from `$AMNI_MCP_CONFIG` or `~/.config/amni/mcp.json`. A serve
 - `agentkit mcp tools <server>`
 - `agentkit mcp call <server> <tool> '<json args>'`
 
+HTTPS servers verify against the system CA bundle (`SSL_CERT_FILE`, `SSL_CERT_DIR`, then the usual distro paths) with Helium `8e4ab220` or later on branch `rikku/tls-system-roots`; until that lands in your Helium, build with `HC_LIB` pointing at that checkout's `hc/lib`. Verified against `https://mcp.deepwiki.com/mcp`.
+
 ## Skills
 
 SKILL.md skills on the agentskills.io layout, read from `$AMNI_SKILL_DIRS` (colon separated) or `~/.config/amni/skills`, one level of category folders allowed. The index is one line per skill, so the model loads a skill's full text only when it needs it.
