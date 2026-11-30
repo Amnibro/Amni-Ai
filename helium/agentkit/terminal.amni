@@ -121,19 +121,21 @@ fn job_start(backend const byte[:], cmd const byte[:], out byte[>..]&) bool {
 	let notify = getenv_or("AMNI_TERM_NOTIFY", "");
 	var run byte[>..] = [];
 	run.append("echo $$ > "); run.append(shq(str(d, "/pid"))); run.append("\n");
-	run.append("script -qfec \"$(cat "); run.append(shq(str(d, "/cmd"))); run.append(")\" "); run.append(shq(str(d, "/raw"))); run.append(" </dev/null\n");
+	let qc = shq(str(d, "/cmd")); let qr = shq(str(d, "/raw"));
+	run.append(str("if script -qfec true /dev/null </dev/null >/dev/null 2>&1; then script -qfec \"$(cat ", qc, ")\" ", qr, " </dev/null; else script -qF ", qr, " sh -c \"$(cat ", qc, ")\" </dev/null; fi\n"));
 	run.append("ec=$?\n");
 	run.append("echo $ec > "); run.append(shq(str(d, "/rc"))); run.append("\n");
 	run.append("touch "); run.append(shq(str(d, "/done"))); run.append("\n");
 	if notify.len > 0 { run.append("JOB_ID="); run.append(shq(id)); run.append(" JOB_RC=$ec "); run.append(notify); run.append(" >/dev/null 2>&1\n"); }
 	write_file(str(d, "/run.sh"), run);
-	run_command(str("setsid sh ", shq(str(d, "/run.sh")), " >/dev/null 2>&1 &"));
+	let qs = shq(str(d, "/run.sh"));
+	run_command(str("if command -v setsid >/dev/null 2>&1; then setsid sh ", qs, "; else perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh ", qs, "; fi >/dev/null 2>&1 &"));
 	var tries = 0; while tries < 50 && !file_exists(str(d, "/pid")) { sleep_ms(20); tries++; }
 	out.append("started job "); out.append(id); out.append(" on "); out.append(if backend.len > 0 { backend } else { "local" });
 	true
 }
 fn job_strip(raw const byte[:], out byte[>..]&) {
-	for ln in split(raw, '\n') { if !starts_with(ln, "Script started on ") && !starts_with(ln, "Script done on ") { out.append(ln); out.push('\n'); } }
+	for ln in split(raw, '\n') { if !starts_with(ln, "Script started on ") && !starts_with(ln, "Script done on ") { out.append(if starts_with(ln, "^D\x08\x08") { ln[4..] } else { ln }); out.push('\n'); } }
 }
 fn job_rc(id const byte[:]) int { var r byte[>..] = []; if !read_file(str(job_dir(id), "/rc"), r) { return -1; } let v, ok = parse_int(trim(r)); if ok { v } else { -1 } }
 fn job_poll(id const byte[:], out byte[>..]&) bool {
