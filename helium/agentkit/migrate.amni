@@ -1,0 +1,28 @@
+import os;
+import agentkit.sys;
+import agentkit.skills;
+fn mig_notes_file() byte[>..] { getenv_or("AMNI_IMPORT_NOTES", home_path(".local/share/ami-atex/imported-notes.md")) }
+fn mig_walk(dir const byte[:], depth int, skills byte[>..][>..]&, notes byte[>..][>..]&) {
+	if depth > 7 { return; }
+	var ls byte[>..] = []; if !list_dir(dir, ls) { return; }
+	for nm in split(ls, '\n') {
+		if nm.len == 0 || nm[0] == '.' { continue; }
+		let p = str(dir, "/", nm);
+		if nm == "SKILL.md" { skills.push(copy(p)); }
+		else if nm == "MEMORY.md" || nm == "USER.md" { notes.push(copy(p)); }
+		else if is_dir(p) { mig_walk(p, depth + 1, skills, notes); }
+	}
+}
+fn mig_import(src const byte[:], out byte[>..]&) int {
+	var skills byte[>..][>..] = []; var notes byte[>..][>..] = []; mig_walk(src, 0, skills, notes);
+	let dest = skill_dirs()[0]; var nsk = 0;
+	for sp in skills {
+		let base = sp[..sp.len - 9]; var k = base.len; while k > 0 && base[k - 1] != '/' { k--; } var nm byte[>..] = []; nm.append(base[k..]);
+		var body byte[>..] = []; if !read_file(sp, body) { continue; }
+		let d = str(dest, "/", nm); make_dirs(d); if write_file_atomic(str(d, "/SKILL.md"), body) { nsk++; out.append(str("skill\t", nm, "\n")); }
+	}
+	var ntext byte[>..] = []; var nn = 0;
+	for np in notes { var body byte[>..] = []; if !read_file(np, body) { continue; } ntext.append(str("# imported from ", np, "\n")); ntext.append(body); ntext.push('\n'); nn++; out.append(str("notes\t", np, "\n")); }
+	if ntext.len > 0 { let f = mig_notes_file(); make_dirs(parent_dir(f)); append_file(f, ntext); }
+	nsk + nn
+}
