@@ -1,0 +1,13 @@
+import os;
+import agentkit.sys;
+import agentkit.terminal;
+import agentkit.llm;
+fn vcs_id() byte[>..] { str("-c user.email=amni@local -c user.name=Amni") }
+fn vcs_git(dir const byte[:], args const byte[:], out byte[>..]&) int { exec_capture("", str("git -C ", shq(dir), " ", args), out) }
+fn vcs_is_repo(dir const byte[:]) bool { var o byte[>..] = []; vcs_git(dir, "rev-parse --is-inside-work-tree", o) == 0 }
+fn vcs_diff(dir const byte[:], out byte[>..]&) bool { var a byte[>..] = []; vcs_git(dir, "add -A", a); vcs_git(dir, "diff --cached", out) >= 0 }
+fn vcs_log(dir const byte[:], out byte[>..]&) bool { vcs_git(dir, "log --oneline -7", out) >= 0 }
+fn vcs_commit(dir const byte[:], msg const byte[:], out byte[>..]&) bool { if !vcs_is_repo(dir) { out.append("not a git repo"); return false; } var a byte[>..] = []; vcs_git(dir, "add -A", a); var c byte[>..] = []; if vcs_git(dir, str(vcs_id(), " commit -q -m ", shq(msg)), c) != 0 { out.append("nothing to commit"); return false; } out.append(str("committed: ", msg)); true }
+fn vcs_message(dir const byte[:], out byte[>..]&) bool { var d byte[>..] = []; vcs_git(dir, "add -A", d); var df byte[>..] = []; vcs_git(dir, "diff --cached", df); if df.len == 0 { out.append("chore: no changes"); return false; } var m byte[>..] = []; if llm_chat(llm_url(), "You write one concise Conventional Commits subject line. Output only the line.", str("Diff:\n", df[..]), "", m) && m.len > 0 { out.append(trim(m[..])); } else { out.append("chore: update files"); } true }
+fn vcs_autocommit(dir const byte[:], out byte[>..]&) bool { var m byte[>..] = []; vcs_message(dir, m); vcs_commit(dir, m[..], out) }
+fn vcs_revert(dir const byte[:], out byte[>..]&) bool { if !vcs_is_repo(dir) { out.append("not a git repo"); return false; } vcs_git(dir, str(vcs_id(), " revert --no-edit HEAD"), out) == 0 }

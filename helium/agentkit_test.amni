@@ -31,6 +31,7 @@ import agentkit.cowork;
 import agentkit.node;
 import agentkit.repomap;
 import agentkit.patch;
+import agentkit.gitwork;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -631,6 +632,23 @@ fn test_patch() {
 	var o3 byte[>..] = []; check("patch creates new file", pt_apply(sp3[..], o3));
 	var nf byte[>..] = []; check("patch new file content", read_file(str(tb(), "/newfile.txt"), nf) && contains(nf[..], "fresh content"));
 }
+fn test_vcs() {
+	run_command(str("rm -rf ", tb(), "/gitrepo")); make_dirs(str(tb(), "/gitrepo"));
+	var ini byte[>..] = []; vcs_git(str(tb(), "/gitrepo"), "init -q", ini);
+	check("vcs detects repo", vcs_is_repo(str(tb(), "/gitrepo")));
+	check("vcs rejects non-repo", !vcs_is_repo(str(tb(), "/nope-xyz")));
+	write_file(str(tb(), "/gitrepo/a.txt"), "one\n");
+	var o byte[>..] = []; check("vcs commit", vcs_commit(str(tb(), "/gitrepo"), "feat: add a", o));
+	var lg byte[>..] = []; vcs_log(str(tb(), "/gitrepo"), lg); check("vcs log shows commit", contains(lg[..], "feat: add a"));
+	write_file(str(tb(), "/gitrepo/a.txt"), "one\ntwo\n");
+	var df byte[>..] = []; vcs_diff(str(tb(), "/gitrepo"), df); check("vcs diff detects change", contains(df[..], "two"));
+	var o2 byte[>..] = []; check("vcs second commit", vcs_commit(str(tb(), "/gitrepo"), "feat: add two", o2));
+	var o3 byte[>..] = []; check("vcs revert last", vcs_revert(str(tb(), "/gitrepo"), o3));
+	var af byte[>..] = []; read_file(str(tb(), "/gitrepo/a.txt"), af); check("vcs revert restored file", !contains(af[..], "two"));
+	let url = getenv_or("AMNI_LLM_URL", ""); if url.len == 0 { return; }
+	write_file(str(tb(), "/gitrepo/b.txt"), "new file\n");
+	var m byte[>..] = []; vcs_message(str(tb(), "/gitrepo"), m); check("vcs generates message", m.len > 0);
+}
 fn main() {
 	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") || getenv_or("AMNI_GW_STATE", "") != str(tb(), "/gateway.tsv") || getenv_or("AMNI_GW_ALLOW", "") != str(tb(), "/gateway-allow.txt") || getenv_or("AMNI_HW_FILE", "") != str(tb(), "/peripherals.tsv") || getenv_or("AMNI_COWORK_FILE", "") != str(tb(), "/cowork") || getenv_or("AMNI_WAKE_FILE", "") != str(tb(), "/wake-word") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -666,6 +684,7 @@ fn main() {
 	test_node();
 	test_repomap();
 	test_patch();
+	test_vcs();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
