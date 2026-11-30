@@ -2,6 +2,7 @@ import os;
 import agentkit.mcp;
 import agentkit.skills;
 import agentkit.sessions;
+import agentkit.cron;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -50,9 +51,32 @@ fn cmd_sessions() int {
 	if arg_or(5, "") == "summary" { var sm byte[>..] = []; if session_summary(llm_url(), arg_or(3, ""), o, sm) { print(sm); return 0; } return fail(sm); }
 	print(o); 0
 }
+fn worker(task const byte[:]) byte[>..] { var o byte[>..] = []; if !llm_chat(llm_url(), "You are a capable assistant working autonomously. Do the task completely and give the result.", task, "", o) { return str("error: ", o); } o }
+fn run_job(prompt const byte[:], goal bool, rounds int) byte[>..] { if !goal { return worker(prompt); } var o byte[>..] = []; goal_run(llm_url(), prompt, rounds, o) { t => worker(t) }; o }
+fn cmd_cron() int {
+	let sub = arg_or(2, "list");
+	var o byte[>..] = [];
+	if sub == "add" { let ok = cron_add(arg_or(3, ""), arg_or(4, ""), arg_or(5, ""), arg_or(6, "") == "goal", arg_or(7, ""), o); return if ok { print(o); 0 } else { fail(o) }; }
+	if sub == "list" { cron_list(o); print(o); return 0; }
+	if sub == "next" { let t = cron_next(arg_or(3, ""), now_s()); return if t < 0 { fail("bad schedule") } else { print(t); 0 }; }
+	if sub == "remove" || sub == "enable" || sub == "disable" { return if cron_set(arg_or(3, ""), sub) { print("ok"); 0 } else { fail("no such job") }; }
+	if sub == "tick" || sub == "run" {
+		let n = cron_tick(now_s(), if sub == "run" { arg_or(3, "") } else { "" }, o) { p, g, r => run_job(p, g, r) };
+		print("{\"fired\":", n, "}"); if o.len > 0 { write_stderr(o); }
+		return if sub == "run" && n == 0 { fail("no such job") } else { 0 };
+	}
+	if sub == "angel" { let ev, eok = parse_int(arg_or(3, "30")); while true { var r byte[>..] = []; cron_tick(now_s(), "", r) { p, g, rr => run_job(p, g, rr) }; if r.len > 0 { write_stderr(r); } sleep_ms((if eok && ev > 0 { ev } else { 30 }) * 1000); } }
+	fail("cron: add <schedule> <prompt> [deliver-json] [goal] [label] | list | next <schedule> | remove|enable|disable <id> | tick | run <id> | angel [secs]")
+}
+fn cmd_goal() int {
+	let r, rok = parse_int(arg_or(3, "7"));
+	var o byte[>..] = [];
+	let done = goal_run(llm_url(), arg_or(2, ""), if rok && r > 0 { r } else { 7 }, o) { t => worker(t) };
+	print(o); if done { 0 } else { 2 }
+}
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else { fail("agentkit: mcp | skills | sessions") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else { fail("agentkit: mcp | skills | sessions | cron | goal") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
