@@ -1,0 +1,26 @@
+import os;
+import agentkit.sys;
+import agentkit.skills;
+struct Stat { name byte[>..] = [], uses int = 0, last int = 0 }
+fn cur_file() byte[>..] { getenv_or("AMNI_SKILL_STATS", home_path(".local/share/ami-atex/skill-stats.tsv")) }
+fn cur_load() Stat[>..] { var out Stat[>..] = []; var t byte[>..] = []; if !read_file(cur_file(), t) { return out; } for ln in split(t, '\n') { if ln.len == 0 { continue; } let p = split(ln, '\t'); if p.len == 3 { let u, uo = parse_int(trim(p[1])); let l, lo = parse_int(trim(p[2])); out.push(Stat { name: str(trim(p[0])), uses: if uo { u } else { 0 }, last: if lo { l } else { 0 } }); } } out }
+fn cur_save(ss Stat[>..]&) bool { let f = cur_file(); make_dirs(parent_dir(f)); var o byte[>..] = []; for s in ss { o.append(str(s.name, "\t", s.uses, "\t", s.last, "\n")); } write_file_atomic(f, o) }
+fn cur_record(name const byte[:]) { if name.len == 0 { return; } var ss = cur_load(); var hit = false; var next Stat[>..] = []; for s in ss { if s.name == name { next.push(Stat { name: str(s.name), uses: s.uses + 1, last: now_s() }); hit = true; } else { next.push(copy(s)); } } if !hit { next.push(Stat { name: str(name), uses: 1, last: now_s() }); } cur_save(next); }
+fn cur_status(uses int, last int, now int) byte[>..] {
+	let stale, so = parse_int(getenv_or("AMNI_SKILL_STALE_DAYS", "7"));
+	let arch, ao = parse_int(getenv_or("AMNI_SKILL_ARCHIVE_DAYS", "28"));
+	let sd = if so { stale } else { 7 }; let ad = if ao { arch } else { 28 };
+	if uses == 0 { return str("unused"); }
+	let age = (now - last) / 86400;
+	if age >= ad { str("archived") } else if age >= sd { str("stale") } else { str("active") }
+}
+fn cur_lookup(ss Stat[>..]&, name const byte[:]) Stat { for s in ss { if s.name == name { return copy(s); } } Stat{} }
+fn cur_list(out byte[>..]&) { var all Skill[>..] = []; skill_scan(all); var ss = cur_load(); let now = now_s(); for sk in all { let s = cur_lookup(ss, sk.name); out.append(str(sk.name, "\t", cur_status(s.uses, s.last, now), "\tuses=", s.uses, "\n")); } }
+fn cur_consolidate(out byte[>..]&) int {
+	var all Skill[>..] = []; skill_scan(all); var ss = cur_load(); let now = now_s(); var moved = 0;
+	let doarch = getenv_or("AMNI_SKILL_ARCHIVE", "0") == "1";
+	for sk in all { let s = cur_lookup(ss, sk.name); let st = cur_status(s.uses, s.last, now);
+		if st == "archived" { out.append(str("archive\t", sk.name, "\n")); if doarch && sk.path.len > 0 { let sdir = parent_dir(sk.path); let adir = str(parent_dir(sdir), "/.archive"); make_dirs(adir); if rename_file(sdir, str(adir, "/", sk.name)) { moved++; } } }
+		else if st == "stale" { out.append(str("stale\t", sk.name, "\n")); } }
+	moved
+}

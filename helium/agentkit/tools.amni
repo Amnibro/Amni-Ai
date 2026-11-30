@@ -10,6 +10,7 @@ import agentkit.terminal;
 import agentkit.subagents;
 import agentkit.hooks;
 import agentkit.screen;
+import agentkit.curator;
 import agentkit.checkpoints;
 import net.http;
 struct Call { id byte[>..] = [], name byte[>..] = [], args byte[>..] = [] }
@@ -44,7 +45,7 @@ fn tool_dispatch(ms Mcp[>..]&, name const byte[:], args const byte[:], out byte[
 	if e.len != 0 { out.append("arguments are not valid JSON: "); out.append(e); return false; }
 	if name == "session_search" { var ix byte[>..] = []; session_index(ix); session_search(arg_s(d, r, "query"), jint(d, json::member(d, r, "k"), 7), out); return true; }
 	if name == "skills_list" { skill_index(out); if out.len == 0 { out.append("no skills"); } return true; }
-	if name == "skill_view" { let ok = skill_view(arg_s(d, r, "name"), out); if !ok { out.append("no such skill"); } return ok; }
+	if name == "skill_view" { let ok = skill_view(arg_s(d, r, "name"), out); if ok { cur_record(arg_s(d, r, "name")); } else { out.append("no such skill"); } return ok; }
 	if name == "skill_propose" { return skill_propose(arg_s(d, r, "op"), arg_s(d, r, "name"), arg_s(d, r, "content"), arg_s(d, r, "old_string"), out); }
 	if name == "spawn_subagents" { var ts byte[>..][>..] = []; json::each(d, json::member(d, r, "tasks")) { t => ts.push(str(jstr(d, t))); }; if ts.len == 0 { out.append("tasks must be a non-empty array of strings"); return false; } return sub_run(ts, out); }
 	if name == "terminal" { return term_run(arg_s(d, r, "backend"), arg_s(d, r, "command"), out); }

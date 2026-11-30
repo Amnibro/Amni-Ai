@@ -36,7 +36,7 @@ fn cmd_skills() int {
 	var o byte[>..] = [];
 	var ok = true;
 	if sub == "list" || sub == "index" { skill_index(o); }
-	else if sub == "view" { ok = skill_view(nm, o); if !ok { o.append("no such skill"); } }
+	else if sub == "view" { ok = skill_view(nm, o); if ok { cur_record(nm); } else { o.append("no such skill"); } }
 	else if sub == "create" { ok = skill_propose("create", nm, arg_file(4), "", o); }
 	else if sub == "patch" { let old = if arg_count() > 5 { arg_file(4) } else { [] }; ok = skill_propose("patch", nm, arg_file(if arg_count() > 5 { 5 } else { 4 }), old, o); }
 	else if sub == "delete" { ok = skill_propose("delete", nm, "", "", o); }
@@ -142,6 +142,13 @@ fn cmd_screen() int {
 	if a.len > 0 { raw.append(a); } else { read_stdin(raw); }
 	var out byte[>..] = []; let flagged = screen_output("cli", raw, out); print(out); if flagged == 1 { return 7; } 0
 }
+fn cmd_curator() int {
+	let sub = arg_or(2, "list"); var o byte[>..] = [];
+	if sub == "list" { cur_list(o); print(o); return 0; }
+	if sub == "consolidate" { let n = cur_consolidate(o); print(o); print(str("archived ", n)); return 0; }
+	if sub == "record" { cur_record(arg_or(3, "")); print("recorded"); return 0; }
+	fail("curator: list | consolidate | record <name>")
+}
 fn cmd_config() int {
 	let sub = arg_or(2, "path");
 	if sub == "path" { print(getenv_or("AMNI_CONFIG", home_path(".config/amni/agent.toml"))); return 0; }
@@ -174,7 +181,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
