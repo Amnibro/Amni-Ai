@@ -1,0 +1,45 @@
+import os;
+import store;
+namespace dream;
+fn q(s const byte[:]) byte[>..] { str("'", replace(s, "'", "'\\''"), "'") }
+fn sh(d const byte[:], cmd const byte[:]) byte[>..] { var o byte[>..] = []; let f = store::at(d, ".amem.out"); run_command(str(cmd, " > ", q(f), " 2>&1")); read_file(f, o); delete_file(f); str(trim_end(o)) }
+fn git(d const byte[:], a const byte[:]) byte[>..] { sh(d, str("git -C ", q(d), " -c user.name=amem -c user.email=amem@localhost ", a)) }
+fn commit(d const byte[:], msg const byte[:]) byte[>..] {
+	if !is_dir(store::at(d, ".git")) { git(d, "init -q"); write_file(store::at(d, ".gitignore"), ".amem.out\n"); }
+	git(d, "add -A");
+	if sh(d, str("git -C ", q(d), " diff --cached --quiet; echo $?")) == "1" { git(d, str("commit -q -m ", q(msg))); }
+	git(d, "rev-parse --short HEAD")
+}
+fn rank(t const byte[:]) int { if t == "trusted" { 3 } else if t.len >= 9 && t[..9] == "verified:" { 2 } else if t == "observed" { 1 } else { 0 } }
+fn plan(d const byte[:], stale int, fs store::Fact[>..]&) byte[>..] {
+	var o byte[>..] = [];
+	let t = store::now();
+	var was bool[>..] = [];
+	for i in fs.len { was.push(fs[i].state == "live"); }
+	for i in fs.len {
+		if fs[i].state == "quarantine" && t - fs[i].ts >= stale { fs[i].state = str("stale"); o.append(str("- stale #", fs[i].id, " ", fs[i].key, " = ", fs[i].val, " (quarantined, never verified)\n")); }
+		if !was[i] { continue; }
+		for j in fs.len {
+			if j == i || !was[j] || fs[j].key != fs[i].key { continue; }
+			let dup = fs[j].val == fs[i].val && j < i;
+			let win = rank(fs[j].trust) > rank(fs[i].trust) || (rank(fs[j].trust) == rank(fs[i].trust) && j > i);
+			if dup || (fs[j].val != fs[i].val && win) { fs[i].state = str(if dup { "merged" } else { "superseded" }); o.append(str("- ", fs[i].state, " #", fs[i].id, " ", fs[i].key, " = ", fs[i].val, if dup { " into #" } else { " by #" }, fs[j].id, "\n")); break; }
+		}
+	}
+	o
+}
+fn run(d const byte[:], dry bool, stale int) byte[>..] {
+	var fs = store::load(d);
+	let ch = plan(d, stale, fs);
+	let n = count(ch, "\n- ") + (if ch.len > 0 { 1 } else { 0 });
+	var diary byte[>..] = [];
+	read_file(store::at(d, "DREAMS.md"), diary);
+	diary.append(str("## Dream ", sh(d, "date '+%Y-%m-%d %H:%M %Z'"), ": ", n, if n == 1 { " change" } else { " changes" }, if dry { ", proposed\n" } else { ", applied\n" }, if n == 0 { "- nothing to consolidate\n" } else { ch }, "\n"));
+	write_file_atomic(store::at(d, "DREAMS.md"), diary);
+	if !dry { store::save(d, fs); }
+	let sha = commit(d, str(if dry { "dream proposal: " } else { "dream: " }, n, " changes"));
+	str(if n == 0 { "- nothing to consolidate\n" } else { ch }, if dry { "proposed " } else { "applied " }, sha, if dry || n == 0 { "\n" } else { str(", revert with: amem revert <dir> ", sha, "\n") })
+}
+fn history(d const byte[:]) byte[>..] { str(git(d, "log --format='%h %ad %s' --date=format:'%Y-%m-%d %H:%M'"), "\n") }
+fn show(d const byte[:], sha const byte[:]) byte[>..] { str(git(d, str("show --format='%h %s' ", q(sha), " -- facts.tsv DREAMS.md")), "\n") }
+fn revert(d const byte[:], sha const byte[:]) byte[>..] { git(d, str("revert --no-edit ", q(sha))); git(d, "rev-parse --short HEAD") }
