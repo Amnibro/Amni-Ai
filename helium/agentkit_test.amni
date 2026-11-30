@@ -407,8 +407,18 @@ fn test_checkpoints() {
 	check("ckpt restores deleted file", file_exists(str(tb(), "/work/gone.txt")));
 	check("ckpt rollback unknown", !ckpt_rollback("nope", o) && contains(o, "no such checkpoint"));
 }
+fn test_config() {
+	write_file(str(tb(), "/agent.toml"), "[agent]\nbrowser_bin = \"my-chrome\"\nwidget_count = 9\nAMNI_REF_BYTES = 123\nctx_dir = \"/wrong\"\n# a comment\n");
+	CFG_LOADED = false; CFG_K.clear(); CFG_V.clear(); cfg_load();
+	check("cfg section key maps to AMNI_", getenv_or("AMNI_BROWSER_BIN", "x") == "my-chrome");
+	check("cfg uppercases and prefixes", getenv_or("AMNI_WIDGET_COUNT", "x") == "9");
+	check("cfg accepts literal AMNI_ key", getenv_or("AMNI_REF_BYTES", "x") == "123");
+	check("cfg default when key absent", getenv_or("AMNI_NO_SUCH_KEY", "dflt") == "dflt");
+	check("env overrides config", getenv_or("AMNI_CTX_DIR", "x") == str(tb(), "/ctx"));
+	delete_file(str(tb(), "/agent.toml")); CFG_LOADED = false; CFG_K.clear(); CFG_V.clear();
+}
 fn main() {
-	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -421,6 +431,7 @@ fn main() {
 	test_oauth();
 	test_hooks();
 	test_checkpoints();
+	test_config();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");

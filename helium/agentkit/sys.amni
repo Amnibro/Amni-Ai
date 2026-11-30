@@ -25,7 +25,25 @@ struct Proc { pid int = -1, wfd int = -1, rfd int = -1, buf byte[>..] = [] }
 fn le32(b const byte[:], o int) int { (b[o] as int) | (b[o + 1] as int) << 8 | (b[o + 2] as int) << 16 | (b[o + 3] as int) << 24 }
 fn put64(o byte[>..]&, v uint) { for i in 0..8 { o.push(((v >> (8 * i)) & 255) as! byte); } }
 fn cz(s const byte[:]) byte[>..] { var o byte[>..] = []; o.append(s); o.push(0); o }
-fn getenv_or(name const byte[:], dflt const byte[:]) byte[>..] { var o byte[>..] = []; if !env(name, o) || o.len == 0 { o.clear(); o.append(dflt); } o }
+var CFG_LOADED bool;
+var CFG_K byte[>..][>..];
+var CFG_V byte[>..][>..];
+fn cfg_load() {
+	CFG_LOADED = true;
+	var path byte[>..] = []; if !env("AMNI_CONFIG", path) || path.len == 0 { path.clear(); var h byte[>..] = []; env("HOME", h); path.append(h); path.append("/.config/amni/agent.toml"); }
+	var raw byte[>..] = []; if !read_file(path, raw) { return; }
+	for ln in split(raw, '\n') {
+		let t = trim(ln);
+		if t.len == 0 || t[0] == '#' || t[0] == '[' { continue; }
+		let eq = find(t, "=", 0); if eq <= 0 { continue; }
+		let k = trim(t[..eq]); var val byte[>..] = []; val.append(trim(t[eq + 1..]));
+		if val.len >= 2 && (val[0] == '"' || val[0] == '\'') && val[val.len - 1] == val[0] { var inner byte[>..] = []; inner.append(val[1..val.len - 1]); val.clear(); val.append(inner[..]); }
+		var name byte[>..] = []; if starts_with(k, "AMNI_") { name.append(k); } else { name.append("AMNI_"); for c in k { name.push(if c >= 'a' && c <= 'z' { (c as int - 32) as! byte } else { c }); } }
+		CFG_K.push(copy(name)); CFG_V.push(copy(val));
+	}
+}
+fn cfg_get(name const byte[:], out byte[>..]&) bool { if !CFG_LOADED { cfg_load(); } for i in 0..CFG_K.len { if CFG_K[i] == name { out.append(CFG_V[i]); return true; } } false }
+fn getenv_or(name const byte[:], dflt const byte[:]) byte[>..] { var o byte[>..] = []; if env(name, o) && o.len > 0 { return o; } o.clear(); if cfg_get(name, o) && o.len > 0 { return o; } o.clear(); o.append(dflt); o }
 fn home_path(rel const byte[:]) byte[>..] { var o byte[>..] = []; env("HOME", o); o.push('/'); o.append(rel); o }
 fn make_dirs(p const byte[:]) { for i in 1..p.len + 1 { if i == p.len || p[i] == '/' { make_dir(p[..i]); } } }
 fn parent_dir(p const byte[:]) const byte[:] { var k = p.len; while k > 0 && p[k - 1] != '/' { k--; } if k > 1 { p[..k - 1] } else { p[..k] } }
