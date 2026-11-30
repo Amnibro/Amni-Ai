@@ -9,6 +9,7 @@ import agentkit.subagents;
 import agentkit.oauth;
 import agentkit.traj;
 import agentkit.browser;
+import agentkit.checkpoints;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -126,6 +127,9 @@ fn cmd_browser() int {
 	}
 	br_close(b); rc
 }
+fn cmd_checkpoint() int { var o byte[>..] = []; if !ckpt_make(arg_or(2, "manual"), o) { return fail("checkpoint failed"); } print(str("checkpoint ", o)); 0 }
+fn cmd_checkpoints() int { var o byte[>..] = []; ckpt_list(o); print(o); 0 }
+fn cmd_rollback() int { let id = arg_or(2, ""); if id.len == 0 { return fail("rollback: <checkpoint-id>"); } var o byte[>..] = []; if !ckpt_rollback(id, o) { return fail(o); } print(o); 0 }
 fn cmd_export() int {
 	let id = arg_or(2, ""); if id.len == 0 { return fail("export: <context-id>  (ShareGPT JSON on stdout)"); }
 	var o byte[>..] = []; if !traj_export(id, o) { return fail(o); } print(o); 0
@@ -151,7 +155,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }

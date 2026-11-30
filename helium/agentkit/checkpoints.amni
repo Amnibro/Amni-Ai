@@ -1,0 +1,39 @@
+import os;
+import json;
+import agentkit.sys;
+fn ckpt_dir() byte[>..] { let d = getenv_or("AMNI_CKPT_DIR", home_path(".local/share/ami-atex/ckpt")); make_dirs(d); d }
+fn ckpt_workdir() byte[>..] { getenv_or("AMNI_CKPT_WORKDIR", ".") }
+fn ckpt_ctxdir() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
+fn ckq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for c in s { if c == '\'' { o.append("'\\''"); } else { o.push(c); } } o.push('\''); o }
+fn ckpt_make(label const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let id = str(time_ns()); let d = str(ckpt_dir(), "/", id); make_dirs(d);
+	let wd = ckpt_workdir();
+	if run_command(str("tar czf ", ckq(str(d, "/work.tgz")), " -C ", ckq(wd), " . 2>/dev/null")) != 0 { delete_file(str(d, "/work.tgz")); }
+	let cx = ckpt_ctxdir();
+	if is_dir(cx) { run_command(str("tar czf ", ckq(str(d, "/ctx.tgz")), " -C ", ckq(cx), " . 2>/dev/null")); }
+	var m byte[>..] = []; m.append("{\"id\":"); jq(m, id); m.append(",\"label\":"); jq(m, label); m.append(",\"ts\":"); m.append(str(now_s())); m.append(",\"workdir\":"); jq(m, wd); m.append(",\"ctxdir\":"); jq(m, cx); m.push('}');
+	write_file(str(d, "/meta.json"), m);
+	out.append(id); true
+}
+fn ckpt_auto(reason const byte[:], out byte[>..]&) bool { if getenv_or("AMNI_CKPT_AUTO", "") != "1" { out.clear(); return false; } ckpt_make(reason, out) }
+fn ckpt_list(out byte[>..]&) {
+	var names byte[>..] = []; if !list_dir(ckpt_dir(), names) { return; }
+	for id in split(names, '\n') {
+		if id.len == 0 || !is_dir(str(ckpt_dir(), "/", id)) { continue; }
+		var m byte[>..] = []; if !read_file(str(ckpt_dir(), "/", id, "/meta.json"), m) { continue; }
+		var d = json::Doc{}; let r, e = json::parse(m, d);
+		out.append(id); out.append("  "); out.append(str(jint(d, json::member(d, r, "ts"), 0))); out.append("  "); out.append(jstr(d, json::member(d, r, "label"))); out.push('\n');
+	}
+}
+fn ckpt_rollback(id const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let d = str(ckpt_dir(), "/", id);
+	if !is_dir(d) { out.append("no such checkpoint "); out.append(id); return false; }
+	var m byte[>..] = []; if !read_file(str(d, "/meta.json"), m) { out.append("checkpoint has no metadata"); return false; }
+	var doc = json::Doc{}; let r, e = json::parse(m, doc);
+	let wd = jstr(doc, json::member(doc, r, "workdir")); let cx = jstr(doc, json::member(doc, r, "ctxdir"));
+	if file_exists(str(d, "/work.tgz")) && wd.len > 0 { make_dirs(wd); run_command(str("tar xzf ", ckq(str(d, "/work.tgz")), " -C ", ckq(wd))); }
+	if file_exists(str(d, "/ctx.tgz")) && cx.len > 0 { make_dirs(cx); run_command(str("tar xzf ", ckq(str(d, "/ctx.tgz")), " -C ", ckq(cx))); }
+	out.append("rolled back to checkpoint "); out.append(id); true
+}
