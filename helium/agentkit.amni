@@ -4,6 +4,7 @@ import agentkit.skills;
 import agentkit.sessions;
 import agentkit.cron;
 import agentkit.tools;
+import agentkit.terminal;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -75,6 +76,16 @@ fn cmd_goal() int {
 	let done = goal_run(llm_url(), arg_or(2, ""), if rok && r > 0 { r } else { 7 }, o) { t, ev => worker(t, ev) };
 	print(o); if done { 0 } else { 2 }
 }
+fn cmd_term() int {
+	let sub = arg_or(2, "run");
+	var o byte[>..] = [];
+	if sub == "run" { return if term_run(arg_or(3, ""), arg_or(4, ""), o) { print(o); 0 } else { fail(o) }; }
+	if sub == "confirm" { return if term_confirm(arg_or(3, ""), arg_or(4, "once"), o) { print(o); 0 } else { fail(o) }; }
+	if sub == "cancel" { return if term_cancel(arg_or(3, "")) { print("cancelled"); 0 } else { fail("no such pending command") }; }
+	if sub == "pending" { var t byte[>..] = []; read_file(pending_path(), t); for ln in split(t, '\n') { if ln.len > 0 { var dd = json::Doc{}; let rr, e = json::parse(ln, dd); if e.len == 0 { o.append(jstr(dd, json::member(dd, rr, "token"))); o.append("  ["); o.append(jstr(dd, json::member(dd, rr, "risk"))); o.append("]  "); o.append(jstr(dd, json::member(dd, rr, "cmd"))); o.push('\n'); } } }; print(o); return 0; }
+	if sub == "grants" { term_list(grants_path(), o); print(o); return 0; }
+	fail("term: run <backend> <command> | confirm <token> once|session|always | cancel <token> | pending | grants")
+}
 fn cmd_ctl() int { let id = arg_or(2, ""); let what = arg_or(3, ""); let line = if what == "redirect" { str("redirect ", arg_or(4, "")) } else { str(what) }; if (what != "stop" && what != "redirect") || !ctl_send(id, line) { return fail("ctl: <context-id> stop | redirect <text>"); } print("sent"); 0 }
 fn cmd_chat() int {
 	var tr byte[>..] = []; let o = worker(arg_or(2, ""), tr);
@@ -83,7 +94,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
