@@ -1,0 +1,13 @@
+import os;
+import agentkit.sys;
+import agentkit.terminal;
+fn sb_have() bool { var o byte[>..] = []; exec_capture("", "command -v bwrap >/dev/null 2>&1 && echo y", o); contains(o[..], "y") }
+fn sb_wrap(profile const byte[:], workdir const byte[:], cmd const byte[:], out byte[>..]&) bool {
+	if profile == "full" { out.append(cmd); return true; }
+	if profile != "read-only" && profile != "workspace-write" { out.append("profile: read-only | workspace-write | full"); return false; }
+	if !sb_have() { out.append("no OS sandbox (bwrap) for profile "); out.append(profile); return false; }
+	out.append("bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-net --die-with-parent");
+	if profile == "workspace-write" { out.append(" --bind "); out.append(shq(workdir)); out.push(' '); out.append(shq(workdir)); }
+	out.append(" sh -c "); out.append(shq(cmd)); true
+}
+fn sb_run(profile const byte[:], workdir const byte[:], cmd const byte[:], out byte[>..]&) int { var w byte[>..] = []; if !sb_wrap(profile, workdir, cmd, w) { out.append(w[..]); return -1; } exec_capture("", w[..], out) }

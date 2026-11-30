@@ -35,6 +35,7 @@ import agentkit.gitwork;
 import agentkit.plan;
 import agentkit.fixloop;
 import agentkit.review;
+import agentkit.sandbox;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -670,6 +671,16 @@ fn test_review() {
 	write_file(str(tb(), "/rvrepo/c.txt"), "code\n");
 	var o byte[>..] = []; check("review produces findings", rv_review(str(tb(), "/rvrepo"), o)); check("review used model", contains(o[..], "the answer is 4"));
 }
+fn test_sandbox() {
+	var w1 byte[>..] = []; check("sandbox full passes through", sb_wrap("full", ".", "echo hi", w1) && w1[..] == "echo hi");
+	var w2 byte[>..] = []; check("sandbox rejects bad profile", !sb_wrap("bogus", ".", "echo hi", w2));
+	if !sb_have() { return; }
+	var w3 byte[>..] = []; sb_wrap("read-only", ".", "echo hi", w3); check("read-only unshares net", contains(w3[..], "--unshare-net")); check("read-only has no workspace bind", !contains(w3[..], "--bind"));
+	var w4 byte[>..] = []; sb_wrap("workspace-write", str(tb(), "/sbx"), "echo hi", w4); check("workspace-write binds workdir", contains(w4[..], "--bind"));
+	run_command(str("rm -rf ", tb(), "/sbx")); make_dirs(str(tb(), "/sbx"));
+	var ro byte[>..] = []; let rc1 = sb_run("read-only", str(tb(), "/sbx"), str("echo x > ", tb(), "/sbx/f.txt"), ro); check("read-only blocks workspace write", rc1 != 0);
+	var ww byte[>..] = []; let rc2 = sb_run("workspace-write", str(tb(), "/sbx"), str("echo x > ", tb(), "/sbx/f.txt && echo ok"), ww); check("workspace-write allows workspace write", rc2 == 0 && contains(ww[..], "ok"));
+}
 fn main() {
 	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") || getenv_or("AMNI_GW_STATE", "") != str(tb(), "/gateway.tsv") || getenv_or("AMNI_GW_ALLOW", "") != str(tb(), "/gateway-allow.txt") || getenv_or("AMNI_HW_FILE", "") != str(tb(), "/peripherals.tsv") || getenv_or("AMNI_COWORK_FILE", "") != str(tb(), "/cowork") || getenv_or("AMNI_WAKE_FILE", "") != str(tb(), "/wake-word") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -709,6 +720,7 @@ fn main() {
 	test_plan();
 	test_fix();
 	test_review();
+	test_sandbox();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
