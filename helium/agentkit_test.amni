@@ -1,5 +1,6 @@
 import os;
 import agentkit.mcp;
+import agentkit.skills;
 var PASS = 0;
 var FAILS = 0;
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
@@ -28,8 +29,39 @@ fn test_mcp() {
 	check("mcp sse pick", mcp_pick(d, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"x\"}\ndata: {\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}\n", 9, picked) && contains(picked, "\"id\":9"));
 	mcp_close_all(ms);
 }
+fn test_skills() {
+	run_command("rm -rf /tmp/agentkit-test-skills");
+	make_dirs("/tmp/agentkit-test-skills/devops/deploy-check");
+	write_file("/tmp/agentkit-test-skills/devops/deploy-check/SKILL.md", "---\nname: deploy-check\ndescription: \"Verify a deploy before reporting it live\"\n---\n1. Fetch the live URL and compare the build id.\n");
+	var ix byte[>..] = []; skill_index(ix);
+	check("skill nested scan", contains(ix, "- deploy-check: Verify a deploy before reporting it live"));
+	var v byte[>..] = [];
+	check("skill view", skill_view("deploy-check", v) && contains(v, "build id"));
+	var errs byte[>..][>..] = [];
+	check("lint rejects missing frontmatter", !skill_lint("just text", errs) && errs.len >= 2);
+	check("lint rejects secrets", !skill_lint("---\nname: x\ndescription: y\n---\nuse token ghp_abcdefghijklmnop in the header please\n", errs) && contains(errs[0], "secret"));
+	check("lint rejects bad name", !skill_lint("---\nname: Bad Name\ndescription: y\n---\nbody long enough to pass the body check\n", errs));
+	let good = "---\nname: game-loop\ndescription: Play a text game from its own command list\n---\nOnly send commands the game printed; when a move fails, record why.\n";
+	var o byte[>..] = [];
+	check("propose create stages", skill_propose("create", "game-loop", good, "", o) && contains(o, "staged"));
+	check("staged skill not live", skill_find("game-loop").path.len == 0);
+	var pend byte[>..] = []; skill_pending(pend);
+	check("pending lists op", contains(pend, "game-loop create"));
+	check("approve applies", skill_approve("game-loop", o) && skill_find("game-loop").path.len > 0);
+	check("create twice refused", !skill_propose("create", "game-loop", good, "", o));
+	check("patch needs unique match", !skill_propose("patch", "game-loop", "x", "nope-not-there", o));
+	check("patch stages", skill_propose("patch", "game-loop", "record the cause and the effect.", "record why.", o));
+	var t byte[>..] = [];
+	check("approve patch", skill_approve("game-loop", o) && skill_view("game-loop", t) && contains(t, "cause and the effect"));
+	check("patch name change refused", !skill_propose("patch", "game-loop", "name: other", "name: game-loop", o));
+	check("delete archives", skill_propose("delete", "game-loop", "", "", o) && skill_approve("game-loop", o) && skill_find("game-loop").path.len == 0 && file_exists("/tmp/agentkit-test-skills/game-loop/SKILL.md.archived"));
+	check("reject clears", skill_propose("create", "temp-skill", "---\nname: temp-skill\ndescription: t\n---\na body that is long enough here\n", "", o) && skill_reject("temp-skill") && !skill_approve("temp-skill", o));
+}
 fn main() {
+	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
+	test_skills();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
+	flush_stdout();
 	if FAILS > 0 { c_exit(1); }
 }

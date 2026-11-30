@@ -1,0 +1,105 @@
+import os;
+import agentkit.sys;
+struct Skill { name byte[>..] = [], desc byte[>..] = [], path byte[>..] = [] }
+fn skill_dirs() byte[>..][>..] {
+	var o byte[>..][>..] = [];
+	var v byte[>..] = [];
+	if env("AMNI_SKILL_DIRS", v) && v.len > 0 { for p in split(v, ':') { if p.len > 0 { o.push(copy(p)); } } } else { o.push(home_path(".config/amni/skills")); }
+	o
+}
+fn join_path(a const byte[:], b const byte[:]) byte[>..] { var o byte[>..] = []; o.append(a); if o.len > 0 && o[o.len - 1] != '/' { o.push('/'); } o.append(b); o }
+fn fm_get(text const byte[:], key const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	if !starts_with(text, "---") { return o; }
+	let end = find(text, "\n---", 3);
+	if end < 0 { return o; }
+	for ln in split(text[3..end], '\n') {
+		let t = trim(ln);
+		if t.len > key.len && starts_with(t, key) && t[key.len] == ':' { o.append(trim(t[key.len + 1..])); }
+	}
+	var q byte[>..] = [];
+	q.append(if o.len >= 2 && (o[0] == '"' || o[0] == '\'') && o[o.len - 1] == o[0] { o[1..o.len - 1] } else { o[..] });
+	q
+}
+fn fm_body(text const byte[:]) const byte[:] { let end = if starts_with(text, "---") { find(text, "\n---", 3) } else { -1 }; if end < 0 { text } else { let nl = find(text, "\n", end + 4); if nl < 0 { text[text.len..] } else { text[nl + 1..] } } }
+fn skill_add(dir const byte[:], name const byte[:], out Skill[>..]&) bool {
+	let p = join_path(join_path(dir, name), "SKILL.md");
+	var raw byte[>..] = [];
+	if !read_file(p, raw) { return false; }
+	var s = Skill{};
+	s.name = fm_get(raw, "name"); if s.name.len == 0 { s.name.append(name); }
+	s.desc = fm_get(raw, "description"); s.path = copy(p);
+	for x in out { if x.name == s.name { return true; } }
+	out.push(copy(s)); true
+}
+fn skill_scan(out Skill[>..]&) {
+	for d in skill_dirs() {
+		var ls byte[>..] = [];
+		if !list_dir(d, ls) { continue; }
+		for e in split(ls, '\n') {
+			if e.len == 0 || e[0] == '.' { continue; }
+			if !skill_add(d, e, out) && is_dir(join_path(d, e)) {
+				var sub byte[>..] = []; let cd = join_path(d, e);
+				if list_dir(cd, sub) { for f in split(sub, '\n') { if f.len > 0 && f[0] != '.' { skill_add(cd, f, out); } } }
+			}
+		}
+	}
+}
+fn skill_find(name const byte[:]) Skill { var all Skill[>..] = []; skill_scan(all); for s in all { if s.name == name { return copy(s); } } Skill{} }
+fn skill_index(out byte[>..]&) { var all Skill[>..] = []; skill_scan(all); for s in all { out.append("- "); out.append(s.name); out.append(": "); out.append(cut_utf8(s.desc, 200)); out.push('\n'); } }
+fn skill_view(name const byte[:], out byte[>..]&) bool { let s = skill_find(name); s.path.len > 0 && read_file(s.path, out) }
+fn name_ok(n const byte[:]) bool { if n.len == 0 || n.len > 64 || n[0] == '-' { return false; } for c in n { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false; } } true }
+fn skill_lint(text const byte[:], errs byte[>..][>..]&) bool {
+	errs.clear();
+	if !starts_with(text, "---\n") || find(text, "\n---", 3) < 0 { var e byte[>..] = []; e.append("missing --- frontmatter"); errs.push(copy(e)); }
+	let nm = fm_get(text, "name"); let ds = fm_get(text, "description");
+	if !name_ok(nm) { var e byte[>..] = []; e.append("name must be 1-64 chars of a-z, 0-9 and -"); errs.push(copy(e)); }
+	if ds.len == 0 || ds.len > 1024 { var e byte[>..] = []; e.append("description must be 1-1024 chars"); errs.push(copy(e)); }
+	if trim(fm_body(text)).len < 20 { var e byte[>..] = []; e.append("body is empty; write the procedure, commands and pitfalls"); errs.push(copy(e)); }
+	if text.len > 70000 { var e byte[>..] = []; e.append("over 70000 bytes; move detail into references/"); errs.push(copy(e)); }
+	for pat in split("sk-ant- sk-proj- ghp_ github_pat_ xoxb- xoxp- AKIA -----BEGIN glpat- AIza", ' ') { if contains(text, pat) { var e byte[>..] = []; e.append("looks like it contains a secret ("); e.append(pat); e.append("...)"); errs.push(copy(e)); } }
+	errs.len == 0
+}
+fn pending_dir() byte[>..] { join_path(skill_dirs()[0], ".pending") }
+fn auto_approve() bool { var v byte[>..] = []; env("AMNI_SKILL_AUTO_APPROVE", v) && v == "1" }
+fn skill_propose(op const byte[:], name const byte[:], content const byte[:], old const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if !name_ok(name) { out.append("bad skill name"); return false; }
+	let cur = skill_find(name);
+	var next byte[>..] = [];
+	if op == "create" { if cur.path.len > 0 { out.append("skill exists; use patch"); return false; } next.append(content); }
+	else if op == "patch" {
+		var raw byte[>..] = [];
+		if cur.path.len == 0 || !read_file(cur.path, raw) { out.append("no such skill"); return false; }
+		if old.len == 0 { next.append(content); } else {
+			let at = find(raw, old, 0);
+			if at < 0 || find(raw, old, at + 1) >= 0 { out.append("old_string must match exactly once"); return false; }
+			next.append(raw[..at]); next.append(content); next.append(raw[at + old.len..]);
+		}
+	}
+	else if op == "delete" { if cur.path.len == 0 { out.append("no such skill"); return false; } }
+	else { out.append("op must be create, patch or delete"); return false; }
+	var errs byte[>..][>..] = [];
+	if op != "delete" && !skill_lint(next, errs) { out.append("lint: "); for i in 0..errs.len { if i > 0 { out.append("; "); } out.append(errs[i]); } return false; }
+	if op != "delete" && fm_get(next, "name") != name { out.append("frontmatter name must equal the skill name"); return false; }
+	let pd = pending_dir(); make_dirs(pd);
+	write_file(join_path(pd, str(name, ".md")), next);
+	write_file(join_path(pd, str(name, ".op")), op);
+	if auto_approve() { return skill_approve(name, out); }
+	out.append("staged for approval: agentkit skills approve "); out.append(name); true
+}
+fn skill_pending(out byte[>..]&) { var ls byte[>..] = []; if list_dir(pending_dir(), ls) { for e in split(ls, '\n') { if ends_with(e, ".op") { var op byte[>..] = []; read_file(join_path(pending_dir(), e), op); out.append(e[..e.len - 3]); out.push(' '); out.append(op); out.push('\n'); } } } }
+fn skill_approve(name const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let pd = pending_dir(); let mp = join_path(pd, str(name, ".md")); let opp = join_path(pd, str(name, ".op"));
+	var op byte[>..] = []; var body byte[>..] = [];
+	if !read_file(opp, op) { out.append("nothing pending for "); out.append(name); return false; }
+	read_file(mp, body);
+	let cur = skill_find(name);
+	var ok = false;
+	if op == "delete" { ok = cur.path.len > 0 && rename_file(cur.path, str(cur.path, ".archived")); }
+	else { let target = if cur.path.len > 0 { copy(cur.path) } else { join_path(join_path(skill_dirs()[0], name), "SKILL.md") }; make_dirs(parent_dir(target)); ok = write_file_atomic(target, body); }
+	if ok { delete_file(mp); delete_file(opp); out.append(op); out.append("d "); out.append(name); } else { out.append("could not apply"); }
+	ok
+}
+fn skill_reject(name const byte[:]) bool { let pd = pending_dir(); let a = delete_file(join_path(pd, str(name, ".op"))); delete_file(join_path(pd, str(name, ".md"))); a }
