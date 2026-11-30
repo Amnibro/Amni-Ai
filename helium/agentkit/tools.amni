@@ -1,0 +1,141 @@
+import os;
+import json;
+import agentkit.sys;
+import agentkit.llm;
+import agentkit.mcp;
+import agentkit.skills;
+import agentkit.sessions;
+struct Call { id byte[>..] = [], name byte[>..] = [], args byte[>..] = [] }
+fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk. Returns ranked snippets with session and role.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills, one line each with name and when to use it.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read the full SKILL.md of one skill before following it.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill. It is checked and waits for the owner's approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Find tools on the configured MCP servers by keywords. Returns server, name, description and input schema.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call a tool found with mcp_search.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}}]" }
+fn tool_spec(ms Mcp[>..]&) byte[>..] {
+	let b = builtin_tools(); var o byte[>..] = []; o.append(b[..b.len - 1]);
+	for i in 0..ms.len {
+		if ms[i].eager && mcp_tools(ms[i]) {
+			var d = json::Doc{}; let r, e = json::parse(ms[i].tools, d);
+			json::each(d, r) { t =>
+				o.append(",{\"type\":\"function\",\"function\":{\"name\":"); jq(o, str("mcp__", ms[i].name, "__", jstr(d, json::member(d, t, "name")))); o.append(",\"description\":"); jq(o, cut_utf8(jstr(d, json::member(d, t, "description")), 1024));
+				let sc = json::member(d, t, "inputSchema"); o.append(",\"parameters\":"); o.append(if sc >= 0 { jtext(d, sc) } else { "{\"type\":\"object\",\"properties\":{}}" }); o.append("}}");
+			};
+		}
+	}
+	o.push(']'); o
+}
+fn arg_s(d json::Doc&, r int, k const byte[:]) const byte[:] { jstr(d, json::member(d, r, k)) }
+fn tool_run(ms Mcp[>..]&, name const byte[:], args const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var d = json::Doc{};
+	let r, e = json::parse(if args.len > 0 { args } else { "{}" }, d);
+	if e.len != 0 { out.append("arguments are not valid JSON: "); out.append(e); return false; }
+	if name == "session_search" { var ix byte[>..] = []; session_index(ix); session_search(arg_s(d, r, "query"), jint(d, json::member(d, r, "k"), 7), out); return true; }
+	if name == "skills_list" { skill_index(out); if out.len == 0 { out.append("no skills"); } return true; }
+	if name == "skill_view" { let ok = skill_view(arg_s(d, r, "name"), out); if !ok { out.append("no such skill"); } return ok; }
+	if name == "skill_propose" { return skill_propose(arg_s(d, r, "op"), arg_s(d, r, "name"), arg_s(d, r, "content"), arg_s(d, r, "old_string"), out); }
+	if name == "mcp_search" { mcp_search(ms, arg_s(d, r, "query"), 7, out); return true; }
+	let direct = starts_with(name, "mcp__");
+	let rest = if direct { name[5..] } else { "" };
+	let sep = find(rest, "__", 0);
+	let server = if name == "mcp_call" { arg_s(d, r, "server") } else if sep > 0 { rest[..sep] } else { "" };
+	let tool = if name == "mcp_call" { arg_s(d, r, "tool") } else if sep > 0 { rest[sep + 2..] } else { "" };
+	if server.len == 0 { out.append("unknown tool "); out.append(name); return false; }
+	let i = mcp_index(ms, server);
+	if i < 0 { out.append("unknown MCP server "); out.append(server); return false; }
+	let ar = if name == "mcp_call" { json::member(d, r, "arguments") } else { r };
+	let ok = mcp_call(ms[i], tool, if ar >= 0 { jtext(d, ar) } else { "{}" }, out);
+	if !ok { out.append(ms[i].err); }
+	ok
+}
+fn add_call(d json::Doc&, o int, n int, out Call[>..]&) {
+	let nm = jstr(d, json::member(d, o, "name"));
+	if nm.len == 0 { return; }
+	var a = json::member(d, o, "arguments"); if a < 0 { a = json::member(d, o, "args"); }
+	var c = Call{}; c.id.append(str("call_", now_s() % 100000, "_", n)); c.name.append(nm);
+	c.args.append(if a < 0 { "{}" } else if json::kind(d, a) == json::K_STR { jstr(d, a) } else { jtext(d, a) });
+	out.push(copy(c));
+}
+fn brace_end(t const byte[:], s int) int {
+	var depth = 0; var ins = false; var esc = false; var i = s;
+	while i < t.len {
+		let c = t[i];
+		if ins { if esc { esc = false; } else if c == '\\' { esc = true; } else if c == '"' { ins = false; } }
+		else if c == '"' { ins = true; } else if c == '{' { depth++; } else if c == '}' { depth--; if depth == 0 { return i + 1; } }
+		i++;
+	}
+	-1
+}
+fn fenced_calls(text const byte[:], out Call[>..]&) int {
+	out.clear();
+	var i = find(text, "```", 0);
+	while i >= 0 {
+		let nl = find(text, "\n", i);
+		let close = if nl >= 0 { find(text, "```", nl) } else { -1 };
+		if close < 0 { break; }
+		let tag = lc(trim(text[i + 3..nl]));
+		if tag == "tool_call" || tag == "json" || tag.len == 0 { var d = json::Doc{}; let r, e = json::parse(trim(text[nl + 1..close]), d); if e.len == 0 && json::kind(d, r) == json::K_OBJ { add_call(d, r, out.len, out); } }
+		i = find(text, "```", close + 3);
+	}
+	if out.len == 0 {
+		var s = find(text, "{", 0);
+		while s >= 0 {
+			let e = brace_end(text, s);
+			if e < 0 { break; }
+			var d = json::Doc{}; let r, err = json::parse(text[s..e], d);
+			let hit = err.len == 0 && json::kind(d, r) == json::K_OBJ && jstr(d, json::member(d, r, "name")).len > 0;
+			if hit { add_call(d, r, out.len, out); }
+			s = find(text, "{", if hit { e } else { s + 1 });
+		}
+	}
+	out.len
+}
+fn fence_prompt(tools const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	o.append("You have tools. Call one by emitting a fenced block exactly like this:\n```tool_call\n{\"name\":\"<tool_name>\",\"arguments\":{\"<arg>\":\"<value>\"}}\n```\nSeveral blocks per turn are fine. Results come back as OBSERVATION blocks. When the task is done, answer in plain text with no tool_call fences.\n\nTools:\n");
+	var d = json::Doc{}; let r, e = json::parse(tools, d);
+	json::each(d, r) { t => let f = json::member(d, t, "function"); o.append("- "); o.append(jstr(d, json::member(d, f, "name"))); o.append(": "); o.append(jstr(d, json::member(d, f, "description"))); o.append("\n    arguments: "); o.append(jtext(d, json::member(d, json::member(d, f, "parameters"), "properties"))); o.push('\n'); };
+	o
+}
+fn observation(c Call&, body const byte[:]) byte[>..] { let cap = 4000; str("OBSERVATION (tool_call_id=", c.id, " tool=", c.name, "):\n", cut_utf8(body, cap), if body.len > cap { str("\n...[truncated ", body.len - cap, " bytes]") } else { "" }) }
+fn msg(role const byte[:], content const byte[:]) byte[>..] { var o byte[>..] = []; o.append("{\"role\":"); jq(o, role); o.append(",\"content\":"); jq(o, content); o.push('}'); o }
+fn chat_body(msgs byte[>..][>..]&, tools const byte[:], native bool) byte[>..] {
+	var b byte[>..] = []; b.append("{\"messages\":[");
+	for i in 0..msgs.len { if i > 0 { b.push(','); } b.append(msgs[i]); }
+	b.append("],\"temperature\":0.3,\"max_tokens\":"); b.append(getenv_or("AMNI_LLM_MAX_TOKENS", "1200")); b.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}");
+	if native { b.append(",\"tools\":"); b.append(tools); b.append(",\"tool_choice\":\"auto\""); }
+	b.push('}'); b
+}
+fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>..]&, max_steps int, trace byte[>..]&, out byte[>..]&) bool {
+	out.clear();
+	let tools = tool_spec(ms);
+	var native = getenv_or("AMNI_TOOL_MODE", "native") != "fenced";
+	var msgs byte[>..][>..] = [];
+	msgs.push(msg("system", if native { sys } else { str(sys, "\n\n", fence_prompt(tools)) }));
+	msgs.push(msg("user", user));
+	var step = 0;
+	while step < max_steps {
+		step++;
+		var d = json::Doc{}; var m = -1; var err byte[>..] = [];
+		if !llm_post(url, chat_body(msgs, tools, native), d, m, err) {
+			if !native || !(starts_with(err, "model server HTTP 4") || starts_with(err, "model server HTTP 5")) { out.append(err); return false; }
+			native = false; msgs[0] = msg("system", str(sys, "\n\n", fence_prompt(tools))); trace.append("native tools rejected, using fenced format\n"); step--; continue;
+		}
+		let content = jstr(d, json::member(d, m, "content"));
+		let tc = json::member(d, m, "tool_calls");
+		var calls Call[>..] = [];
+		json::each(d, tc) { t => let f = json::member(d, t, "function"); add_call(d, f, calls.len, calls); let id = jstr(d, json::member(d, t, "id")); if id.len > 0 { calls[calls.len - 1].id.clear(); calls[calls.len - 1].id.append(id); } };
+		let via_native = calls.len > 0;
+		if !via_native { fenced_calls(content, calls); }
+		if calls.len == 0 { out.append(content); return true; }
+		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); msgs.push(copy(a)); }
+		else { msgs.push(msg("assistant", content)); }
+		var obs byte[>..] = [];
+		for c in calls {
+			var res byte[>..] = [];
+			let ok = tool_run(ms, c.name, c.args, res);
+			trace.append(str(if via_native { "native " } else { "fenced " }, c.name, " ", cut_utf8(c.args, 200), if ok { " ok" } else { " error" }, "\n"));
+			if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, c.id); t.append(",\"content\":"); jq(t, cut_utf8(res, 4000)); t.push('}'); msgs.push(copy(t)); }
+			else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(c, res)); }
+		}
+		if obs.len > 0 { msgs.push(msg("user", obs)); }
+	}
+	out.append("stopped after "); out.append(str(max_steps)); out.append(" steps without a final answer");
+	false
+}

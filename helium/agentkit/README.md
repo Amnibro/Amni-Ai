@@ -43,3 +43,9 @@ Listings show target types and hosts only. A goal job loops worker then judge: t
 - `agentkit cron list | next <schedule> | remove|enable|disable <id> | run <id> | tick`
 - `agentkit cron angel [secs]` ticks forever
 - `agentkit goal <goal> [max_rounds]` exits 0 when the judge says done, 2 when not
+
+## Tool calling
+
+`agentkit chat <prompt> [trace]` runs a tool loop against the OpenAI-compatible server at `$AMNI_LLM_URL` (default the llama-server on 8807, started with `--jinja`). It sends `tools` with `tool_choice: auto` and reads `message.tool_calls`; results go back as `tool` messages. When the model answers in text with fenced blocks instead, or the server rejects `tools` with an HTTP error, it switches to the existing fenced format (```` ```tool_call ```` blocks, then JSON code blocks, then bare JSON with a `name`) and returns results as `OBSERVATION (tool_call_id=... tool=...)` messages, matching `amni/serve/tool_protocol.py`. `AMNI_TOOL_MODE=fenced` forces the fenced format and `AMNI_TOOL_STEPS` caps the loop (default 7).
+
+Tools: `session_search`, `skills_list`, `skill_view`, `skill_propose` (always waits for approval; the model cannot approve), `mcp_search` and `mcp_call`, plus every tool of a server marked `"eager": true` as `mcp__<server>__<tool>`.

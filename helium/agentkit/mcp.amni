@@ -149,10 +149,8 @@ fn mcp_search(ms Mcp[>..]&, query const byte[:], k int, out byte[>..]&) {
 		json::each(d, root) { t =>
 			var hay byte[>..] = []; hay.append(jstr(d, json::member(d, t, "name"))); hay.push(' '); hay.append(jstr(d, json::member(d, t, "description")));
 			var sc = 0; for w in terms { sc += count_ci(hay, w); }
-			if sc > 0 || terms.len == 0 {
-				var h byte[>..] = []; h.append("{\"server\":"); jq(h, ms[i].name); h.append(",\"name\":"); jq(h, jstr(d, json::member(d, t, "name"))); h.append(",\"description\":"); jq(h, cut_utf8(jstr(d, json::member(d, t, "description")), 300)); h.append(",\"inputSchema\":"); let s = json::member(d, t, "inputSchema"); h.append(if s >= 0 { jtext(d, s) } else { "{}" }); h.push('}');
-				hits.push(copy(h)); scores.push(sc);
-			}
+			var h byte[>..] = []; h.append("{\"server\":"); jq(h, ms[i].name); h.append(",\"name\":"); jq(h, jstr(d, json::member(d, t, "name"))); h.append(",\"description\":"); jq(h, cut_utf8(jstr(d, json::member(d, t, "description")), 300)); h.append(",\"inputSchema\":"); let s = json::member(d, t, "inputSchema"); h.append(if s >= 0 { jtext(d, s) } else { "{}" }); h.push('}');
+			hits.push(copy(h)); scores.push(sc);
 		};
 	}
 	out.push('[');
