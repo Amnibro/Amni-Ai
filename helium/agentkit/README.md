@@ -51,3 +51,12 @@ Listings show target types and hosts only. Cron jobs and goals run through the t
 `agentkit chat <prompt> [trace]` runs a tool loop against the OpenAI-compatible server at `$AMNI_LLM_URL` (default the llama-server on 8807, started with `--jinja`). It sends `tools` with `tool_choice: auto` and reads `message.tool_calls`; results go back as `tool` messages. When the model answers in text with fenced blocks instead, or the server rejects `tools` with an HTTP error, it switches to the existing fenced format (```` ```tool_call ```` blocks, then JSON code blocks, then bare JSON with a `name`) and returns results as `OBSERVATION (tool_call_id=... tool=...)` messages, matching `amni/serve/tool_protocol.py`. `AMNI_TOOL_MODE=fenced` forces the fenced format and `AMNI_TOOL_STEPS` caps the loop (default 7).
 
 Tools: `session_search`, `skills_list`, `skill_view`, `skill_propose` (always waits for approval; the model cannot approve), `mcp_search` and `mcp_call`, plus every tool of a server marked `"eager": true` as `mcp__<server>__<tool>`.
+
+## Context on disk
+
+Every message of a tool-loop run is appended to `$AMNI_CTX_DIR/<id>.jsonl` (default `~/.local/share/ami-atex/ctx`, beside the amnitex KV saves) and RAM keeps only byte offsets. Each request reads back just the system prompt, the running summary, the task and the recent window. `AMNI_CTX_ID` resumes a conversation from disk.
+
+- Compression: when the estimated tokens pass `AMNI_CTX_TOKENS` (default 70% of the server's `n_ctx` minus the reply budget, read from `/props`), older messages fold into a running summary in `<id>.sum`; the task stays pinned and tool calls are never split from their results
+- Spill: a tool result over `AMNI_SPILL_BYTES` (default 2777) goes to `spill/<id>-<n>.txt`; the model sees the head and a ref, and reads more with `context_read` by line range, query, or exclude
+- Dedupe: a repeat call with an identical result is sent as a short pointer to the earlier one while that one is still in the window
+- Project notes: `AGENTS.md` from the working directory and every parent, outermost first, joins the system prompt (`AMNI_CONTEXT_FILES` to change the names, `AMNI_CONTEXT_FILES_BYTES` to cap)

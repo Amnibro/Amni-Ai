@@ -4,6 +4,7 @@ import agentkit.skills;
 import agentkit.sessions;
 import agentkit.cron;
 import agentkit.tools;
+import agentkit.context;
 var PASS = 0;
 var FAILS = 0;
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
@@ -169,13 +170,56 @@ fn test_tools() {
 	check("native body has tools", contains(nb, "\"tool_choice\":\"auto\"") && !contains(fb, "\"tools\""));
 	check("fence prompt lists tools", contains(fence_prompt(spec), "- session_search:") && contains(fence_prompt(spec), "```tool_call"));
 }
+fn test_context() {
+	var c = Ctx{};
+	check("ctx rejects bad id", !ctx_open("../x", "s", c));
+	check("ctx open", ctx_open("t1", "You are a test.", c) && c.offs.len == 0);
+	ctx_add(c, msg("user", "Fix the build"));
+	for i in 0..7 { ctx_add(c, msg("assistant", str("thinking step ", i, " ", "padding text that makes this message longer than a few tokens so the budget fills"))); }
+	ctx_add(c, "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"a1\",\"type\":\"function\",\"function\":{\"name\":\"x\",\"arguments\":\"{}\"}}]}");
+	ctx_add(c, "{\"role\":\"tool\",\"tool_call_id\":\"a1\",\"content\":\"r1\"}");
+	ctx_add(c, "{\"role\":\"tool\",\"tool_call_id\":\"a2\",\"content\":\"r2\"}");
+	ctx_add(c, msg("assistant", "last"));
+	check("ctx kinds", c.kinds[8] == 1 && c.kinds[9] == 2 && c.kinds[11] == 0);
+	check("ctx reads back from disk", ctx_msg(c, 11) == msg("assistant", "last"));
+	let before = ctx_tokens(c);
+	var seen byte[>..] = [];
+	let folded = ctx_compress(c, 60, 3) { p, t => seen.append(t); str(p, "S:", c.upto) };
+	check("ctx compress folds", folded > 0 && ctx_tokens(c) < before && c.sum.len > 0 && contains(seen, "thinking step 0"));
+	check("ctx cut keeps tool pairs", c.kinds[c.upto] != 2);
+	check("ctx keeps task pinned", !contains(seen, "Fix the build"));
+	var w byte[>..][>..] = []; ctx_window(c, w);
+	check("ctx window", w.len == 2 + c.offs.len - c.upto && contains(w[0], "EARLIER IN THIS TASK") && contains(w[1], "Fix the build"));
+	var r = Ctx{};
+	check("ctx resumes from disk", ctx_open("t1", "ignored", r) && r.offs.len == c.offs.len && r.upto == c.upto && r.sum == c.sum && r.sys == "You are a test." && ctx_msg(r, 11) == msg("assistant", "last"));
+	var big byte[>..] = []; for i in 0..400 { big.append(str("line ", i + 1, " value ", i * 7, "\n")); }
+	let sp = ctx_spill(c, big, 500);
+	check("spill shrinks", sp.len < 700 && contains(sp, "ref \"t1-0\"") && file_exists("/tmp/agentkit-test-ctx/spill/t1-0.txt"));
+	check("spill small passthrough", ctx_spill(c, "tiny", 500) == "tiny");
+	var o byte[>..] = [];
+	check("context_read lines", context_read("t1-0", "300-301", "", "", o) && contains(o, "300: line 300 value 2093") && contains(o, "301: line 301") && !contains(o, "302:"));
+	check("context_read query", context_read("t1-0", "", "value 2793", "", o) && contains(o, "400: line 400"));
+	check("context_read alternatives and exclude", context_read("t1-0", "", "VALUE 7\n|value 14\n", "", o) && contains(o, "2: line 2 value 7") && contains(o, "3: line 3 value 14") && context_read("t1-0", "", "", "line", o) && contains(o, "401: \n"));
+	check("context_read bad ref", !context_read("../../etc/passwd", "", "", "", o) && !context_read("nope", "", "", "", o));
+	check("dedupe first", ctx_seen(c, "read a", "same", 11) < 0);
+	check("dedupe repeat", ctx_seen(c, "read a", "same", 12) == 11);
+	check("dedupe changed", ctx_seen(c, "read a", "different", 13) < 0);
+	c.upto = 14;
+	check("dedupe not when folded", ctx_seen(c, "read a", "different", 15) < 0);
+	make_dirs("/tmp/agentkit-test-ctx/proj/a/b");
+	write_file("/tmp/agentkit-test-ctx/proj/AGENTS.md", "outer rules");
+	write_file("/tmp/agentkit-test-ctx/proj/a/AGENTS.md", "inner rules");
+	let notes = project_notes("/tmp/agentkit-test-ctx/proj/a/b");
+	check("agents md loaded outer first", contains(notes, "outer rules") && contains(notes, "inner rules") && find(notes, "outer", 0) < find(notes, "inner", 0));
+}
 fn main() {
-	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
 	test_cron();
 	test_tools();
+	test_context();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }

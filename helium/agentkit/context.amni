@@ -1,0 +1,103 @@
+import os;
+import json;
+import agentkit.sys;
+struct Ctx { id byte[>..] = [], dir byte[>..] = [], sys byte[>..] = [], sum byte[>..] = [], upto int = 1, offs int[>..] = [], lens int[>..] = [], toks int[>..] = [], kinds int[>..] = [], keys byte[>..][>..] = [], hashes uint[>..] = [], at int[>..] = [], spills int = 0 }
+fn ctx_root() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
+fn tok_est(n int) int { (n + 3) / 4 }
+fn fnv(s const byte[:]) uint { var h uint = 14695981039346656037; for c in s { h = (h ^ (c as uint)) * 1099511628211; } h }
+fn safe_id(s const byte[:]) bool { if s.len == 0 || s.len > 96 { return false; } for c in s { if !(isalnum(c) || c == '-' || c == '_') { return false; } } true }
+fn ctx_file(c Ctx&, ext const byte[:]) byte[>..] { str(c.dir, "/", c.id, ext) }
+fn ctx_kind(line const byte[:]) int { if contains(line, "\"tool_calls\":") { 1 } else if starts_with(line, "{\"role\":\"tool\"") { 2 } else { 0 } }
+fn ctx_open(id const byte[:], sys const byte[:], c Ctx&) bool {
+	if !safe_id(id) { return false; }
+	c.id.clear(); c.id.append(id); c.dir = ctx_root(); make_dirs(str(c.dir, "/spill"));
+	c.offs.clear(); c.lens.clear(); c.toks.clear(); c.kinds.clear(); c.sum.clear(); c.upto = 1; c.sys.clear();
+	var s byte[>..] = [];
+	if read_file(ctx_file(c, ".sys"), s) && s.len > 0 { c.sys.append(s); } else { c.sys.append(sys); write_file_atomic(ctx_file(c, ".sys"), sys); }
+	var raw byte[>..] = [];
+	if read_file(ctx_file(c, ".jsonl"), raw) { var o = 0; for ln in split(raw, '\n') { if ln.len > 0 { c.offs.push(o); c.lens.push(ln.len); c.toks.push(tok_est(ln.len)); c.kinds.push(ctx_kind(ln)); } o += ln.len + 1; } }
+	var sm byte[>..] = [];
+	if read_file(ctx_file(c, ".sum"), sm) { let nl = find(sm, "\n", 0); let u, ok = parse_int(if nl > 0 { sm[..nl] } else { "" }); if ok && nl > 0 { c.upto = u; c.sum.append(sm[nl + 1..]); } }
+	var sp byte[>..] = []; if list_dir(str(c.dir, "/spill"), sp) { for n in split(sp, '\n') { if starts_with(n, str(id, "-")) { c.spills++; } } }
+	true
+}
+fn ctx_add(c Ctx&, line const byte[:]) int {
+	let n = c.offs.len; let cur = if n > 0 { c.offs[n - 1] + c.lens[n - 1] + 1 } else { 0 };
+	var o byte[>..] = []; o.append(line); o.push('\n');
+	append_file(ctx_file(c, ".jsonl"), o);
+	c.offs.push(cur); c.lens.push(line.len); c.toks.push(tok_est(line.len)); c.kinds.push(ctx_kind(line));
+	c.offs.len - 1
+}
+fn ctx_msg(c Ctx&, i int) byte[>..] { var o byte[>..] = []; read_file_range(ctx_file(c, ".jsonl"), c.offs[i], c.lens[i], o); o }
+fn ctx_sys_text(c Ctx&) byte[>..] { if c.sum.len == 0 { return str(c.sys); } str(c.sys, "\n\nEARLIER IN THIS TASK (summary of messages now stored on disk):\n", c.sum) }
+fn ctx_tokens(c Ctx&) int { var t = tok_est(ctx_sys_text(c).len); if c.toks.len > 0 { t += c.toks[0]; } for i in c.upto..c.toks.len { t += c.toks[i]; } t }
+fn ctx_window(c Ctx&, out byte[>..][>..]&) {
+	out.clear();
+	var s byte[>..] = []; s.append("{\"role\":\"system\",\"content\":"); jq(s, ctx_sys_text(c)); s.push('}'); out.push(copy(s));
+	if c.offs.len > 0 { out.push(ctx_msg(c, 0)); }
+	for i in (if c.upto > 1 { c.upto } else { 1 })..c.offs.len { out.push(ctx_msg(c, i)); }
+}
+fn msg_text(line const byte[:], cap int) byte[>..] {
+	var d = json::Doc{}; let r, e = json::parse(line, d);
+	var o byte[>..] = []; o.append(jstr(d, json::member(d, r, "role"))); o.append(": "); o.append(cut_utf8(jstr(d, json::member(d, r, "content")), cap));
+	json::each(d, json::member(d, r, "tool_calls")) { t => let f = json::member(d, t, "function"); o.append(" [calls "); o.append(jstr(d, json::member(d, f, "name"))); o.push(' '); o.append(cut_utf8(jstr(d, json::member(d, f, "arguments")), 300)); o.push(']'); };
+	o
+}
+fn ctx_compress<F>(c Ctx&, budget int, keep int) int {
+	var folded = 0;
+	while ctx_tokens(c) > budget {
+		var cut = c.offs.len - keep;
+		while cut > c.upto && c.kinds[cut] == 2 { cut--; }
+		if cut <= c.upto { break; }
+		var txt byte[>..] = [];
+		for i in c.upto..cut { txt.append(msg_text(ctx_msg(c, i), 1500)); txt.push('\n'); }
+		let ns = F(c.sum, txt);
+		c.sum.clear(); c.sum.append(if ns.len > 0 { ns } else { str("[", cut - c.upto, " earlier messages are on disk and were not summarized]") });
+		folded += cut - c.upto; c.upto = cut;
+		write_file_atomic(ctx_file(c, ".sum"), str(c.upto, "\n", c.sum));
+	}
+	folded
+}
+fn ctx_spill(c Ctx&, body const byte[:], cap int) byte[>..] {
+	if body.len <= cap { return str(body); }
+	let ref = str(c.id, "-", c.spills); c.spills++;
+	write_file(str(c.dir, "/spill/", ref, ".txt"), body);
+	var lines = 1; for ch in body { if ch == '\n' { lines++; } }
+	str(cut_utf8(body, cap * 2 / 3), "\n...\n[full output: ", body.len, " bytes, ", lines, " lines, stored on disk as ref \"", ref, "\"; call context_read with that ref and lines \"a-b\", a query, or exclude set to text that common lines share to see only the unusual ones]")
+}
+fn ctx_seen(c Ctx&, key const byte[:], body const byte[:], at int) int {
+	let h = fnv(body);
+	for i in 0..c.keys.len { if c.keys[i] == key { if c.hashes[i] == h && c.at[i] >= c.upto { return c.at[i]; } c.hashes[i] = h; c.at[i] = at; return -1; } }
+	c.keys.push(str(key)); c.hashes.push(h); c.at.push(at); -1
+}
+fn any_of(line const byte[:], alts byte[>..][>..]&) bool { let l = lc(line); for a in alts { if a.len > 0 && contains(l, a) { return true; } } false }
+fn alts_of(q const byte[:]) byte[>..][>..] { var o byte[>..][>..] = []; let lq = lc(q); for a in split(lq, '|') { let t = trim(a); if t.len > 0 { o.push(str(t)); } } o }
+fn context_read(ref const byte[:], lines const byte[:], query const byte[:], exclude const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if !safe_id(ref) { out.append("bad ref"); return false; }
+	var t byte[>..] = [];
+	if !read_file(str(ctx_root(), "/spill/", ref, ".txt"), t) { out.append("no such ref"); return false; }
+	let ls = split(t, '\n');
+	let dash = find(lines, "-", 0);
+	let a, aok = parse_int(if dash > 0 { lines[..dash] } else { lines }); let b, bok = parse_int(if dash > 0 { lines[dash + 1..] } else { lines });
+	var q = alts_of(query); var x = alts_of(exclude);
+	var hits = 0;
+	for i in 0..ls.len {
+		let n = i + 1;
+		let want = if q.len > 0 || x.len > 0 { (q.len == 0 || any_of(ls[i], q)) && !any_of(ls[i], x) } else if aok { n >= a && n <= (if bok { b } else { a }) } else { n <= 40 };
+		if want && out.len < 6000 && hits < 77 { out.append(str(n)); out.append(": "); out.append(ls[i]); out.push('\n'); hits++; }
+	}
+	out.append(str("[", ls.len, " lines total]"));
+	true
+}
+fn project_notes(start const byte[:]) byte[>..] {
+	var dirs byte[>..][>..] = [];
+	var d byte[>..] = []; d.append(start);
+	while d.len > 0 { dirs.push(copy(d)); if d == "/" { break; } let p = str(parent_dir(d)); if p.len == 0 || p == d { break; } d.clear(); d.append(p); }
+	let nv = getenv_or("AMNI_CONTEXT_FILES", "AGENTS.md"); let names = split(nv, ':');
+	let cap, cok = parse_int(getenv_or("AMNI_CONTEXT_FILES_BYTES", "7000"));
+	var o byte[>..] = [];
+	var k = dirs.len;
+	while k > 0 { k--; for n in names { var t byte[>..] = []; let p = str(dirs[k], if dirs[k] == "/" { "" } else { "/" }, n); if read_file(p, t) && t.len > 0 && o.len < (if cok { cap } else { 7000 }) { o.append("\n\n# "); o.append(p); o.push('\n'); o.append(cut_utf8(t, (if cok { cap } else { 7000 }) - o.len)); } } }
+	o
+}
