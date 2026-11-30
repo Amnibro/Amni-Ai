@@ -215,6 +215,30 @@ fn test_context() {
 	write_file("/tmp/agentkit-test-ctx/proj/a/AGENTS.md", "inner rules");
 	let notes = project_notes("/tmp/agentkit-test-ctx/proj/a/b");
 	check("agents md loaded outer first", contains(notes, "outer rules") && contains(notes, "inner rules") && find(notes, "outer", 0) < find(notes, "inner", 0));
+	var kk byte[>..][>..] = []; var aa byte[>..][>..] = [];
+	ref_scan("see @file:/tmp/x.txt and @url:https://e.test/a, plus @dir:/tmp and email a@b.c and @session:s7 end", kk, aa);
+	check("ref scan kinds", kk.len == 4 && kk[0] == "file" && kk[1] == "url" && kk[2] == "dir" && kk[3] == "session");
+	check("ref scan args", aa[0] == "/tmp/x.txt" && aa[1] == "https://e.test/a" && aa[2] == "/tmp" && aa[3] == "s7");
+	check("ref scan ignores email", !contains(str(aa[0], aa[1], aa[2], aa[3]), "a@b.c"));
+	write_file("/tmp/agentkit-test-ctx/f1.txt", "hello from a file");
+	var rb byte[>..] = []; check("ref resolve file", ref_resolve("file", "/tmp/agentkit-test-ctx/f1.txt", rb) && rb == "hello from a file");
+	check("ref resolve caches", file_exists(ref_cache_path("file", "/tmp/agentkit-test-ctx/f1.txt")));
+	write_file("/tmp/agentkit-test-ctx/f1.txt", "changed on disk");
+	var rc2 byte[>..] = []; check("ref lazy cache hit", ref_resolve("file", "/tmp/agentkit-test-ctx/f1.txt", rc2) && rc2 == "hello from a file");
+	make_dirs("/tmp/agentkit-test-ctx/refdir/sub");
+	write_file("/tmp/agentkit-test-ctx/refdir/a.txt", "x");
+	var rd2 byte[>..] = []; check("ref resolve dir", ref_resolve("dir", "/tmp/agentkit-test-ctx/refdir", rd2) && contains(rd2, "a.txt") && contains(rd2, "sub/"));
+	var rm byte[>..] = []; check("ref resolve missing file", !ref_resolve("file", "/tmp/agentkit-test-ctx/nope.txt", rm) && contains(rm, "@file not found"));
+	make_dirs("/tmp/agentkit-test-sessions/conv");
+	write_file("/tmp/agentkit-test-sessions/conv/sess9.jsonl", "{\"role\":\"user\",\"content\":\"ship the fix\"}\n{\"role\":\"assistant\",\"content\":\"done shipping\"}\n");
+	var rs byte[>..] = []; check("ref resolve session", ref_resolve("session", "sess9", rs) && contains(rs, "user: ship the fix") && contains(rs, "assistant: done shipping"));
+	var rx byte[>..] = []; var cc = Ctx{}; ctx_open("rfx", "s", cc);
+	let rn = ctx_expand_refs(cc, "look at @file:/tmp/agentkit-test-ctx/f1.txt and @file:/tmp/agentkit-test-ctx/f1.txt twice", rx);
+	check("ref expand dedups", rn == 1 && contains(rx, "@file:/tmp/agentkit-test-ctx/f1.txt"));
+	var big byte[>..] = []; for i in 0..500 { big.append(str("row ", i, "\n")); }
+	write_file("/tmp/agentkit-test-ctx/big.txt", big);
+	var rx2 byte[>..] = []; let rn2 = ctx_expand_refs(cc, "check @file:/tmp/agentkit-test-ctx/big.txt", rx2);
+	check("ref expand spills large to disk", rn2 == 1 && contains(rx2, "stored on disk as ref"));
 }
 fn test_control() {
 	var rd byte[>..] = [];

@@ -102,6 +102,12 @@ fn cmd_term() int {
 	if sub == "jobs" { job_list(o); print(o); return 0; }
 	fail("term: run <backend> <command> | confirm <token> once|session|always | cancel <token> | pending | grants | start <backend> <command> | poll <id> | tail <id> [n] | kill <id> | jobs")
 }
+fn cmd_refs() int {
+	var text byte[>..] = []; let a = arg_or(2, "-"); if a == "-" { read_stdin(text); } else { text.append(a); }
+	var c = Ctx{}; ctx_open(str("refs", time_ns() / 1000), "", c);
+	var o byte[>..] = []; let n = ctx_expand_refs(c, text, o);
+	print(str("[resolved ", n, " references]")); print(o); 0
+}
 fn cmd_ctl() int { let id = arg_or(2, ""); let what = arg_or(3, ""); let line = if what == "redirect" { str("redirect ", arg_or(4, "")) } else { str(what) }; if (what != "stop" && what != "redirect") || !ctl_send(id, line) { return fail("ctl: <context-id> stop | redirect <text>"); } print("sent"); 0 }
 fn cmd_subagents() int {
 	var ts byte[>..][>..] = [];
@@ -117,7 +123,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }

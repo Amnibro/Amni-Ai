@@ -1,6 +1,8 @@
 import os;
 import json;
 import agentkit.sys;
+import net.http;
+import agentkit.sessions;
 struct Ctx { id byte[>..] = [], dir byte[>..] = [], sys byte[>..] = [], sum byte[>..] = [], upto int = 1, offs int[>..] = [], lens int[>..] = [], toks int[>..] = [], kinds int[>..] = [], keys byte[>..][>..] = [], hashes uint[>..] = [], at int[>..] = [], spills int = 0 }
 fn ctx_root() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
 fn tok_est(n int) int { (n + 3) / 4 }
@@ -121,4 +123,65 @@ fn budget_check(b Budget&, step int, note byte[>..]&) bool {
 	if last { note.append(str("[budget] This is your final step (step ", step, " of ", b.steps, ", ", b.used, " tokens, ", el, "s). Tools are off: answer now with what you have and say what is left.")); }
 	else if warn { b.warned = true; note.append(str("[budget] Step ", step, " of ", b.steps, " (", b.used, if b.tokens > 0 { str(" of ", b.tokens) } else { str("") }, " tokens, ", el, if b.secs > 0 { str(" of ", b.secs) } else { str("") }, "s). Start wrapping up.")); }
 	last
+}
+fn ref_term(c byte) bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || c == ')' || c == '"' || c == '\'' }
+fn ref_scan(text const byte[:], kinds byte[>..][>..]&, argv byte[>..][>..]&) {
+	kinds.clear(); argv.clear();
+	var i = 0;
+	while i < text.len {
+		if text[i] == '@' && (i == 0 || text[i - 1] == ' ' || text[i - 1] == '\n' || text[i - 1] == '\t' || text[i - 1] == '(') {
+			var j = i + 1; while j < text.len && isalpha(text[j]) { j++; }
+			let kind = text[i + 1..j];
+			if j < text.len && text[j] == ':' && (kind == "file" || kind == "dir" || kind == "url" || kind == "session") {
+				var k = j + 1; while k < text.len && !ref_term(text[k]) { k++; }
+				if k > j + 1 { kinds.push(str(kind)); argv.push(str(text[j + 1..k])); i = k; continue; }
+			}
+		}
+		i++;
+	}
+}
+fn refs_dir() byte[>..] { let d = str(ctx_root(), "/refs"); make_dirs(d); d }
+fn ref_cache_path(kind const byte[:], arg const byte[:]) byte[>..] { str(refs_dir(), "/", str(fnv(str(kind, ":", arg))), ".txt") }
+fn find_session(dir const byte[:], id const byte[:], depth int, out byte[>..]&) bool {
+	if depth > 7 { return false; }
+	var ls byte[>..] = []; if !list_dir(dir, ls) { return false; }
+	for e in split(ls, '\n') {
+		if e.len == 0 || e[0] == '.' { continue; }
+		let p = str(dir, "/", e);
+		if is_dir(p) { if find_session(p, id, depth + 1, out) { return true; } }
+		else if session_name(p) == id || e == id { read_file(p, out); return true; }
+	}
+	false
+}
+fn ref_render_session(raw const byte[:], out byte[>..]&) {
+	for ln in split(raw, '\n') { if trim(ln).len == 0 { continue; } var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 { continue; } let role = turn_role(d, r); let txt = turn_text(d, r); if txt.len > 0 { if role.len > 0 { out.append(role); out.append(": "); } out.append(txt); out.push('\n'); } }
+}
+fn ref_resolve(kind const byte[:], arg const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let cp = ref_cache_path(kind, arg);
+	if read_file(cp, out) && out.len > 0 { return true; }
+	let cap, cok = parse_int(getenv_or("AMNI_REF_BYTES", "20000")); let lim = if cok { cap } else { 20000 };
+	if kind == "file" { if !read_file_range(arg, 0, lim, out) || out.len == 0 { out.clear(); out.append("[@file not found: "); out.append(arg); out.push(']'); return false; } }
+	else if kind == "dir" { var ls byte[>..] = []; if !list_dir(arg, ls) { out.append("[@dir not found: "); out.append(arg); out.push(']'); return false; } for e in split(ls, '\n') { if e.len > 0 { out.append(e); out.append(if is_dir(str(arg, "/", e)) { "/\n" } else { "\n" }); } } }
+	else if kind == "url" { let r = net::http_fetch("GET", arg, "", "", 20000); if r.status < 200 || r.status >= 300 { out.append("[@url HTTP "); out.append(str(r.status)); out.push(']'); return false; } out.append(cut_utf8(r.body, lim)); }
+	else if kind == "session" { var raw byte[>..] = []; var found = false; for d in session_dirs() { if find_session(d, arg, 0, raw) { found = true; break; } } if !found { out.append("[@session not found: "); out.append(arg); out.push(']'); return false; } ref_render_session(raw, out); }
+	else { return false; }
+	write_file(cp, out); true
+}
+fn ctx_expand_refs(c Ctx&, text const byte[:], out byte[>..]&) int {
+	out.clear();
+	var kinds byte[>..][>..] = []; var argv byte[>..][>..] = [];
+	ref_scan(text, kinds, argv);
+	var seen byte[>..][>..] = [];
+	var n = 0;
+	for i in 0..kinds.len {
+		let tag = str("@", kinds[i], ":", argv[i]);
+		var dup = false; for sgn in seen { if sgn == tag { dup = true; } }
+		if dup { continue; } seen.push(str(tag));
+		var body byte[>..] = []; ref_resolve(kinds[i], argv[i], body);
+		out.append("\n\n"); out.append(tag); out.push('\n');
+		out.append(ctx_spill(c, body, 2000));
+		n++;
+	}
+	n
 }
