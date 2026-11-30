@@ -2,6 +2,7 @@ import os;
 import agentkit.mcp;
 import agentkit.skills;
 import agentkit.sessions;
+import agentkit.cron;
 var PASS = 0;
 var FAILS = 0;
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
@@ -85,11 +86,55 @@ fn test_sessions() {
 	check("rotation drops stale rows", session_search("license", 7, s) == 0);
 	check("snippet centers term", contains(snippet("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa needle tail", "needle", 30), "needle"));
 }
+fn test_cron() {
+	let base = 1796000000;
+	check("cron step range weekday", civil(cron_next("*/15 9-17 * * 1-5", base)).wd >= 1 && civil(cron_next("*/15 9-17 * * 1-5", base)).mi % 15 == 0);
+	let t7 = cron_next("0 7 * * *", base); let c7 = civil(t7);
+	check("cron daily hour", c7.h == 7 && c7.mi == 0 && t7 > base && t7 - base <= 86400);
+	let tor = civil(cron_next("0 0 13 * 5", base));
+	check("cron dom or dow", tor.d == 13 || tor.wd == 5);
+	check("cron sunday as 7", civil(cron_next("0 9 * * 7", base)).wd == 0);
+	check("cron list and range step", civil(cron_next("5,35 */2 * * *", base)).h % 2 == 0);
+	check("cron every", cron_next("every 7m", base) == base + 420 && cron_next("@hourly", base) == base + 3600);
+	check("cron rejects bad", cron_next("61 * * * *", base) < 0 && cron_next("nope", base) < 0 && cron_next("every 0m", base) < 0);
+	let leap = civil(cron_next("0 12 29 2 *", base));
+	check("cron leap day", leap.mo == 2 && leap.d == 29 && leap.y % 4 == 0);
+	var o byte[>..] = [];
+	check("cron add rejects bad schedule", !cron_add("x y", "p", "", false, "", o));
+	check("cron add rejects bad deliver", !cron_add("every 1m", "p", "{}", false, "", o));
+	var dl byte[>..] = [];
+	dl.append("[{\"type\":\"file\",\"path\":\"/tmp/agentkit-test-cron/out/report.md\"},{\"type\":\"mcp\",\"server\":\"fake\",\"tool\":\"add\",\"args\":{\"a\":1}},{\"type\":\"webhook\",\"url\":\"http://127.0.0.1:1/hook?key=SECRET\",\"token_env\":\"NOPE\"}]");
+	check("cron add", cron_add("every 1m", "say hi", dl, false, "greeter", o));
+	check("cron add goal", cron_add("0 7 * * *", "plan the day", "[{\"type\":\"file\",\"path\":\"/tmp/agentkit-test-cron/out/goal.md\"}]", true, "", o));
+	var ls byte[>..] = []; cron_list(ls);
+	check("cron list redacts", contains(ls, "greeter") && contains(ls, "127.0.0.1") && !contains(ls, "SECRET") && contains(ls, "fake/add"));
+	var rep byte[>..] = [];
+	var seen byte[>..] = [];
+	let n = cron_tick(now_s() + 61, "", rep) { p, g, r => seen.append(p); seen.append(if g { "+goal" } else { "" }); str("result for ", p) };
+	check("cron tick fires due only", n == 1 && seen == "say hi");
+	var rf byte[>..] = []; read_file("/tmp/agentkit-test-cron/out/report.md", rf);
+	check("cron file delivery", contains(rf, "## greeter") && contains(rf, "result for say hi"));
+	check("cron webhook failure reported", contains(rep, "webhook") && !contains(rep, "SECRET"));
+	var oc byte[>..] = []; read_file("/tmp/agentkit-test-cron/outcomes.jsonl", oc);
+	check("cron outcome logged", contains(oc, "result for say hi") && contains(oc, "delivery_errors"));
+	check("cron not refired", cron_tick(now_s() + 62, "", rep) { p, g, r => str("x") } == 0);
+	var d = json::Doc{}; let root = jobs_load(d); var gid byte[>..] = [];
+	json::each(d, root) { j => if jstr(d, json::member(d, j, "label")) == "plan the day" { gid.append(jstr(d, json::member(d, j, "id"))); } };
+	seen.clear();
+	check("cron run by id with goal", cron_tick(0, gid, rep) { p, g, r => seen.append(if g && r == 7 { "goal7" } else { "plain" }); str("x") } == 1 && seen == "goal7");
+	check("cron disable", cron_set(gid, "disable") && cron_tick(now_s() + 99999, "", rep) { p, g, r => str("x") } == 1);
+	check("cron remove", cron_set(gid, "remove") && !cron_set(gid, "remove"));
+	var rs byte[>..] = []; var nx byte[>..] = [];
+	check("judge parse done", judge_parse("```json\n{\"done\":true,\"reason\":\"all set\",\"next\":\"\"}", rs, nx) && rs == "all set");
+	check("judge parse not done", !judge_parse("{\"done\":false,\"reason\":\"missing tests\",\"next\":\"add tests\"}", rs, nx) && nx == "add tests");
+	check("judge parse garbage", !judge_parse("sure!", rs, nx) && rs.len > 0);
+}
 fn main() {
-	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
+	test_cron();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }

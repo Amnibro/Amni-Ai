@@ -25,3 +25,21 @@ SQLite FTS5 (porter stemming) over every JSONL conversation under `$AMNI_SESSION
 
 - `agentkit sessions index`
 - `agentkit sessions search <query> [k] [summary]` ranks with bm25, all words first and any word as fallback, and with `summary` asks the model at `$AMNI_LLM_URL` to sum up the hits
+
+## Cron and goals
+
+Jobs live in `$AMNI_CRON_DIR` (default `~/.local/share/amni/cron`): `jobs.json` and an `outcomes.jsonl` log of every run. Schedules are 5-field cron in local time (`*`, `a-b`, `*/n`, `a-b/n`, lists, Sunday as 0 or 7, day-of-month OR day-of-week when both are set), `@hourly`, `@daily`, `@weekly` or `every <n>s|m|h|d`.
+
+Delivery is a JSON array of targets, so any channel with an MCP server works without new code:
+
+- `{"type":"file","path":"..."}` appends a dated section
+- `{"type":"webhook","url":"...","token_env":"VAR"}` POSTs `{"job","text"}`; the token comes from the environment, never the job file
+- `{"type":"mcp","server":"...","tool":"...","args":{...},"text_arg":"text"}` calls an MCP tool with the result
+- `{"type":"stdout"}`
+
+Listings show target types and hosts only. A goal job loops worker then judge: the judge answers JSON `{done, reason, next}` under a schema, and the worker gets the reason and next step until done or `max_rounds` (default 7).
+
+- `agentkit cron add <schedule> <prompt> [deliver-json] [goal] [label]`
+- `agentkit cron list | next <schedule> | remove|enable|disable <id> | run <id> | tick`
+- `agentkit cron angel [secs]` ticks forever
+- `agentkit goal <goal> [max_rounds]` exits 0 when the judge says done, 2 when not

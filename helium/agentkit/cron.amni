@@ -1,0 +1,210 @@
+import os;
+import json;
+import net.http;
+import agentkit.sys;
+import agentkit.llm;
+import agentkit.mcp;
+struct Civil { y int = 0, mo int = 0, d int = 0, h int = 0, mi int = 0, wd int = 0 }
+fn civil(t int) Civil {
+	let lt = t + utc_offset(t);
+	let days = if lt >= 0 { lt / 86400 } else { (lt - 86399) / 86400 };
+	let secs = lt - days * 86400;
+	let z = days + 719468; let era = (if z >= 0 { z } else { z - 146096 }) / 146097; let doe = z - era * 146097;
+	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); let mp = (5 * doy + 2) / 153;
+	let d = doy - (153 * mp + 2) / 5 + 1; let m = if mp < 10 { mp + 3 } else { mp - 9 };
+	Civil { y: yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), mo: m, d: d, h: secs / 3600, mi: (secs / 60) % 60, wd: (days % 7 + 11) % 7 }
+}
+fn cron_field(f const byte[:], lo int, hi int) uint, bool {
+	var mask uint = 0;
+	for part in split(f, ',') {
+		let sl = find(part, "/", 0);
+		let rng = if sl >= 0 { part[..sl] } else { part };
+		var step = 1;
+		if sl >= 0 { let s, ok = parse_int(part[sl + 1..]); if !ok || s <= 0 { return 0, false; } step = s; }
+		var a = lo; var b = hi;
+		if rng != "*" {
+			let dash = find(rng, "-", 0);
+			let x, xok = parse_int(if dash >= 0 { rng[..dash] } else { rng });
+			if !xok { return 0, false; }
+			a = x; b = if dash >= 0 { let y, yok = parse_int(rng[dash + 1..]); if !yok { return 0, false; } y } else { if sl >= 0 { hi } else { x } };
+		}
+		if a < lo || b > hi || a > b { return 0, false; }
+		var v = a; while v <= b { mask |= (1 as uint) << (v as uint); v += step; }
+	}
+	return mask, true;
+}
+fn bit(m uint, v int) bool { (m >> (v as uint)) & 1 == 1 }
+fn every_secs(s const byte[:]) int {
+	let t = trim(s);
+	if t == "@hourly" { return 3600; } if t == "@daily" { return 86400; } if t == "@weekly" { return 604800; }
+	if !starts_with(t, "every ") { return 0; }
+	let r = trim(t[6..]);
+	if r.len < 2 { return 0; }
+	let n, ok = parse_int(r[..r.len - 1]);
+	let u = r[r.len - 1];
+	if !ok || n <= 0 { return 0; }
+	n * (if u == 's' { 1 } else if u == 'm' { 60 } else if u == 'h' { 3600 } else if u == 'd' { 86400 } else { 0 })
+}
+fn cron_next(expr const byte[:], after int) int {
+	let ev = every_secs(expr);
+	if ev > 0 { return after + ev; }
+	let fs = words(expr);
+	if fs.len != 5 { return -1; }
+	let mi, a = cron_field(fs[0], 0, 59); let hr, b = cron_field(fs[1], 0, 23); let dm, c = cron_field(fs[2], 1, 31); let mo, d = cron_field(fs[3], 1, 12); var dw, e = cron_field(fs[4], 0, 7);
+	if !(a && b && c && d && e) { return -1; }
+	if bit(dw, 7) { dw |= 1; }
+	let dom_any = fs[2] == "*"; let dow_any = fs[4] == "*";
+	var t = (after / 60 + 1) * 60;
+	let limit = after + 366 * 86400 * 4;
+	while t < limit {
+		let cv = civil(t);
+		let day_ok = if dom_any || dow_any { bit(dm, cv.d) && bit(dw, cv.wd) } else { bit(dm, cv.d) || bit(dw, cv.wd) };
+		if !bit(mo, cv.mo) || !day_ok { t += 86400 - cv.h * 3600 - cv.mi * 60; continue; }
+		if !bit(hr, cv.h) { t += 3600 - cv.mi * 60; continue; }
+		if bit(mi, cv.mi) { return t; }
+		t += 60;
+	}
+	-1
+}
+fn cron_dir() byte[>..] { var o byte[>..] = []; if !env("AMNI_CRON_DIR", o) || o.len == 0 { o = home_path(".local/share/amni/cron"); } make_dirs(o); o }
+fn jobs_path() byte[>..] { str(cron_dir(), "/jobs.json") }
+fn jobs_load(d json::Doc&) int { var raw byte[>..] = []; if !read_file(jobs_path(), raw) { raw.append("[]"); } let root, err = json::parse(raw, d); if err.len != 0 || root < 0 { let r2, e2 = json::parse("[]", d); return r2; } root }
+fn jobs_save(d json::Doc&, root int) bool { var o byte[>..] = []; json::format_node(o, d, root); write_file_atomic(jobs_path(), o) }
+fn job_find(d json::Doc&, root int, id const byte[:]) int { var hit = -1; json::each(d, root) { j => if jstr(d, json::member(d, j, "id")) == id { hit = j; } }; hit }
+fn set_int(d json::Doc&, j int, k const byte[:], v int) { json::drop_member(d, j, k); json::put_member(d, j, k, json::new_int(d, v)); }
+fn set_bool(d json::Doc&, j int, k const byte[:], v bool) { json::drop_member(d, j, k); json::put_member(d, j, k, json::new_bool(d, v)); }
+fn cron_add(schedule const byte[:], prompt const byte[:], deliver const byte[:], goal bool, label const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let now = now_s();
+	let nx = cron_next(schedule, now);
+	if nx < 0 { out.append("bad schedule; use 5-field cron, @hourly, @daily, @weekly or every <n>s|m|h|d"); return false; }
+	var dd = json::Doc{};
+	let dr, derr = json::parse(if deliver.len > 0 { deliver } else { "[]" }, dd);
+	if derr.len != 0 || json::kind(dd, dr) != json::K_ARR { out.append("deliver must be a JSON array of targets"); return false; }
+	var d = json::Doc{};
+	let root = jobs_load(d);
+	let id = str("j", now, "-", time_ns() % 100000);
+	var js byte[>..] = [];
+	js.append("{\"id\":"); jq(js, id); js.append(",\"label\":"); jq(js, if label.len > 0 { label } else { cut_utf8(prompt, 60) }); js.append(",\"schedule\":"); jq(js, schedule); js.append(",\"prompt\":"); jq(js, prompt);
+	js.append(",\"goal\":"); js.append(if goal { "true" } else { "false" }); js.append(",\"deliver\":"); js.append(jtext(dd, dr)); js.append(",\"next\":"); js.append(str(nx)); js.append(",\"last\":0,\"runs\":0,\"enabled\":true}");
+	var all byte[>..] = []; all.push('[');
+	var n = 0; json::each(d, root) { j => if n > 0 { all.push(','); } all.append(jtext(d, j)); n++; };
+	if n > 0 { all.push(','); } all.append(js); all.push(']');
+	if !write_file_atomic(jobs_path(), all) { out.append("cannot write jobs"); return false; }
+	out.append(js); true
+}
+fn redact_target(d json::Doc&, t int, o byte[>..]&) {
+	let ty = jstr(d, json::member(d, t, "type"));
+	o.append(ty);
+	if ty == "file" { o.push(' '); o.append(jstr(d, json::member(d, t, "path"))); }
+	if ty == "mcp" { o.push(' '); o.append(jstr(d, json::member(d, t, "server"))); o.push('/'); o.append(jstr(d, json::member(d, t, "tool"))); }
+	if ty == "webhook" { let u, ok = net::url_parse(jstr(d, json::member(d, t, "url"))); o.push(' '); o.append(u.host); }
+}
+fn cron_list(out byte[>..]&) {
+	var d = json::Doc{};
+	let root = jobs_load(d);
+	json::each(d, root) { j =>
+		out.append(jstr(d, json::member(d, j, "id"))); out.append("  "); out.append(jstr(d, json::member(d, j, "schedule"))); out.append("  next "); out.append(str(jint(d, json::member(d, j, "next"), 0)));
+		let en, eok = json::as_bool(d, json::member(d, j, "enabled")); if eok && !en { out.append("  disabled"); }
+		out.append("  -> "); var k = 0; json::each(d, json::member(d, j, "deliver")) { t => if k > 0 { out.append(", "); } redact_target(d, t, out); k++; }; if k == 0 { out.append("outcomes log"); }
+		out.append("  "); out.append(jstr(d, json::member(d, j, "label"))); out.push('\n');
+	};
+}
+fn cron_set(id const byte[:], what const byte[:]) bool {
+	var d = json::Doc{};
+	let root = jobs_load(d);
+	let j = job_find(d, root, id);
+	if j < 0 { return false; }
+	if what == "remove" {
+		var all byte[>..] = []; all.push('['); var n = 0;
+		json::each(d, root) { x => if x != j { if n > 0 { all.push(','); } all.append(jtext(d, x)); n++; } };
+		all.push(']'); return write_file_atomic(jobs_path(), all);
+	}
+	set_bool(d, j, "enabled", what == "enable");
+	jobs_save(d, root)
+}
+fn deliver_one(d json::Doc&, t int, label const byte[:], text const byte[:], out byte[>..]&) bool {
+	let ty = jstr(d, json::member(d, t, "type"));
+	if ty == "stdout" { print("[", label, "] ", text); return true; }
+	if ty == "file" { var b byte[>..] = []; b.append("## "); b.append(label); b.append(" ("); b.append(str(now_s())); b.append(")\n"); b.append(text); b.append("\n\n"); let p = jstr(d, json::member(d, t, "path")); make_dirs(parent_dir(p)); if !append_file(p, b) { out.append("file write failed"); return false; } return true; }
+	if ty == "webhook" {
+		var tok byte[>..] = []; let te = jstr(d, json::member(d, t, "token_env")); if te.len > 0 { env(te, tok); }
+		var body byte[>..] = []; body.append("{\"job\":"); jq(body, label); body.append(",\"text\":"); jq(body, text); body.push('}');
+		let r = net::http_json("POST", jstr(d, json::member(d, t, "url")), tok, body, 30000);
+		if r.status < 200 || r.status >= 300 { out.append("webhook HTTP "); out.append(str(r.status)); out.push(' '); out.append(r.err); return false; }
+		return true;
+	}
+	if ty == "mcp" {
+		var ms Mcp[>..] = [];
+		if !mcp_load(mcp_config_path(), ms) { out.append("no MCP config"); return false; }
+		let i = mcp_index(ms, jstr(d, json::member(d, t, "server")));
+		if i < 0 { out.append("unknown MCP server"); return false; }
+		var ad = json::Doc{};
+		let base = json::member(d, t, "args");
+		let ar, aerr = json::parse(if base >= 0 { jtext(d, base) } else { "{}" }, ad);
+		let ta = jstr(d, json::member(d, t, "text_arg"));
+		json::put_member(ad, ar, if ta.len > 0 { ta } else { "text" }, json::new_str(ad, text));
+		var res byte[>..] = [];
+		let ok = mcp_call(ms[i], jstr(d, json::member(d, t, "tool")), jtext(ad, ar), res);
+		if !ok { out.append(ms[i].err); }
+		mcp_close_all(ms);
+		return ok;
+	}
+	out.append("unknown target type "); out.append(ty); false
+}
+fn deliver_all(d json::Doc&, targets int, label const byte[:], text const byte[:], report byte[>..]&) int {
+	var bad = 0;
+	json::each(d, targets) { t => var e byte[>..] = []; if !deliver_one(d, t, label, text, e) { bad++; report.append(jstr(d, json::member(d, t, "type"))); report.append(": "); report.append(e); report.append("; "); } };
+	bad
+}
+fn judge_parse(text const byte[:], reason byte[>..]&, next byte[>..]&) bool {
+	reason.clear(); next.clear();
+	let s = find(text, "{", 0);
+	var d = json::Doc{};
+	let root, err = json::parse(if s >= 0 { text[s..] } else { text }, d);
+	if err.len != 0 { reason.append("judge reply was not JSON"); return false; }
+	reason.append(jstr(d, json::member(d, root, "reason"))); next.append(jstr(d, json::member(d, root, "next")));
+	let dn, ok = json::as_bool(d, json::member(d, root, "done"));
+	ok && dn
+}
+fn judge_schema() const byte[:] { "{\"type\":\"object\",\"properties\":{\"done\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"},\"next\":{\"type\":\"string\"}},\"required\":[\"done\",\"reason\",\"next\"]}" }
+fn goal_run<F>(url const byte[:], goal const byte[:], max_rounds int, out byte[>..]&) bool {
+	out.clear();
+	var answer byte[>..] = []; var reason byte[>..] = []; var next byte[>..] = [];
+	var task byte[>..] = []; task.append(goal);
+	var done = false; var rounds = 0;
+	while !done && rounds < max_rounds {
+		rounds++;
+		answer = F(task);
+		var ju byte[>..] = []; ju.append("GOAL:\n"); ju.append(goal); ju.append("\n\nLATEST RESPONSE:\n"); ju.append(cut_utf8(answer, 6000));
+		var jv byte[>..] = [];
+		if !llm_chat(url, "You judge whether the latest response fully achieves the goal. Reply only JSON {\"done\":bool,\"reason\":\"one line\",\"next\":\"the single most useful next step, empty when done\"}. Be strict: claims without evidence are not done.", ju, judge_schema(), jv) { reason.clear(); reason.append(jv); break; }
+		done = judge_parse(jv, reason, next);
+		task.clear(); task.append(goal); task.append("\n\nYour previous attempt:\n"); task.append(cut_utf8(answer, 3000)); task.append("\n\nA reviewer says it is not done yet: "); task.append(reason); task.append("\nNext step: "); task.append(next); task.append("\nContinue and give the complete updated result.");
+	}
+	out.append("{\"done\":"); out.append(if done { "true" } else { "false" }); out.append(",\"rounds\":"); out.append(str(rounds)); out.append(",\"reason\":"); jq(out, reason); out.append(",\"answer\":"); jq(out, answer); out.push('}');
+	done
+}
+fn cron_tick<F>(now int, only const byte[:], report byte[>..]&) int {
+	var d = json::Doc{};
+	let root = jobs_load(d);
+	var fired = 0;
+	json::each(d, root) { j =>
+		let en, eok = json::as_bool(d, json::member(d, j, "enabled"));
+		let due = jint(d, json::member(d, j, "next"), 0) <= now;
+		let id = jstr(d, json::member(d, j, "id"));
+		if (only.len > 0 && id == only) || (only.len == 0 && due && !(eok && !en)) {
+			let gl, gok = json::as_bool(d, json::member(d, j, "goal"));
+			let text = F(jstr(d, json::member(d, j, "prompt")), gok && gl, jint(d, json::member(d, j, "max_rounds"), 7));
+			var rep byte[>..] = [];
+			let bad = deliver_all(d, json::member(d, j, "deliver"), jstr(d, json::member(d, j, "label")), text, rep);
+			var oc byte[>..] = []; oc.append("{\"job\":"); jq(oc, id); oc.append(",\"ts\":"); oc.append(str(now)); oc.append(",\"delivery_errors\":"); jq(oc, rep); oc.append(",\"text\":"); jq(oc, cut_utf8(text, 4000)); oc.append("}\n");
+			append_file(str(cron_dir(), "/outcomes.jsonl"), oc);
+			set_int(d, j, "last", now); set_int(d, j, "runs", jint(d, json::member(d, j, "runs"), 0) + 1); set_int(d, j, "next", cron_next(jstr(d, json::member(d, j, "schedule")), now));
+			if bad > 0 { report.append(id); report.append(": "); report.append(rep); report.push('\n'); }
+			fired++;
+		}
+	};
+	if fired > 0 { jobs_save(d, root); }
+	fired
+}
