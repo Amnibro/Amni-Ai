@@ -1,5 +1,6 @@
 import os;
 import agentkit.mcp;
+import agentkit.skills;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -19,8 +20,27 @@ fn cmd_mcp() int {
 	mcp_close_all(ms);
 	rc
 }
+fn arg_file(i int) byte[>..] { var o byte[>..] = []; let p = arg_or(i, "-"); if p == "-" { read_stdin(o); } else { read_file(p, o); } o }
+fn cmd_skills() int {
+	let sub = arg_or(2, "list");
+	let nm = arg_or(3, "");
+	var o byte[>..] = [];
+	var ok = true;
+	if sub == "list" || sub == "index" { skill_index(o); }
+	else if sub == "view" { ok = skill_view(nm, o); if !ok { o.append("no such skill"); } }
+	else if sub == "create" { ok = skill_propose("create", nm, arg_file(4), "", o); }
+	else if sub == "patch" { let old = if arg_count() > 5 { arg_file(4) } else { [] }; ok = skill_propose("patch", nm, arg_file(if arg_count() > 5 { 5 } else { 4 }), old, o); }
+	else if sub == "delete" { ok = skill_propose("delete", nm, "", "", o); }
+	else if sub == "pending" { skill_pending(o); }
+	else if sub == "approve" { ok = skill_approve(nm, o); }
+	else if sub == "reject" { ok = skill_reject(nm); o.append(if ok { "rejected" } else { "nothing pending" }); }
+	else if sub == "lint" { var errs byte[>..][>..] = []; ok = skill_lint(arg_file(3), errs); for e in errs { o.append(e); o.push('\n'); } if ok { o.append("ok"); } }
+	else { ok = false; o.append("skills: list | view <name> | create <name> <file|-> | patch <name> [<old-file>] <new-file|-> | delete <name> | pending | approve <name> | reject <name> | lint <file>"); }
+	if ok { print(o); 0 } else { fail(o) }
+}
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else { fail("agentkit: mcp") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else { fail("agentkit: mcp | skills") };
+	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
