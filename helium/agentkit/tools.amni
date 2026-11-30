@@ -130,7 +130,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		for c in calls {
 			var res byte[>..] = [];
 			let ok = tool_run(ms, c.name, c.args, res);
-			trace.append(str(if via_native { "native " } else { "fenced " }, c.name, " ", cut_utf8(c.args, 200), if ok { " ok" } else { " error" }, "\n"));
+			trace.append(str(if via_native { "native " } else { "fenced " }, c.name, " ", cut_utf8(c.args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
 			if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, c.id); t.append(",\"content\":"); jq(t, cut_utf8(res, 4000)); t.push('}'); msgs.push(copy(t)); }
 			else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(c, res)); }
 		}
