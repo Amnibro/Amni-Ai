@@ -1,0 +1,30 @@
+import os;
+import agentkit.sys;
+import agentkit.context;
+fn insp_role(line const byte[:]) byte[>..] {
+	var r byte[>..] = []; let k = find(line, "\"role\":\"", 0);
+	if k >= 0 { let s = k + 8; let e = find(line, "\"", s); if e > s { r.append(line[s..e]); } }
+	if r.len == 0 { r.append("system"); }
+	if contains(line, "\"tool_calls\":") { r.append("+tools"); }
+	r
+}
+fn insp_context(cid const byte[:], out byte[>..]&) bool {
+	var c = Ctx{}; if !ctx_open(cid, "", c) { return false; }
+	var total = 0; for i in 0..c.toks.len { total += c.toks[i]; }
+	out.append(str("context ", cid, "\nmessages ", c.offs.len, "\ncontext tokens ", total, "\n"));
+	let bud, bo = parse_int(getenv_or("AMNI_CTX_TOKENS", "")); if bo && bud > 0 { out.append(str("budget ", bud, " (", total * 100 / bud, "% used)\n")); }
+	for i in 0..c.offs.len { let m = ctx_msg(c, i); out.append(str("#", i, "\t", insp_role(m[..]), "\ttok=", c.toks[i], "\tbytes=", c.lens[i], "\t", if total > 0 { c.toks[i] * 100 / total } else { 0 }, "%\n")); }
+	true
+}
+fn insp_steps(trace const byte[:], out byte[>..]&) int {
+	var n = 0;
+	for ln in split(trace, '\n') {
+		if ln.len == 0 { continue; }
+		let native = starts_with(ln, "native "); let fenced = starts_with(ln, "fenced ");
+		if native || fenced {
+			n++; let rest = ln[7..]; let sp = find(rest, " ", 0); let tool = if sp > 0 { rest[..sp] } else { rest };
+			out.append(str("step ", n, "\t", tool, "\t", if find(ln, " ok: ", 0) >= 0 { "ok" } else { "error" }, "\t", if native { "native" } else { "fenced" }, "\tbytes=", ln.len, "\n"));
+		} else { out.append(str("note\t", ln, "\n")); }
+	}
+	n
+}

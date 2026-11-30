@@ -16,6 +16,7 @@ import agentkit.screen;
 import agentkit.providers;
 import agentkit.curator;
 import agentkit.recipes;
+import agentkit.inspect;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -474,6 +475,15 @@ fn test_recipes() {
 	var ro byte[>..] = []; check("recipe run returns answer", rec_run("hello", "", ro) && ro == "the answer is 4");
 	var ro2 byte[>..] = []; check("recipe run honors user override", rec_run("hello", "override question", ro2) && ro2 == "the answer is 4");
 }
+fn test_inspect() {
+	var c = Ctx{}; check("insp ctx_open", ctx_open("insptest", "you are a bot", c));
+	ctx_add(c, msg("user", "hello there"));
+	ctx_add(c, "{\"role\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"id\":\"1\"}]}");
+	ctx_add(c, "{\"role\":\"tool\",\"tool_call_id\":\"1\",\"content\":\"result data\"}");
+	var o byte[>..] = []; check("insp context report", insp_context("insptest", o) && contains(o[..], "messages 3") && contains(o[..], "user") && contains(o[..], "assistant+tools") && contains(o[..], "tool"));
+	var so byte[>..] = []; let n = insp_steps("native terminal {\"command\":\"ls\"} ok: file1\nfenced skill_view {\"name\":\"x\"} error: no such skill\ncompressed 4 messages into the summary\n", so);
+	check("insp steps parse", n == 2 && contains(so[..], "step 1\tterminal\tok\tnative") && contains(so[..], "step 2\tskill_view\terror\tfenced") && contains(so[..], "note\tcompressed"));
+}
 fn main() {
 	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -494,6 +504,7 @@ fn main() {
 	test_chat();
 	test_curator();
 	test_recipes();
+	test_inspect();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
