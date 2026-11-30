@@ -3,6 +3,7 @@ import agentkit.mcp;
 import agentkit.skills;
 import agentkit.sessions;
 import agentkit.cron;
+import agentkit.tools;
 var PASS = 0;
 var FAILS = 0;
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
@@ -129,12 +130,52 @@ fn test_cron() {
 	check("judge parse not done", !judge_parse("{\"done\":false,\"reason\":\"missing tests\",\"next\":\"add tests\"}", rs, nx) && nx == "add tests");
 	check("judge parse garbage", !judge_parse("sure!", rs, nx) && rs.len > 0);
 }
+fn test_tools() {
+	var c Call[>..] = [];
+	check("fenced one", fenced_calls("Let me look.\n```tool_call\n{\"name\":\"skill_view\",\"arguments\":{\"name\":\"game-loop\"}}\n```\n", c) == 1 && c[0].name == "skill_view" && c[0].args == "{\"name\":\"game-loop\"}");
+	check("fenced many and json tag", fenced_calls("```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n```\nand\n```json\n{\"name\":\"b\",\"args\":{\"x\":1}}\n```", c) == 2 && c[1].name == "b" && c[1].args == "{\"x\":1}");
+	check("fenced string arguments", fenced_calls("```tool_call\n{\"name\":\"a\",\"arguments\":\"{\\\"q\\\":2}\"}\n```", c) == 1 && c[0].args == "{\"q\":2}");
+	check("fenced ignores code", fenced_calls("```python\nprint({\"name\":1})\n```\nplain answer", c) == 0);
+	check("inline json fallback", fenced_calls("I will call {\"name\":\"mcp_search\",\"arguments\":{\"query\":\"a {b} \\\"}\\\"\"}} now", c) == 1 && c[0].name == "mcp_search");
+	check("malformed skipped", fenced_calls("```tool_call\n{\"name\":\"a\",\n```", c) == 0);
+	var here byte[>..] = []; env("AGENTKIT_FIXTURES", here);
+	var cfg byte[>..] = []; cfg.append("{\"mcpServers\":{\"fake\":{\"command\":\"sh\",\"args\":[\""); cfg.append(here); cfg.append("/fake_mcp.sh\"],\"exclude\":[\"secret\"],\"eager\":true}}}");
+	var ms Mcp[>..] = [];
+	check("tools mcp load", mcp_load(write_tmp("mcp-eager.json", cfg), ms));
+	let spec = tool_spec(ms);
+	var d = json::Doc{}; let r, e = json::parse(spec, d);
+	check("tool spec is json", e.len == 0 && json::count(d, r) >= 7);
+	check("eager mcp tools exposed", contains(spec, "\"mcp__fake__add\"") && contains(spec, "\"mcp__fake__shout\"") && !contains(spec, "mcp__fake__secret"));
+	var o byte[>..] = [];
+	check("run direct mcp tool", tool_run(ms, "mcp__fake__add", "{\"a\":1}", o) && o == "called ok");
+	check("run mcp_call", tool_run(ms, "mcp_call", "{\"server\":\"fake\",\"tool\":\"add\",\"arguments\":{}}", o) && o == "called ok");
+	check("run excluded refused", !tool_run(ms, "mcp__fake__secret", "{}", o));
+	check("run unknown refused", !tool_run(ms, "rm_rf", "{}", o) && contains(o, "unknown tool"));
+	check("run bad json refused", !tool_run(ms, "skill_view", "{nope", o));
+	check("run mcp_search", tool_run(ms, "mcp_search", "{\"query\":\"upper\"}", o) && contains(o, "shout"));
+	check("run session_search", tool_run(ms, "session_search", "{\"query\":\"fishing\"}", o) && starts_with(o, "["));
+	check("run skills_list", tool_run(ms, "skills_list", "{}", o) && o.len > 0);
+	var body byte[>..] = []; body.append("---\nname: tool-made\ndescription: Made by the model through a tool call.\n---\n# Steps\nDo the thing carefully and check it.\n");
+	var a byte[>..] = []; a.append("{\"op\":\"create\",\"name\":\"tool-made\",\"content\":"); jq(a, body); a.push('}');
+	check("model proposal stays pending", tool_run(ms, "skill_propose", a, o) && !skill_view("tool-made", o));
+	var pd byte[>..] = []; skill_pending(pd);
+	check("proposal listed pending", contains(pd, "tool-made"));
+	skill_reject("tool-made");
+	mcp_close_all(ms);
+	var oc = Call{}; oc.id.append("call_1"); oc.name.append("mcp_search"); let ob = observation(oc, "result");
+	check("observation format", starts_with(ob, "OBSERVATION (tool_call_id=") && contains(ob, " tool=mcp_search):\nresult"));
+	var msgs byte[>..][>..] = []; msgs.push(msg("user", "hi"));
+	let nb = chat_body(msgs, spec, true); let fb = chat_body(msgs, spec, false);
+	check("native body has tools", contains(nb, "\"tool_choice\":\"auto\"") && !contains(fb, "\"tools\""));
+	check("fence prompt lists tools", contains(fence_prompt(spec), "- session_search:") && contains(fence_prompt(spec), "```tool_call"));
+}
 fn main() {
 	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
 	test_cron();
+	test_tools();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }
