@@ -9,13 +9,12 @@ let ENV_MISS = 5;
 let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text. If you have not seen the commands yet, send the help or menu command that appears in the text. Never build a command from a name, the goal or a game title: if it is not in the printed list, it does not exist. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try; a goal with no amount or count is met once your own replies show real progress on it. gives_away is true if next would give, send or transfer money or items to someone else.";
 let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"}},\"required\":[\"state\",\"why\",\"done\",\"next\",\"gives_away\"]}";
 let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, using only numbers that appear in the replies, and what is next if the goal is not met. Say something did not answer only about an action whose reply below is empty. No JSON, no lists of commands, no quotes of the replies.";
-let ENV_LEARN = "You keep notes about one interactive program. From the actions and replies, write up to 4 short plain lines someone would need next time: command syntax that worked, what failed and why, costs, free offers, waits. Use only what the replies show and skip anything already in the old notes. No JSON. Reply NONE if nothing new.";
 struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..] }
 struct Replay { name byte[..64], n int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
 struct Browser { url byte[..256] }
 struct Screen { display byte[..32] }
 struct Input { device byte[..64] }
-struct Step { cmd byte[..128], sent bool, obs byte[..1800] }
+struct Step { cmd byte[..128], sent bool, oc byte[..16], at real, obs byte[..1800] }
 struct Run { end byte[..64], secs real, sent int, state byte[..400], log byte[>..] }
 var env_later byte[>..];
 var hb_chans byte[>..][>..];
@@ -93,16 +92,299 @@ fn env_key(a Screen&, out byte[>..]&) { out.append(a.display); }
 fn env_key(a Input&, out byte[>..]&) { out.append(a.device); }
 fn env_live(a Chat&) bool { true }
 fn env_live(a Replay&) bool { false }
-fn env_notes_path(a, bot const byte[:], out byte[>..]&) {
+fn env_game(a Chat&, out byte[>..]&) { for c in a.users { if c == '\n' { break; } out.push(c); } }
+fn env_game(a Replay&, out byte[>..]&) { out.append(a.name); }
+fn gm_root(a, bot const byte[:], out byte[>..]&) {
+	if env("AMI_GAMES_DIR", out) && out.len > 0 { make_dir(out); return; }
+	out.clear();
 	let live = env_live(a);
 	if live { env("HOME", out); out.append("/.local/share/"); } else { out.append("/tmp/env-replay-"); }
 	for c in bot { out.push(low(c)); }
-	if live { make_dir(out); out.append("/env"); make_dir(out); }
-	out.push(if live { '/' } else { '-' });
-	var k byte[>..] = [];
-	env_key(a, k);
-	for c in k { if is_tok(c) { out.push(c); } }
-	out.append(".notes");
+	make_dir(out);
+	out.append(if live { "/games" } else { "-games" });
+	make_dir(out);
+}
+let GM_NEED = "you need|need a |needs a |requires|required|only have|not enough|must have|must be";
+let GM_FAIL = "can't|cannot|not allowed|invalid|unknown|already have|don't have|do not have|failed|error";
+var gm_on = false;
+var gm_dir byte[>..];
+var gm_cat byte[>..];
+var gm_les byte[>..];
+var gm_rul byte[>..];
+var gm_st byte[>..];
+fn gm_lines<F>(b const byte[:]) { var p = 0; while p < b.len { var e = p; while e < b.len && b[e] != '\n' { e++; } if e > p { F(b[p..e]); } p = e + 1; } }
+fn gm_toks<F>(s const byte[:]) { var p = 0; while p < s.len { var e = p; if s[p] == '<' { while e < s.len && s[e] != '>' { e++; } e++; } else { while e < s.len && s[e] != ' ' { e++; } } if e > s.len { e = s.len; } if e > p && s[p] != ' ' { F(s[p..e]); } p = e + 1; } }
+fn gm_f(l const byte[:], k int) const byte[:] {
+	var p = 0;
+	for i in k { while p < l.len && l[p] != '\t' { p++; } p++; }
+	if p >= l.len { return l[l.len..]; }
+	var e = p;
+	while e < l.len && l[e] != '\t' { e++; }
+	l[p..e]
+}
+fn gm_int(s const byte[:]) int { var e = 0; while e < s.len && s[e] >= '0' && s[e] <= '9' { e++; } let v, ok = parse_int(s[..e], 10); if ok { v } else { 0 } }
+fn gm_num(s const byte[:]) real { let v, ok = parse_flt(s); if ok { v } else { 0.0 } }
+fn gm_conf(l const byte[:], nk int) real { var s = 0.0; var t = 0.0; s = gm_int(gm_f(l, nk + 1)) + 1; t = gm_int(gm_f(l, nk + 1)) + gm_int(gm_f(l, nk + 2)) + 2; s / t }
+fn gm_any(t const byte[:], list const byte[:]) bool { var hit = false; var p = 0; while p < list.len { var e = p; while e < list.len && list[e] != '|' { e++; } if e > p && contains_ci(t, list[p..e]) { hit = true; } p = e + 1; } hit }
+fn gm_line(t const byte[:], list const byte[:], out byte[>..]&) { var got = false; gm_lines(t) { l => { if !got && (list.len == 0 || gm_any(l, list)) { got = true; out.append(cut(trim(l), 160)); } } }; }
+fn gm_clean(s const byte[:], out byte[>..]&) { for c in s { if c == '\n' { out.append(" / "); } else if c == '\t' || c == '\r' { out.push(' '); } else { out.push(c); } } }
+fn gm_p(name const byte[:], out byte[>..]&) { out.append(gm_dir); out.push('/'); out.append(name); }
+fn gm_arch(why const byte[:], l const byte[:]) { if gm_dir.len == 0 { return; } var p byte[>..] = []; gm_p("archive.tsv", p); append_file(p, str(time_ns() / 1000000000, "\t", why, "\t", l, "\n")); }
+fn gm_hex(s const byte[:]) bool { var ok = s.len == 6; for c in s { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { ok = false; } } ok }
+fn gm_plain(t const byte[:], out byte[>..]&) {
+	var i = 0;
+	while i < t.len {
+		if i + 8 <= t.len && t[i] == 'c' && t[i + 1] == '#' && (i == 0 || !is_tok(t[i - 1])) && gm_hex(t[i + 2..i + 8]) { i += 8; continue; }
+		if i + 2 <= t.len && t[i] == '#' && t[i + 1] == 'c' && (i + 2 == t.len || !is_tok(t[i + 2])) { i += 2; continue; }
+		if t[i] == '*' || t[i] == '`' || t[i] == '\r' { i++; continue; }
+		out.push(if t[i] == '\t' { ' ' } else { t[i] });
+		i++;
+	}
+}
+fn gm_facts(t const byte[:], out byte[>..]&) {
+	let waity = gm_any(t, "again in|slow down|cooldown|wait ");
+	var i = 0;
+	while i < t.len {
+		let dol = t[i] == '$';
+		let j0 = if dol { i + 1 } else { i };
+		let pc = if i > 0 { t[i - 1] } else { ' ' };
+		if j0 >= t.len || t[j0] < '0' || t[j0] > '9' || is_tok(pc) || pc == '.' || pc == '/' || pc == ',' || pc == '-' || (!dol && pc == '$') { i++; continue; }
+		var j = j0; var v byte[>..] = [];
+		while j < t.len && ((t[j] >= '0' && t[j] <= '9') || ((t[j] == ',' || t[j] == '.') && j + 1 < t.len && t[j + 1] >= '0' && t[j + 1] <= '9')) { if t[j] != ',' { v.push(t[j]); } j++; }
+		var u = j;
+		while u < t.len && t[u] >= 'a' && t[u] <= 'z' && u - j < 5 { u++; }
+		let un = t[j..u];
+		var b = i; var sk = 0;
+		while b > 0 && t[b - 1] != '\n' && !is_tok(t[b - 1]) && t[b - 1] != ':' && t[b - 1] != '.' && sk < 37 { b--; sk++; }
+		var k byte[>..] = []; var st = false;
+		if b > 0 && t[b - 1] == ':' { var s = b - 1; while s > 0 && t[s - 1] != '\n' && (is_tok(t[s - 1]) || t[s - 1] == ' ') && b - s < 24 { s--; } for c in trim(t[s..b - 1]) { k.push(low(c)); } st = true; }
+		else { var s = b; while s > 0 && is_tok(t[s - 1]) { s--; } for c in t[s..b] { k.push(low(c)); } st = k == "have"; }
+		let secs = un == "s" || un == "sec" || un == "secs" || un == "m" || un == "min" || un == "mins" || un == "h";
+		if waity && secs { var n = 0.0; n = gm_num(v) * (if un[0] == 'm' { 60.0 } else if un[0] == 'h' { 3600.0 } else { 1.0 }); format(out, "e wait=", (n + 0.5) as! int, "\n"); }
+		else if k.len > 0 && !(k[0] >= '0' && k[0] <= '9') && un.len == 0 { format(out, if st { "s " } else { "e " }, k, if dol { " $" } else { "" }, "=", v, "\n"); }
+		i = if j > i { j } else { i + 1 };
+	}
+}
+fn gm_kind(pl const byte[:], fa const byte[:]) const byte[:] {
+	if trim(pl).len == 0 { return "none"; }
+	if contains_ci(fa, "e wait=") { return "wait"; }
+	var nl = 0;
+	for c in trim(pl) { if c == '\n' { nl++; } }
+	if nl > 4 { return "ok"; }
+	if gm_any(pl, GM_NEED) { return "need"; }
+	if pl[0] == '(' || gm_any(pl, GM_FAIL) { return "fail"; }
+	"ok"
+}
+fn gm_fact(fa const byte[:], key const byte[:], out byte[>..]&) bool { var got = false; gm_lines(fa) { l => { if !got && l.len > key.len && l[..key.len] == key { got = true; out.append(l[key.len..]); } } }; got }
+fn gm_add(b byte[>..]&, nk int, key const byte[:], eff const byte[:], sn int, ag int, ls int, lu int) {
+	var nb byte[>..] = []; var hit = false;
+	gm_lines(b) { l => {
+		if !hit && l.len > key.len && l[key.len] == '\t' && l[..key.len] == key { hit = true; format(nb, key, "\t", eff, "\t", sn + gm_int(gm_f(l, nk + 1)), "\t", ag + gm_int(gm_f(l, nk + 2)), "\t", if ls > gm_int(gm_f(l, nk + 3)) { ls } else { gm_int(gm_f(l, nk + 3)) }, "\t", if lu > gm_int(gm_f(l, nk + 4)) { lu } else { gm_int(gm_f(l, nk + 4)) }, "\n"); }
+		else { nb.append(l); nb.push('\n'); }
+	} };
+	if !hit { format(nb, key, "\t", eff, "\t", sn, "\t", ag, "\t", ls, "\t", lu, "\n"); }
+	b.clear(); b.append(nb);
+}
+fn gm_put(b byte[>..]&, nk int, key const byte[:], eff const byte[:], good bool) {
+	let now = time_ns() / 1000000000;
+	var nb byte[>..] = []; var hit = false;
+	gm_lines(b) { l => {
+		if !hit && l.len > key.len && l[key.len] == '\t' && l[..key.len] == key {
+			hit = true;
+			let sn = gm_int(gm_f(l, nk + 1)) + (if good { 1 } else { 0 });
+			let ag = gm_int(gm_f(l, nk + 2)) + (if good { 0 } else { 1 });
+			if ag > sn { gm_arch("demoted: new evidence contradicts it", l); }
+			else { format(nb, key, "\t", if good && eff.len > 0 { eff } else { gm_f(l, nk) }, "\t", sn, "\t", ag, "\t", now, "\t", gm_f(l, nk + 4), "\n"); }
+		} else { nb.append(l); nb.push('\n'); }
+	} };
+	if !hit && good { format(nb, key, "\t", eff, "\t1\t0\t", now, "\t", now, "\n"); }
+	b.clear(); b.append(nb);
+}
+fn gm_cap(b byte[>..]&, nk int, cap int) {
+	var n = 0;
+	gm_lines(b) { l => { n++; } };
+	if n <= cap { return; }
+	if nk > 1 {
+		var nb byte[>..] = [];
+		gm_lines(b) { l => {
+			var k byte[>..] = []; k.append("any");
+			for i in nk - 1 { k.push('\t'); k.append(gm_f(l, i + 1)); }
+			if gm_f(l, 0) != "any" { gm_arch("consolidated into an any-situation record", l); }
+			gm_add(nb, nk, k, gm_f(l, nk), gm_int(gm_f(l, nk + 1)), gm_int(gm_f(l, nk + 2)), gm_int(gm_f(l, nk + 3)), gm_int(gm_f(l, nk + 4)));
+		} };
+		b.clear(); b.append(nb);
+	}
+	var lim = -1;
+	while true { n = 0; gm_lines(b) { l => { if gm_int(gm_f(l, nk + 1)) - gm_int(gm_f(l, nk + 2)) > lim { n++; } } }; if n <= cap { break; } lim++; }
+	var nb2 byte[>..] = [];
+	gm_lines(b) { l => { if gm_int(gm_f(l, nk + 1)) - gm_int(gm_f(l, nk + 2)) > lim { nb2.append(l); nb2.push('\n'); } else { gm_arch("demoted: memory full and it had the least evidence", l); } } };
+	b.clear(); b.append(nb2);
+}
+fn gm_age(b byte[>..]&, nk int, max_s int) {
+	let now = time_ns() / 1000000000;
+	var nb byte[>..] = [];
+	gm_lines(b) { l => { if now - gm_int(gm_f(l, nk + 4)) > max_s { gm_arch("archived: unused", l); } else { nb.append(l); nb.push('\n'); } } };
+	b.clear(); b.append(nb);
+}
+fn gm_used(cmd const byte[:]) {
+	let now = time_ns() / 1000000000;
+	var nb byte[>..] = [];
+	gm_lines(gm_rul) { l => { if env_word(cmd, gm_f(l, 0), true) { format(nb, gm_f(l, 0), "\t", gm_f(l, 1), "\t", gm_f(l, 2), "\t", gm_f(l, 3), "\t", gm_f(l, 4), "\t", now, "\n"); } else { nb.append(l); nb.push('\n'); } } };
+	gm_rul.clear(); gm_rul.append(nb);
+}
+fn gm_rule(key const byte[:], out byte[>..]&) real { var c = -1.0; gm_lines(gm_rul) { l => { if c < 0.0 && l.len > key.len && l[key.len] == '\t' && l[..key.len] == key { c = gm_conf(l, 1); out.append(gm_f(l, 1)); } } }; c }
+fn gm_seen(cmd const byte[:], oc const byte[:]) int { var n = 0; gm_lines(gm_les) { l => { if gm_f(l, 1) == cmd && gm_f(l, 2) == oc { n += gm_int(gm_f(l, 4)); } } }; n }
+fn gm_syn(pl const byte[:], c const byte[:], ar byte[>..]&, ds byte[>..]&) bool {
+	var i = 0; var at = -1;
+	while at < 0 && i + c.len <= pl.len { if pl[i..i + c.len] == c && (i == 0 || env_edge(pl[i - 1])) && (i + c.len == pl.len || !is_tok(pl[i + c.len])) { at = i; } i++; }
+	if at < 0 { return false; }
+	if c[0] == '<' { var ls = at; while ls > 0 && pl[ls - 1] != '\n' { ls--; } while ls < at && pl[ls] == ' ' { ls++; } return pl[ls] == '<' || pl[ls] == '('; }
+	var j = at + c.len;
+	while j < pl.len && j - at - c.len < 40 && pl[j] != '\n' && pl[j] != ',' && pl[j] != '/' && pl[j] != '(' && pl[j] != 0xC2 && !(pl[j] == '?' && pl[j - 1] == ' ') { j++; }
+	ar.append(trim(pl[at + c.len..j]));
+	var k = j;
+	while k + 1 < pl.len && pl[k] != '\n' && !(pl[k] == 0xC2 && pl[k + 1] == 0xB7) { k++; }
+	if k + 1 < pl.len && pl[k] == 0xC2 { var e = k + 2; while e < pl.len && pl[e] != '\n' { e++; } ds.append(cut(trim(pl[k + 2..e]), 90)); }
+	true
+}
+fn gm_page(pl const byte[:], out byte[>..]&) {
+	var n = 0;
+	gm_lines(pl) { l => { let t = trim(l); if t.len > 0 && n == 0 { out.append(cut(t, 60)); n++; } else if t.len > 0 && n < 3 { n++; if t[0] == '#' { out.append(" / "); out.append(cut(t, 40)); n = 3; } } } };
+}
+fn gm_catalog(pl const byte[:]) {
+	let now = time_ns() / 1000000000;
+	var found byte[>..] = []; env_cmds(pl, found);
+	var ok byte[>..] = []; var n = 0;
+	gm_toks(found) { c => { var a byte[>..] = []; var d byte[>..] = []; if gm_syn(pl, c, a, d) { ok.append(c); ok.push(30); n++; } } };
+	if n == 0 { return; }
+	var page byte[>..] = []; gm_page(pl, page);
+	var nb byte[>..] = []; var done byte[>..] = [];
+	gm_lines(gm_cat) { l => {
+		let c = gm_f(l, 0);
+		if env_has(ok, c, 30) { var a byte[>..] = []; var d byte[>..] = []; gm_syn(pl, c, a, d); format(nb, c, "\t", if a.len > 0 { a[..] } else { gm_f(l, 1) }, "\t", if n >= 3 { page[..] } else { gm_f(l, 2) }, "\tlive\t", if d.len > 0 { d[..] } else { gm_f(l, 4) }, "\t", now, "\n"); done.append(c); done.push(30); }
+		else if n >= 3 && gm_f(l, 2) == page[..] { format(nb, c, "\t", gm_f(l, 1), "\t", gm_f(l, 2), "\tstale\t", gm_f(l, 4), "\t", gm_f(l, 5), "\n"); }
+		else { nb.append(l); nb.push('\n'); }
+	} };
+	gm_toks(found) { c => { if env_has(ok, c, 30) && !env_has(done, c, 30) { var a byte[>..] = []; var d byte[>..] = []; gm_syn(pl, c, a, d); format(nb, c, "\t", a, "\t", page, "\tlive\t", d, "\t", now, "\n"); done.append(c); done.push(30); } } };
+	gm_cat.clear(); gm_cat.append(nb);
+	var cn = 0;
+	gm_lines(gm_cat) { l => { cn++; } };
+	if cn > 477 { var kb byte[>..] = []; gm_lines(gm_cat) { l => { if gm_f(l, 3) == "stale" { gm_arch("catalog full: stale command", l); } else { kb.append(l); kb.push('\n'); } } }; gm_cat.clear(); gm_cat.append(kb); }
+}
+fn gm_load(root const byte[:], game const byte[:]) {
+	gm_on = true; gm_dir.clear(); gm_cat.clear(); gm_les.clear(); gm_rul.clear(); gm_st.clear();
+	if root.len == 0 || game.len == 0 { return; }
+	gm_dir.append(root); gm_dir.push('/');
+	for c in game { if is_tok(c) || c == '-' { gm_dir.push(low(c)); } }
+	make_dir(gm_dir);
+	var p byte[>..] = [];
+	gm_p("catalog.tsv", p); read_file(p, gm_cat); p.clear();
+	gm_p("lessons.tsv", p); read_file(p, gm_les); p.clear();
+	gm_p("rules.tsv", p); read_file(p, gm_rul); p.clear();
+	gm_p("lessons.bak.tsv", p); write_file(p, gm_les); p.clear();
+	gm_p("rules.bak.tsv", p); write_file(p, gm_rul); p.clear();
+	gm_p("catalog.bak.tsv", p); write_file(p, gm_cat); p.clear();
+	var ef byte[>..] = [];
+	gm_p("effects.tsv", p);
+	if read_file(p, ef) && ef.len > 777000 { var q byte[>..] = []; gm_p(str("effects-", time_ns() / 1000000000, ".tsv"), q); rename_file(p, q); }
+	gm_age(gm_rul, 1, 1814400);
+}
+fn gm_save() {
+	if gm_dir.len == 0 { return; }
+	var p byte[>..] = [];
+	gm_p("catalog.tsv", p); write_file_atomic(p, gm_cat); p.clear();
+	gm_p("lessons.tsv", p); write_file_atomic(p, gm_les); p.clear();
+	gm_p("rules.tsv", p); write_file_atomic(p, gm_rul);
+}
+fn gm_step(cmd0 const byte[:], prev const byte[:], obs const byte[:], who const byte[:], out byte[>..]&) {
+	if !gm_on { return; }
+	var cmd byte[>..] = []; gm_clean(cut(cmd0, 120), cmd);
+	var pl byte[>..] = []; gm_plain(obs, pl);
+	var sit byte[>..] = []; if prev.len > 0 { sit.append("after "); gm_clean(cut(prev, 120), sit); } else { sit.append("start"); }
+	var one byte[>..] = []; gm_clean(cut(trim(pl), 200), one);
+	var lp byte[>..] = []; gm_p("effects.tsv", lp);
+	if trim(who).len == 0 && trim(pl).len > 0 { out.append("unverified"); if gm_dir.len > 0 { append_file(lp, str(time_ns() / 1000000000, "\t", sit, "\t", cmd, "\tunverified\t\t\t", one, "\t\n")); } return; }
+	var fa byte[>..] = []; gm_facts(pl, fa);
+	out.append(gm_kind(pl, fa));
+	var before byte[>..] = []; gm_clean(gm_st, before);
+	var delta byte[>..] = []; var ns byte[>..] = []; ns.append(gm_st);
+	gm_lines(fa) { l => {
+		var q = 2; while q < l.len && l[q] != '=' { q++; }
+		if l.len >= 3 && l[0] == 's' && q < l.len {
+		let k = l[2..q + 1];
+		var old byte[>..] = []; var nb byte[>..] = [];
+		gm_lines(ns) { m => { if m.len >= k.len && m[..k.len] == k { old.append(m[k.len..]); } else { nb.append(m); nb.push('\n'); } } };
+		nb.append(l[2..]); nb.push('\n');
+		ns.clear(); ns.append(nb);
+		if old.len > 0 && gm_num(old) != gm_num(l[q + 1..]) { var d = 0.0; d = gm_num(l[q + 1..]) - gm_num(old); format(delta, if delta.len > 0 { ", " } else { "" }, l[2..q], " ", if d > 0.0 { "+" } else { "" }, str(d)); }
+		}
+	} };
+	gm_st.clear(); gm_st.append(ns);
+	var eff byte[>..] = [];
+	var w byte[>..] = []; let hw = gm_fact(fa, "e wait=", w);
+	if out == "need" { gm_line(pl, GM_NEED, eff); }
+	else if out == "fail" { gm_line(pl, GM_FAIL, eff); }
+	else if out == "wait" { format(eff, "wait ", gm_int(w), " s"); }
+	else if out == "none" { eff.append("nothing came back"); }
+	else if delta.len > 0 { eff.append(delta); }
+	else { gm_line(pl, "", eff); }
+	var ec byte[>..] = []; gm_clean(eff, ec);
+	var key byte[>..] = []; format(key, sit, "\t", cmd, "\t", out);
+	gm_put(gm_les, 3, key, ec, true);
+	var tok byte[>..] = []; for c in cmd { if c == ' ' { break; } tok.push(c); }
+	var rk byte[>..] = []; var why byte[>..] = [];
+	if out == "need" { rk.append("before "); rk.append(cmd); why.append("the game answered: "); why.append(ec); gm_put(gm_rul, 1, rk, why, true); }
+	if out == "wait" && hw { rk.append("cooldown "); rk.append(tok); format(why, gm_int(w), " s: the game asked to wait before ", tok, " again"); gm_put(gm_rul, 1, rk, why, true); }
+	var cost byte[>..] = [];
+	if gm_fact(fa, "e costs $=", cost) || (gm_any(pl, "bought|paid|spent") && gm_fact(fa, "e for $=", cost)) { rk.clear(); why.clear(); rk.append("cost "); rk.append(cmd); format(why, "$", cost, " (the game's own price)"); gm_put(gm_rul, 1, rk, why, true); }
+	if out == "none" && gm_seen(cmd, "none") >= 2 && gm_seen(cmd, "ok") == 0 { rk.clear(); rk.append("skip "); rk.append(cmd); gm_put(gm_rul, 1, rk, "it brought no reply at least twice", true); }
+	if out == "ok" {
+		for o in 3 { key.clear(); format(key, sit, "\t", cmd, "\t", if o == 0 { "need" } else if o == 1 { "fail" } else { "none" }); gm_put(gm_les, 3, key, "", false); }
+		rk.clear(); rk.append("skip "); rk.append(cmd); gm_put(gm_rul, 1, rk, "", false);
+		var nd byte[>..] = []; rk.clear(); rk.append("before "); rk.append(cmd);
+		if prev.len > 0 && gm_rule(rk, nd) >= 0.0 && !eq_ci(prev, cmd) { rk.clear(); why.clear(); format(rk, "do ", prev, " before ", cmd); format(why, cmd, " failed (", cut(nd, 120), ") until ", prev, " was done"); gm_put(gm_rul, 1, rk, why, true); }
+	}
+	if gm_dir.len > 0 { append_file(lp, str(time_ns() / 1000000000, "\t", sit, "\t", cmd, "\t", out, "\t", ec, "\t", delta, "\t", one, "\t", before, "\n")); }
+	gm_catalog(pl);
+	gm_cap(gm_les, 3, 377); gm_cap(gm_rul, 1, 77);
+	gm_save();
+}
+fn gm_prompt(known const byte[:], out byte[>..]&) {
+	if !gm_on { return; }
+	var r byte[>..] = []; var l2 byte[>..] = []; var c byte[>..] = [];
+	gm_lines(gm_rul) { l => { if gm_conf(l, 1) >= 0.6 && r.len < 1777 { format(r, "- ", gm_f(l, 0), ": ", gm_f(l, 1), " (seen ", gm_f(l, 2), ", against ", gm_f(l, 3), ")\n"); } } };
+	gm_lines(gm_les) { l => { var t byte[>..] = []; for ch in gm_f(l, 1) { if ch == ' ' { break; } t.push(ch); } if (env_has(known, t, ' ') || starts_with(gm_f(l, 0), "goal:")) && l2.len < 1777 { format(l2, "- ", gm_f(l, 0), " | ", gm_f(l, 1), " | ", gm_f(l, 2), " | ", gm_f(l, 3), " | ", gm_f(l, 4), "x\n"); } } };
+	gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0)[0] != '<' && c.len < 977 { format(c, gm_f(l, 0), if gm_f(l, 1).len > 0 { " " } else { "" }, gm_f(l, 1), if gm_f(l, 4).len > 0 { " (" } else { "" }, gm_f(l, 4), if gm_f(l, 4).len > 0 { ")" } else { "" }, "; "); } } };
+	if r.len > 0 { out.append("\nRULES THIS GAME'S OWN REPLIES TAUGHT YOU IN EARLIER RUNS (follow them: get what a command needs before sending it, wait out cooldowns, skip dead ends):\n"); out.append(r); }
+	if l2.len > 0 { out.append("\nWHAT YOUR MOVES DID BEFORE (situation | move | outcome | effect | times):\n"); out.append(l2); }
+	if c.len > 0 { out.append("\nCOMMAND CATALOG THIS GAME PRINTED IN EARLIER RUNS (still listed, so you may send them): "); out.append(c); }
+}
+fn gm_listed(cmd const byte[:]) bool { var e = 0; while e < cmd.len && cmd[e] != ' ' { e++; } var h = false; gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0) == cmd[..e] { h = true; } } }; h }
+fn gm_guard(nxt const byte[:], steps Step[>..]&, why byte[>..]&, sub byte[>..]&) bool {
+	var rk byte[>..] = []; rk.append("before "); rk.append(nxt);
+	var nd byte[>..] = [];
+	if gm_rule(rk, nd) < 0.6 { return false; }
+	var suf byte[>..] = []; suf.append(" before "); suf.append(nxt);
+	var met = false; var held = false;
+	gm_lines(gm_rul) { l => { let k = gm_f(l, 0); if starts_with(k, "do ") && k.len > suf.len + 3 && k[k.len - suf.len..] == suf[..] && gm_conf(l, 1) >= 0.6 { let pc = k[3..k.len - suf.len]; for s in steps { if s.sent && s.cmd == pc && s.oc == "ok" { met = true; } } if sub.len == 0 { sub.append(pc); } } } };
+	for s in steps { if s.cmd == nxt { held = s.oc != "ok"; if s.oc == "ok" { met = true; } } else if s.sent && held { held = false; met = true; } }
+	if met { sub.clear(); return false; }
+	var sug byte[>..] = []; env_cmds(nd, sug);
+	why.append("(not sent yet: in earlier runs the game answered it with: "); why.append(nd); why.append(". Do what it needs first");
+	if sug.len > 0 { why.append(", for example send: "); why.append(trim(sug)); }
+	why.push(')');
+	true
+}
+fn gm_wait(nxt const byte[:], steps Step[>..]&) {
+	var tok byte[>..] = []; for c in nxt { if c == ' ' { break; } tok.push(c); }
+	var rk byte[>..] = []; rk.append("cooldown "); rk.append(tok);
+	var w byte[>..] = [];
+	if gm_rule(rk, w) < 0.5 { return; }
+	var at = -1.0;
+	for s in steps { if s.sent && (s.cmd == tok[..] || starts_with(s.cmd[..], str(tok, " "))) { at = s.at; } }
+	var n = 0.0; n = gm_int(w);
+	let el = clock() - at;
+	if at >= 0.0 && el < n { let z = if n - el + 0.3 < 15.0 { n - el + 0.3 } else { 15.0 }; print("env wait ", z, " s for ", tok, " cooldown"); flush_stdout(); sleep(z); }
 }
 fn env_put(d json::Doc&, n int, key const byte[:], out byte[>..]&) {
 	let t, ok = json::as_string(d, json::member(d, n, key));
@@ -180,6 +462,27 @@ fn env_selftest(path const byte[:]) bool {
 			let al = json::member(d, root, "allow"); let dn = json::member(d, root, "deny");
 			for k in json::count(d, al) { let c, okc = json::as_string(d, json::element(d, al, k)); if okc && !env_seen(c, pr) { bad++; print("env selftest: should allow ", c); } }
 			for k in json::count(d, dn) { let c, okc = json::as_string(d, json::element(d, dn, k)); if okc && env_seen(c, pr) { bad++; print("env selftest: should refuse ", c); } }
+			continue;
+		}
+		let gs = json::member(d, root, "steps");
+		if gs >= 0 {
+			n++;
+			gm_load("", ""); var ocs byte[>..] = []; var pv byte[>..] = [];
+			for k in json::count(d, gs) {
+				let e = json::element(d, gs, k);
+				let c, okc = json::as_string(d, json::member(d, e, "cmd")); let o, oko = json::as_string(d, json::member(d, e, "obs")); let w, okw = json::as_string(d, json::member(d, e, "who"));
+				var oc byte[>..] = []; gm_step(c, pv, o, w, oc); pv.clear(); pv.append(c);
+				if ocs.len > 0 { ocs.push(' '); } ocs.append(oc);
+			}
+			let wo, okwo = json::as_string(d, json::member(d, root, "outcomes"));
+			if okwo && ocs != wo { bad++; print("env selftest: game memory outcomes ", ocs, " but expected ", wo); }
+			let rs = json::member(d, root, "rules"); let nr = json::member(d, root, "norules"); let cl = json::member(d, root, "catalog"); let nc = json::member(d, root, "nocatalog"); let sl = json::member(d, root, "stale");
+			for k in json::count(d, rs) { let x, okx = json::as_string(d, json::element(d, rs, k)); var y byte[>..] = []; if okx && gm_rule(x, y) < 0.0 { bad++; print("env selftest: game memory should have learned: ", x); } }
+			for k in json::count(d, nr) { let x, okx = json::as_string(d, json::element(d, nr, k)); var y byte[>..] = []; if okx && gm_rule(x, y) >= 0.0 { bad++; print("env selftest: game memory should not hold: ", x); } }
+			for k in json::count(d, cl) { let x, okx = json::as_string(d, json::element(d, cl, k)); var h = false; gm_lines(gm_cat) { l => { if gm_f(l, 0) == x && gm_f(l, 3) == "live" { h = true; } } }; if okx && !h { bad++; print("env selftest: catalog should list: ", x); } }
+			for k in json::count(d, nc) { let x, okx = json::as_string(d, json::element(d, nc, k)); var h = false; gm_lines(gm_cat) { l => { if gm_f(l, 0) == x { h = true; } } }; if okx && h { bad++; print("env selftest: catalog must not list: ", x); } }
+			for k in json::count(d, sl) { let x, okx = json::as_string(d, json::element(d, sl, k)); var h = false; gm_lines(gm_cat) { l => { if gm_f(l, 0) == x && gm_f(l, 3) == "stale" { h = true; } } }; if okx && !h { bad++; print("env selftest: catalog should mark stale: ", x); } }
+			gm_on = false;
 			continue;
 		}
 		var t byte[>..] = []; var b byte[>..] = [];
@@ -268,6 +571,13 @@ fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	true
 }
 fn rep_score(c const byte[:], cmd const byte[:]) int { if eq_ci(c, cmd) { 1000 } else if c.len > 0 && c.len < cmd.len && cmd[c.len] == ' ' && eq_ci(cmd[..c.len], c) { c.len } else { -1 } }
+fn rep_after(a Replay&, c const byte[:], cmd const byte[:], af const byte[:]) int {
+	let sc = rep_score(c, cmd);
+	if af.len == 0 || sc < 0 { return sc; }
+	var hit = false; var p = 0;
+	while p < af.len { var e = p; while e < af.len && af[e] != '|' { e++; } if env_has(a.cmds, af[p..e]) { hit = true; } p = e + 1; }
+	if hit { sc + 1 } else { -1 }
+}
 fn rep_rows<F>(rows const byte[:]) {
 	var pos = 0;
 	while pos < rows.len {
@@ -279,19 +589,20 @@ fn rep_rows<F>(rows const byte[:]) {
 		if err.len != 0 || root < 0 { continue; }
 		let c, okc = json::as_string(d, json::member(d, root, "cmd"));
 		let o, oko = json::as_string(d, json::member(d, root, "out"));
-		if okc && oko { F(trim(c), o); }
+		let af, okaf = json::as_string(d, json::member(d, root, "after"));
+		if okc && oko { F(trim(c), o, if okaf { af } else { "" }); }
 	}
 }
 fn env_act(a Replay&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	var best = -1; var hits = 0;
-	rep_rows(a.rows) { c, o => { let sc = rep_score(c, cmd); if sc > best { best = sc; hits = 1; } else if sc == best && sc >= 0 { hits++; } } };
+	rep_rows(a.rows) { c, o, af => { let sc = rep_after(a, c, cmd, af); if sc > best { best = sc; hits = 1; } else if sc == best && sc >= 0 { hits++; } } };
 	var k = if hits > 0 { a.n % hits } else { -1 };
 	a.n++;
 	if best >= 0 {
-		rep_rows(a.rows) { c, o => { if k >= 0 && rep_score(c, cmd) == best { if k == 0 { obs.append(o); } k--; } } };
+		rep_rows(a.rows) { c, o, af => { if k >= 0 && rep_after(a, c, cmd, af) == best { if k == 0 { obs.append(o); } k--; } } };
 		who.append(a.name); who.push('\n');
 	}
-	if !env_seen(cmd, a.corpus) { a.bad++; }
+	if !env_seen(cmd, a.corpus) && !gm_listed(cmd) { a.bad++; }
 	if a.last == cmd && a.prev == cut(obs, 1999) { a.dup++; }
 	a.last.clear(); a.last.append(cut(cmd, 127));
 	a.prev.clear(); a.prev.append(cut(obs, 1999));
@@ -302,9 +613,9 @@ fn env_act(a Replay&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 fn env_act(a Browser&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(browser adapter not wired)"); false }
 fn env_act(a Screen&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(screen adapter not wired)"); false }
 fn env_act(a Input&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(input adapter not wired)"); false }
-fn env_note(steps Step[>..]&, cmd const byte[:], obs const byte[:], sent bool) {
-	var s = Step { cmd: "", sent: sent, obs: "" };
-	s.cmd.append(cut(cmd, 127)); s.obs.append(cut(obs, 1799));
+fn env_note(steps Step[>..]&, cmd const byte[:], obs const byte[:], sent bool, oc const byte[:] = "") {
+	var s = Step { cmd: "", sent: sent, oc: "", at: clock(), obs: "" };
+	s.cmd.append(cut(cmd, 127)); s.oc.append(cut(oc, 15)); s.obs.append(cut(obs, 1799));
 	steps.push(s);
 }
 fn env_ref(c const byte[:], out byte[>..]&) {
@@ -318,10 +629,14 @@ fn env_ref(c const byte[:], out byte[>..]&) {
 	out.append(cut(c[b1..e1], 2777));
 	if e2 > b2 { out.append("\n---\n"); out.append(cut(c[b2..e2], 2777)); }
 }
-fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpus0 const byte[:], notes const byte[:], owner bool, url const byte[:], r Run&) {
+fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpus0 const byte[:], bot const byte[:], owner bool, url const byte[:], r Run&) {
 	let t0 = clock();
 	var steps Step[>..] = [];
 	var corpus byte[>..] = []; corpus.append(corpus0);
+	var groot byte[>..] = []; gm_root(a, bot, groot);
+	var gname byte[>..] = []; env_game(a, gname);
+	gm_load(groot, gname);
+	gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0)[0] != '<' { corpus.push(30); corpus.append(gm_f(l, 0)); corpus.push(' '); corpus.append(gm_f(l, 1)); } } };
 	var ref byte[>..] = []; env_ref(corpus0, ref);
 	var stall = 0; var miss = 0; var sent = 0;
 	while true {
@@ -333,13 +648,13 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		format(u, "\nSTEPS ", steps.len, "/", ENV_STEPS);
 		if ref.len > 0 { u.append("\nLONGEST OUTPUTS PRINTED IN THE CHANNEL (likely help or menus):\n"); u.append(ref); }
 		u.append("\nCHANNEL TEXT BEFORE YOU STARTED (newest last; output answering someone else describes their account, not yours):\n"); u.append(tail(hist, 2777));
-		if notes.len > 0 { u.append("\nYOUR NOTES FROM EARLIER RUNS HERE (hints only; a command still has to appear in printed text before you send it):\n"); u.append(tail(notes, 1777)); }
 		if steps.len > 0 {
 			var lg byte[>..] = [];
 			for s, i in steps { lg.append("> "); lg.append(s.cmd); lg.push('\n'); lg.append(cut(s.obs, if i + 3 >= steps.len { 1799 } else { 177 })); lg.push('\n'); }
 			u.append("\nYOUR ACTIONS AND WHAT CAME BACK:\n"); u.append(tail(lg, 7777));
 		}
 		var known byte[>..] = []; env_cmds(corpus, known);
+		gm_prompt(known, u);
 		u.append("\nCOMMANDS AND CONTROLS PRINTED SO FAR (the only things you may send): "); u.append(if known.len > 0 { known[..] } else { "none yet" });
 		if r.state.len > 0 { u.append("\nYOUR STATE NOTES: "); u.append(r.state); }
 		var raw byte[>..] = [];
@@ -374,6 +689,10 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		var stale = false;
 		for s in steps { if s.sent { let dull = starts_with(s.obs[..], "(nothing"); stale = if s.cmd == nxt { dull } else { stale && dull }; } }
 		if stale { env_note(steps, nxt, "(not sent: last time it brought nothing new; try a different command from the printed text)", false); miss++; continue; }
+		var gw byte[>..] = []; var gs byte[>..] = [];
+		if gm_guard(nxt, steps, gw, gs) { if gs.len > 0 && env_seen(gs, corpus) { print("env plan: ", gs, " before ", nxt, " (learned)"); flush_stdout(); nxt.clear(); nxt.append(gs); } else { env_note(steps, nxt, gw, false); miss++; continue; } }
+		gm_wait(nxt, steps);
+		var prev byte[>..] = []; for s in steps { if s.sent { prev.clear(); prev.append(s.cmd); } }
 		var obs byte[>..] = []; var who byte[>..] = [];
 		if !env_act(a, nxt, obs, who) { r.end.append("adapter "); r.end.append(cut(obs, 50)); break; }
 		sent++; miss = 0;
@@ -382,12 +701,17 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		var view byte[>..] = [];
 		view.append(if obs.len == 0 { "(nothing came back within 10 s)" } else if fresh { "" } else { "(nothing new: you saw all of this already) " });
 		view.append(obs);
-		env_note(steps, nxt, view, true);
+		if gm_dir.len == 0 && groot.len > 0 && who.len > 0 { var wn byte[>..] = []; for c in who { if c == '\n' { break; } wn.push(c); } gm_load(groot, wn); }
+		var oc byte[>..] = []; gm_step(nxt, prev, obs, who, oc); gm_used(nxt);
+		env_note(steps, nxt, view, true, oc);
 		corpus.push(30); corpus.append(obs);
 		print("env > ", nxt, " -> ", obs.len, " bytes");
 		flush_stdout();
 	}
 	r.secs = clock() - t0; r.sent = sent;
+	var lastc byte[>..] = []; var lasto byte[>..] = []; var path byte[>..] = [];
+	for s in steps { if s.sent { lastc.clear(); lastc.append(s.cmd); lasto.clear(); lasto.append(s.oc); if !contains_ci(path, s.cmd[..]) && path.len < 160 { if path.len > 0 { path.append(" > "); } path.append(s.cmd); } } }
+	if gm_on && sent > 0 && (lasto == "ok" || r.end != "done") { var gk byte[>..] = []; gk.append("goal: "); gm_clean(cut(goal, 60), gk); gk.push('\t'); gm_clean(if r.end == "done" { path[..] } else { lastc[..] }, gk); gk.append(if r.end == "done" { "\tdone" } else { "\tstuck" }); gm_put(gm_les, 3, gk, r.end, true); gm_save(); }
 	var shown = 0;
 	for s in steps { if s.sent || sent == 0 { shown++; } }
 	var k = 0;
@@ -404,27 +728,4 @@ fn env_report(r Run&, goal const byte[:], url const byte[:], out byte[>..]&) {
 	u.append("GOAL: "); u.append(goal); u.append("\nENDED: "); u.append(r.end); u.append("\nSTATE NOTES: "); u.append(r.state); u.append("\nACTIONS AND REPLIES:\n"); u.append(r.log);
 	var raw byte[>..] = [];
 	if llm_step(url, ENV_REPORT, u, raw, "", "0.5") { unjson(raw, out); }
-}
-fn env_learn(r Run&, old const byte[:], url const byte[:], out byte[>..]&) bool {
-	if r.sent == 0 { return false; }
-	var u byte[>..] = [];
-	u.append("OLD NOTES:\n"); u.append(old); u.append("\nACTIONS AND REPLIES:\n"); u.append(r.log);
-	var raw byte[>..] = [];
-	if !llm_step(url, ENV_LEARN, u, raw, "", "0.3") { return false; }
-	var t byte[>..] = [];
-	unjson(raw, t);
-	if t.len < 8 || contains_ci(cut(t, 8), "NONE") { return false; }
-	var all byte[>..] = [];
-	all.append(old);
-	if all.len > 0 && all[all.len - 1] != '\n' { all.push('\n'); }
-	var p = 0;
-	while p < t.len {
-		var e = p;
-		while e < t.len && t[e] != '\n' { e++; }
-		let l = trim(t[p..e]);
-		if l.len > 3 && !contains_ci(all, l) { all.append(l); all.push('\n'); }
-		p = e + 1;
-	}
-	out.append(tail(all, 1777));
-	true
 }
