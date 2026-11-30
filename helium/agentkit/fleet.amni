@@ -1,0 +1,21 @@
+import os;
+import agentkit.sys;
+import agentkit.mcp;
+import agentkit.terminal;
+import agentkit.tools;
+struct Node { name byte[>..] = [], transport byte[>..] = [], target byte[>..] = [], seen int = 0 }
+fn fleet_file() byte[>..] { getenv_or("AMNI_FLEET_FILE", home_path(".config/amni/fleet.tsv")) }
+fn fleet_self() byte[>..] { getenv_or("AMNI_MACHINE", "home") }
+fn fleet_load() Node[>..] { var out Node[>..] = []; var t byte[>..] = []; if !read_file(fleet_file(), t) { return out; } for ln in split(t, '\n') { if ln.len == 0 { continue; } let p = split(ln, '\t'); if p.len == 4 { let s, so = parse_int(trim(p[3])); out.push(Node { name: str(trim(p[0])), transport: str(trim(p[1])), target: str(trim(p[2])), seen: if so { s } else { 0 } }); } } out }
+fn fleet_save(ns Node[>..]&) bool { let f = fleet_file(); make_dirs(parent_dir(f)); var o byte[>..] = []; for n in ns { o.append(str(n.name, "\t", n.transport, "\t", n.target, "\t", n.seen, "\n")); } write_file_atomic(f, o) }
+fn fleet_register(name const byte[:], transport const byte[:], target const byte[:]) bool { if name.len == 0 { return false; } var ns = fleet_load(); var next Node[>..] = []; var hit = false; for n in ns { if n.name == name { next.push(Node { name: str(name), transport: str(transport), target: str(target), seen: now_s() }); hit = true; } else { next.push(copy(n)); } } if !hit { next.push(Node { name: str(name), transport: str(transport), target: str(target), seen: now_s() }); } fleet_save(next) }
+fn fleet_find(name const byte[:]) Node { for n in fleet_load() { if n.name == name { return copy(n); } } Node{} }
+fn fleet_list(out byte[>..]&) { for n in fleet_load() { out.append(str(n.name, "\t", n.transport, "\t", n.target, "\tseen=", n.seen, if n.name == fleet_self() { "\t(this node)" } else { "" }, "\n")); } }
+fn fleet_run(name const byte[:], task const byte[:], out byte[>..]&) bool {
+	let nd = fleet_find(name); if nd.name.len == 0 { out.append("unknown machine"); return false; }
+	if nd.transport == "local" || nd.name == fleet_self() {
+		var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); var tr byte[>..] = [];
+		let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously."), task, ms, 7, str("fleet-", name), tr, out); mcp_close_all(ms); return ok;
+	}
+	let rc = exec_capture(str(nd.transport, ":", nd.target), str(getenv_or("AMNI_FLEET_AGENT", "agentkit"), " chat ", shq(task)), out); rc == 0
+}
