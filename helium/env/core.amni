@@ -360,6 +360,34 @@ fn gm_prompt(known const byte[:], out byte[>..]&) {
 	if c.len > 0 { out.append("\nCOMMAND CATALOG THIS GAME PRINTED IN EARLIER RUNS (still listed, so you may send them): "); out.append(c); }
 }
 fn gm_listed(cmd const byte[:]) bool { var e = 0; while e < cmd.len && cmd[e] != ' ' { e++; } var h = false; gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0) == cmd[..e] { h = true; } } }; h }
+fn env_spk(l const byte[:]) int { var ce = 0; while ce < l.len && l[ce] != ':' { ce++; } ce }
+fn env_recs<F>(b const byte[:]) { var p = 0; while p < b.len { var e = p; while e < b.len && b[e] != 30 { e++; } if e > p { F(b[p..e]); } p = e + 1; } }
+fn env_corpus(users const byte[:], hist const byte[:], out byte[>..]&) { env_recs(hist) { l => { let ce = env_spk(l); if ce < l.len && env_has(users, l[..ce]) { out.append(trim(l[ce + 1..])); out.push(30); } } }; }
+fn env_stem(msg const byte[:], w const byte[:]) bool {
+	var hit = false;
+	for i in (if msg.len >= w.len { msg.len - w.len + 1 } else { 0 }) {
+		if hit || !eq_ci(msg[i..i + w.len], w) || (i > 0 && is_tok(msg[i - 1])) { continue; }
+		var e = i + w.len; while e < msg.len && is_tok(msg[e]) { e++; }
+		let sf = msg[i + w.len..e];
+		if !(sf.len == 0 || eq_ci(sf, "s") || eq_ci(sf, "es") || eq_ci(sf, "ing") || eq_ci(sf, "ed") || eq_ci(sf, w[w.len - 1..]) || eq_ci(sf, str(w[w.len - 1..], "ing"))) { continue; }
+		var b = i; while b > 0 && !is_tok(msg[b - 1]) { b--; } var bs = b; while bs > 0 && is_tok(msg[bs - 1]) { bs--; }
+		var a = e; while a < msg.len && !is_tok(msg[a]) && msg[a] != '\n' { a++; } var ae = a; while ae < msg.len && is_tok(msg[ae]) { ae++; }
+		hit = env_has("go|to|try|and|then|keep|start|do|more|some", msg[bs..b], '|') || env_has("times|again|more|some|for|until|x", msg[a..ae], '|') || (ae < msg.len && msg[a] >= '0' && msg[a] <= '9');
+	}
+	hit
+}
+fn env_session(users const byte[:], hist const byte[:], msg const byte[:]) bool {
+	var present = false; var named = false; var cmd = false;
+	env_recs(hist) { l => { let ce = env_spk(l); if ce < l.len && env_has(users, l[..ce]) { present = true; } } };
+	gm_lines(users) { u => { if env_word(u, msg, true) { named = true; } } };
+	var g byte[>..] = []; env_corpus(users, hist, g);
+	var c byte[>..] = []; env_cmds(g, c);
+	gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" { c.append(gm_f(l, 0)); c.push(' '); } } };
+	gm_toks(c) { t => { if t[0] != '<' { var s = 0; while s < t.len && !is_tok(t[s]) { s++; } if (s > 0 && env_word(t, msg, true)) || (t.len - s >= 4 && env_stem(msg, t[s..])) { cmd = true; } } } };
+	var play = false;
+	for w in ["play", "game", "challenge", "duel", "wager", "gamble"] { if env_stem(msg, w) || env_word(w, msg, true) { play = true; } }
+	play || ((named || cmd) && present)
+}
 fn gm_guard(nxt const byte[:], steps Step[>..]&, why byte[>..]&, sub byte[>..]&) bool {
 	var rk byte[>..] = []; rk.append("before "); rk.append(nxt);
 	var nd byte[>..] = [];
@@ -456,8 +484,22 @@ fn env_selftest(path const byte[:]) bool {
 		let root, err = json::parse(buf[pos..end], d);
 		pos = end + 1;
 		if err.len != 0 || root < 0 { continue; }
-		let pr, okpr = json::as_string(d, json::member(d, root, "printed"));
-		if okpr {
+		let pr0, okpr0 = json::as_string(d, json::member(d, root, "printed"));
+		let hn = json::member(d, root, "hist"); let okhi = hn >= 0;
+		var hi byte[>..] = [];
+		for k in json::count(d, hn) { let h = json::element(d, hn, k); let hu, oku = json::as_string(d, json::element(d, h, 0)); let ht, okt = json::as_string(d, json::element(d, h, 1)); if oku && okt { format(hi, hu, ": ", ht); hi.push(30); } }
+		let us, okus = json::as_string(d, json::member(d, root, "users"));
+		let ms, okms = json::as_string(d, json::member(d, root, "msg"));
+		if okhi && okus && okms {
+			n++;
+			let want, okw = json::as_bool(d, json::member(d, root, "session"));
+			let got = env_session(us, hi, ms);
+			if okw && got != want { bad++; print("env selftest: game session should be ", want, " for: ", cut(ms, 90)); }
+			continue;
+		}
+		var pr byte[>..] = [];
+		if okhi && okus { env_corpus(us, hi, pr); } else if okpr0 { pr.append(pr0); }
+		if okpr0 || (okhi && okus) {
 			n++;
 			let al = json::member(d, root, "allow"); let dn = json::member(d, root, "deny");
 			for k in json::count(d, al) { let c, okc = json::as_string(d, json::element(d, al, k)); if okc && !env_seen(c, pr) { bad++; print("env selftest: should allow ", c); } }

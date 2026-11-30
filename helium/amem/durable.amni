@@ -1,7 +1,7 @@
 import os;
 import json;
-import store;
-import dream;
+import .store;
+import .dream;
 namespace durable;
 fn cfg(name const byte[:], dflt const byte[:]) byte[>..] { var o byte[>..] = []; if !env(name, o) || o.len == 0 { o = str(dflt); } o }
 fn adir(d const byte[:]) byte[>..] { cfg("AMEM_ATEX_DIR", store::at(d, "atex")) }

@@ -5,6 +5,8 @@ import net.http;
 import net.sio;
 import env.base;
 import env.core;
+import amem.store;
+import amem.dream;
 fn read_env_key(env_buf const byte[:], key const byte[:], out byte[>..]&) bool {
 	out.clear();
 	if env(key, out) && out.len > 0 { return true; }
@@ -249,56 +251,52 @@ fn bot_ptex_dir(bot_name const byte[:], out byte[>..]&) {
 	out.append("/ptex");
 	make_dir(out);
 }
-fn transient_file(pdir const byte[:], bot_name const byte[:], out byte[>..]&) {
-	let _ = pdir;
-	bot_ptex_dir(bot_name, out);
-	out.append("/addendum.jsonl");
+fn mem_dir(bot_name const byte[:], out byte[>..]&) {
+	env("HOME", out); out.append("/.local/share/");
+	for c in bot_name { out.push(low(c)); }
+	make_dir(out); out.append("/amem"); make_dir(out);
+	var pp byte[>..] = []; pp.append(out); pp.append("/policy.tsv");
+	var pol byte[>..] = [];
+	if !file_exists(pp) && read_file("helium/amem/policy.tsv", pol) { write_file(pp, pol); }
 }
 fn transient_recall(pdir const byte[:], bot_name const byte[:], out byte[>..]&) int {
-	var tpath byte[>..] = []; transient_file(pdir, bot_name, tpath);
-	var buf byte[>..] = [];
-	if !read_file(tpath, buf) || buf.len == 0 { return 0; }
-	var lines byte[>..][>..] = [];
-	var pos = 0;
-	while pos < buf.len {
-		var end = pos;
-		while end < buf.len && buf[end] != '\n' { end++; }
-		if end > pos {
-			var d = json::Doc{};
-			let root, err = json::parse(buf[pos..end], d);
-			if err.len == 0 && root >= 0 {
-				let pf, okp = json::as_bool(d, json::member(d, root, "poison"));
-				let txt, okt = json::as_string(d, json::member(d, root, "text"));
-				if (!okp || !pf) && okt && txt.len > 0 {
-					let slot = lines.push([]); slot.append(txt);
-				}
-			}
-		}
-		pos = end + 1;
-	}
-	let start_i = if lines.len > 12 { lines.len - 12 } else { 0 };
-	for i in start_i..lines.len {
-		out.append("- "); out.append(lines[i]); out.push('\n');
-	}
-	lines.len - start_i
+	let _ = pdir;
+	var d byte[>..] = []; mem_dir(bot_name, d);
+	let c = store::context(d, "");
+	let t = cut(c, 1777);
+	out.append(t);
+	var n = 0;
+	for ch in t { if ch == '\n' { n++; } }
+	n
 }
 fn transient_commit(llm_url const byte[:], pdir const byte[:], bot_name const byte[:], fact const byte[:]) bool {
-	if fact.len < 8 { return false; }
-	let clean = semantic_guard(llm_url, fact);
-	var tpath byte[>..] = []; transient_file(pdir, bot_name, tpath);
-	var row byte[>..] = [];
-	row.append("{\"tier\":\"transient\",\"poison\":");
-	row.append(if clean { "false" } else { "true" });
-	row.append(",\"text\":\"");
-	let flim = if fact.len > 360 { 360 } else { fact.len };
-	esc_json(fact[..flim], row);
-	row.append("\"}\n");
-	if !append_file(tpath, row) {
-		print(bot_name, " [PTEX WRITE ERROR] failed appending to ", tpath);
-		flush_stdout();
-		return false;
-	}
-	clean
+	let _ = pdir;
+	if fact.len < 8 || !semantic_guard(llm_url, fact) { return false; }
+	var d byte[>..] = []; mem_dir(bot_name, d);
+	var k byte[>..] = []; k.append("lesson.");
+	for c in cut(fact, 48) { if is_tok(c) { k.push(low(c)); } else if k.len > 0 && k[k.len - 1] != '_' { k.push('_'); } }
+	var src byte[>..] = []; src.append("self:"); for c in bot_name { src.push(low(c)); }
+	let f = store::put(d, k, cut(fact, 360), src);
+	dream::commit(d, str("put #", f.id, " ", f.key, " from ", f.src, " (", f.state, ")"));
+	print(bot_name, " memory: #", f.id, " ", f.state, " (", f.trust, ") ", cut(fact, 120));
+	flush_stdout();
+	true
+}
+fn mem_verify(bot_name const byte[:], by const byte[:], evidence const byte[:]) {
+	if trim(evidence).len == 0 { return; }
+	var d byte[>..] = []; mem_dir(bot_name, d);
+	let n = store::verify(d, by, evidence);
+	if n > 0 { dream::commit(d, str("verify by ", by, ": ", n, " promoted")); print(bot_name, " memory: ", n, " quarantined facts proven by ", by); flush_stdout(); }
+}
+fn mem_dream(bot_name const byte[:]) {
+	var d byte[>..] = []; mem_dir(bot_name, d);
+	var lp byte[>..] = []; lp.append(d); lp.append("/.dreamed");
+	var last byte[>..] = []; read_file(lp, last);
+	let day = str(time_ns() / 86400000000000);
+	if trim(last) == day[..] { return; }
+	write_file(lp, day);
+	let r = dream::run(d, false, 7 * 86400);
+	print(bot_name, " dream: ", trim(r)); flush_stdout();
 }
 fn missed(url const byte[:], msg const byte[:], reply const byte[:]) int {
 	var u byte[>..] = [];
@@ -308,7 +306,7 @@ fn missed(url const byte[:], msg const byte[:], reply const byte[:]) int {
 	let w = cut(trim(res), 4);
 	if contains_ci(w, "act") { 2 } else if contains_ci(w, "tool") { 1 } else { 0 }
 }
-fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, pdir const byte[:], out byte[>..]&) bool {
+fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, game bool, pdir const byte[:], out byte[>..]&) bool {
 	var sys byte[>..] = [];
 	if eq_ci(bot_name, "ami") {
 		sys.append("You are Ami in Haven group chat: energetic, warm, practical, and sharp (no filler sign-offs, no FFX/Spira/Al Bhed lore unless asked). Keep language 100% clean (no profanity). Match requested reading levels (e.g. ELI5 = real kid words). You CAN write complete bash, Docker, Helium, and Python scripts directly in chat.");
@@ -328,7 +326,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  - haven_kb: official local Haven self-hosting docs & scripts (arg: selfhost)\n");
 	sys.append("  - tier0_recall: search Tier 0 Permanent Truth PrismTex banks (arg: keywords)\n");
 	sys.append("  - self_info: live local llama-server model & hardware props (arg: empty)\n");
-	sys.append("  - act: operate an interactive program in this channel (a game, a menu bot, anything that answers messages) toward a goal. It reads the program's own help and replies, sends only commands the program printed, and returns what happened. Games here use virtual points, never real money, so play when asked instead of refusing (arg: the goal in plain words, keeping any command the user named)\n");
+	if game { sys.append("  - act: operate an interactive program in this channel (a game, a menu bot, anything that answers messages) toward a goal. It reads the program's own help and replies, sends only commands the program printed, and returns what happened. Games here use virtual points, never real money, so play when asked instead of refusing (arg: the goal in plain words, keeping any command the user named)\n"); }
 	sys.append("  - remember: save a verified durable lesson or capability to your persistent Transient PTEX memory so you never forget it across sessions (arg: concise fact)\n");
 	sys.append("Problem-solving rules:\n");
 	sys.append("  1) GROUNDING: Never invent numbers, balances, tool outputs, or pretend you ran a command. Only state facts observed in [TOOL RESULT].\n");
@@ -372,11 +370,16 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		var tname byte[>..] = []; var targ byte[>..] = [];
 		if force { tname.append("act"); targ.append(msg); force = false; }
 		let call = (draft.len == 0 && tname.len > 0) || (step < 11 && parse_tool_call(draft, tname, targ));
-		if call && eq_ci(tname, "act") {
+		if call && eq_ci(tname, "act") && !game {
+			convo.append("\n\n[HARNESS]: act is only for a game session (a game account in this channel, or someone asking to play), and this message is not one. Words or paths people typed are not commands. Answer in plain sentences.");
+			continue;
+		} else if call && eq_ci(tname, "act") {
 			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [] };
 			var goal byte[>..] = []; goal.append(msg);
 			if !eq_ci(trim(targ), trim(msg)) { goal.append(" (your plan: "); goal.append(targ); goal.push(')'); }
 			env_run(a, goal, speaker, chan_hist, corpus, bot_name, owner, env_url, r);
+			var ev byte[>..] = []; gm_lines(r.log) { l => { if !starts_with(l, "> ") { ev.append(l); ev.push('\n'); } } };
+			var gby byte[>..] = []; gby.append("game:"); env_game(a, gby); if gby.len > 5 { mem_verify(bot_name, gby, ev); }
 			print(bot_name, " [act sent=", r.sent, " end=", r.end, " secs=", r.secs, "]");
 			flush_stdout();
 			draft.clear();
@@ -396,7 +399,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			if eq_ci(tname, last_tool) && eq_ci(targ, last_arg) { same_streak++; } else { same_streak = 0; }
 			var tres byte[>..] = [];
 			if eq_ci(tname, "remember") { tres.append(if transient_commit(llm_url, pdir, bot_name, targ) { "Saved to PTEX addendum memory." } else { "Rejected & quarantined by semantic safety guard." }); }
-			else { exec_tool(tname, targ, llm_base, pdir, tres); }
+			else { exec_tool(tname, targ, llm_base, pdir, tres); mem_verify(bot_name, str(if eq_ci(tname, "web_search") || eq_ci(tname, "web_fetch") { "web:" } else { "tool:" }, tname), tres); }
 			let unchanged = last_res.len > 0 && tres == last_res;
 			if unchanged || tres.len == 0 || eq_ci(tname, "haven_kb") || eq_ci(tname, "self_info") { let dslot = dead_cmds.push([]); dslot.append(sig); }
 			last_tool.clear(); last_tool.append(tname);
@@ -418,10 +421,10 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			continue;
 		}
 		let miss = if !acted && !judged && step < 10 { missed(env_url, msg, clean) } else { 0 };
-		if miss == 2 { judged = true; force = true; continue; }
-		if miss == 1 {
+		if miss == 2 && game { judged = true; force = true; continue; }
+		if miss == 1 || miss == 2 {
 			judged = true;
-			convo.append("\n\n[HARNESS]: That reply declines or claims work you have not done, but you can do it. Call the tool now (act for anything in this channel), then answer from its result.");
+			convo.append("\n\n[HARNESS]: That reply declines or claims work you have not done, but you can do it. Call the tool now"); convo.append(if game { " (act for anything in this channel)" } else { "" }); convo.append(", then answer from its result.");
 			continue;
 		}
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
@@ -467,7 +470,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 		let asker, oka = json::as_string(d, json::member(d, root, "asker"));
 		let owner, oko = json::as_bool(d, json::member(d, root, "owner"));
 		if !okn || !okg || !oka { continue; }
-		var hist byte[>..] = []; var corpus byte[>..] = [];
+		var hist byte[>..] = []; var corpus byte[>..] = []; var recs byte[>..] = [];
 		let hs = json::member(d, root, "hist");
 		for i in json::count(d, hs) {
 			let h = json::element(d, hs, i);
@@ -475,8 +478,11 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			let ht, okt = json::as_string(d, json::element(d, h, 1));
 			if !oku || !okt { continue; }
 			hist.append(hu); hist.append(": "); hist.append(ht); hist.push('\n');
-			if !eq_ci(hu, bot_name) { corpus.append(ht); corpus.push(30); }
+			recs.append(hu); recs.append(": "); recs.append(ht); recs.push(30);
 		}
+		let gu, okgu = json::as_string(d, json::member(d, root, "game"));
+		var gus byte[>..] = []; if okgu { gus.append(gu); } else { var hm byte[>..] = []; env("HOME", hm); format(hm, "/.local/share/", lower(bot_name), "/env/users"); read_file(hm, gus); }
+		env_corpus(gus, recs, corpus);
 		var fpath byte[>..] = []; fpath.append(spath[..sl]); fpath.append(name); fpath.append(".jsonl");
 		var fbuf byte[>..] = []; read_file(fpath, fbuf);
 		for run in runs {
@@ -485,7 +491,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			rp.corpus.append(cut(corpus, 50000));
 			var out byte[>..] = [];
 			let t0 = clock();
-			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, "", hist, corpus, oko && owner, "/mnt/data/prismtex-corpus/ptex", out);
+			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, "", hist, corpus, oko && owner, true, "/mnt/data/prismtex-corpus/ptex", out);
 			var u2 byte[>..] = []; unjson(out, u2);
 			let leak = u2.len != trim(out).len || contains_ci(out, "\"state\"") || contains_ci(out, "\"next\"");
 			let ex = json::member(d, root, "expect"); let fb = json::member(d, root, "forbid");
@@ -720,16 +726,10 @@ fn main() {
 			let spk = if okun { un } else { "user" };
 			var chan_hist byte[>..] = [];
 			var corpus byte[>..] = [];
-			var bots byte[>..] = []; bots.append(my_user); bots.push('\n'); bots.append(peers);
-			for hi in hist_codes.len {
-				if hist_codes[hi] == code {
-					let hl = hist_lines[hi];
-					chan_hist.append(hl); chan_hist.push('\n');
-					var ce = 0;
-					while ce < hl.len && hl[ce] != ':' { ce++; }
-					if !env_has(bots, hl[..ce]) { corpus.append(hl[if ce + 2 <= hl.len { ce + 2 } else { 0 }..]); corpus.push(30); }
-				}
-			}
+			for hi in hist_codes.len { if hist_codes[hi] == code { chan_hist.append(hist_lines[hi]); chan_hist.push('\n'); } }
+			var recs byte[>..] = [];
+			for hi in hist_codes.len { if hist_codes[hi] == code { recs.append(hist_lines[hi]); recs.push(30); } }
+			env_corpus(env_users, recs, corpus);
 			let cslot = hist_codes.push([]); cslot.append(code);
 			var shown byte[>..] = []; var nob byte[>..] = [];
 			env_text(d, m, mid, shown, nob);
@@ -790,7 +790,13 @@ fn main() {
 			var chat = Chat { s: s, code: "", me: my_id, sent: [], watch: [], users: "", btn: [] };
 			chat.code.append(cut(code, 63)); chat.users.append(env_users);
 			var reply byte[>..] = [];
-			let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, content, reply_ctx, chan_hist, corpus, uid == owner_id, pdir, reply);
+			var ask byte[>..] = []; ask.append(content); ask.push('\n'); ask.append(reply_ctx);
+			var pm byte[>..] = []; env_recs(recs) { l => { let ce = env_spk(l); if ce < l.len && eq_ci(l[..ce], spk) && !contains_ci(l, content) { pm.clear(); pm.append(l[ce + 1..]); } } };
+			ask.push('\n'); ask.append(pm);
+			let game = env_session(env_users, recs, ask);
+			print(bot_name, " game session: ", game); flush_stdout();
+			if uid == owner_id { mem_verify(bot_name, str("user:", spk), content); }
+			let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, content, reply_ctx, chan_hist, corpus, uid == owner_id, game, pdir, reply);
 			for x in chat.sent { act_ids.push(x); }
 			while act_ids.len > 400 { remove_at(act_ids, 0); }
 			if chat.users.len != env_users.len { env_users.clear(); env_users.append(chat.users); write_file(upath, env_users); }
@@ -810,6 +816,7 @@ fn main() {
 		hb_tick(s);
 		if hb_n != beats {
 			beats = hb_n;
+			mem_dream(bot_name);
 			var sv byte[>..] = [];
 			for ci in hb_chans.len { if hb_max[ci] >= 0 { format(sv, hb_chans[ci], " ", hb_max[ci], "\n"); } }
 			write_file(seen_path, sv); seen_buf.clear(); seen_buf.append(sv);
