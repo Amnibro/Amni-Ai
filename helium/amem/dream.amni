@@ -1,5 +1,5 @@
 import os;
-import store;
+import .store;
 namespace dream;
 fn q(s const byte[:]) byte[>..] { str("'", replace(s, "'", "'\\''"), "'") }
 fn sh(d const byte[:], cmd const byte[:]) byte[>..] { var o byte[>..] = []; let f = store::at(d, ".amem.out"); run_command(str(cmd, " > ", q(f), " 2>&1")); read_file(f, o); delete_file(f); str(trim_end(o)) }

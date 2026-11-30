@@ -1,7 +1,7 @@
 import os;
-import store;
-import dream;
-import check;
+import .store;
+import .dream;
+import .check;
 fn states(d const byte[:]) byte[>..] { let fs = store::load(d); var o byte[>..] = []; for i in fs.len { o.append(str(fs[i].state, " ")); } o }
 fn main() {
 	let d = check::fresh("dream");
