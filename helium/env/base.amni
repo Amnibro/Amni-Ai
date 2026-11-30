@@ -128,8 +128,7 @@ fn at_of(h const byte[:], n const byte[:]) int {
 	for i in (h.len - n.len + 1) { if h[i..i + n.len] == n { return i; } }
 	-1
 }
-fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out byte[>..]&, schema const byte[:] = "", temp const byte[:] = "0.6") bool {
-	var body byte[>..] = [];
+fn llm_body(llm_url const byte[:], sys const byte[:], convo const byte[:], schema const byte[:], temp const byte[:], body byte[>..]&) {
 	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\""); esc_json(sys, body);
 	body.append("\"},{\"role\":\"user\",\"content\":\""); esc_json(convo, body);
 	body.append("\"}],\"temperature\":"); body.append(temp);
@@ -137,16 +136,22 @@ fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out b
 	if slots_of(llm_url) > 1 { body.append(",\"id_slot\":1"); }
 	if schema.len > 0 { body.append(",\"json_schema\":"); body.append(schema); }
 	body.push('}');
-	let resp = net::http_json("POST", llm_url, "", body, 127000);
-	if resp.status != 200 { return false; }
+}
+fn llm_take(status int, rb const byte[:], out byte[>..]&) bool {
+	if status != 200 { return false; }
 	var d = json::Doc{};
-	let root, err = json::parse(resp.body, d);
+	let root, err = json::parse(rb, d);
 	if err.len != 0 || root < 0 { return false; }
 	let c0 = json::element(d, json::member(d, root, "choices"), 0);
 	let content, ok = json::as_string(d, json::member(d, json::member(d, c0, "message"), "content"));
 	if !ok || content.len == 0 { return false; }
 	out.append(cut(content, 1800));
 	true
+}
+fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out byte[>..]&, schema const byte[:] = "", temp const byte[:] = "0.6") bool {
+	var body byte[>..] = []; llm_body(llm_url, sys, convo, schema, temp, body);
+	let resp = net::http_json("POST", llm_url, "", body, 127000);
+	llm_take(resp.status, resp.body, out)
 }
 struct Tex { base byte[..256], slot int, file byte[..128], pre byte[>..], open byte[..256], turn byte[..256], said byte[..256], stop byte[..64], p byte[>..], pn int, cn int, ms real, ready bool }
 fn tex_render(base const byte[:], msgs const byte[:], out byte[>..]&, tools const byte[:] = "") bool {
