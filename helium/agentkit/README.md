@@ -18,3 +18,10 @@ SKILL.md skills on the agentskills.io layout, read from `$AMNI_SKILL_DIRS` (colo
 The agent proposes skills; a person approves them. `create`, `patch` (exact unique `old_string` replace, or a full rewrite) and `delete` pass a checker (frontmatter, name, description, body, size, secret patterns) and land in `.pending/`. `approve` applies them; `delete` archives to `SKILL.md.archived`. `AMNI_SKILL_AUTO_APPROVE=1` skips the gate.
 
 - `agentkit skills list | view <name> | create <name> <file|-> | patch <name> [<old-file>] <new-file|-> | delete <name> | pending | approve <name> | reject <name> | lint <file|->`
+
+## Session search
+
+SQLite FTS5 (porter stemming) over every JSONL conversation under `$AMNI_SESSION_DIRS` (colon separated, default `experiences/conversations`), index at `$AMNI_SESSION_DB` or `~/.local/share/amni/sessions.db`. The index is contentless: it keeps only the full-text index plus a pointer (file, byte offset, length) to each turn, and reads the turn back from disk for the result. Session files stay the source of truth on disk, so this works unchanged when context moves to amnitex files, and RAM holds only the current query. Indexing is incremental by byte offset; a file that shrinks (rotation) is reindexed. Text and role keys are configurable with `AMNI_SESSION_TEXT_KEYS` and `AMNI_SESSION_ROLE_KEYS`.
+
+- `agentkit sessions index`
+- `agentkit sessions search <query> [k] [summary]` ranks with bm25, all words first and any word as fallback, and with `summary` asks the model at `$AMNI_LLM_URL` to sum up the hits

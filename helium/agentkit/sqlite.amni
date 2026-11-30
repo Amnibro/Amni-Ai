@@ -1,0 +1,26 @@
+import ffi;
+import agentkit.sys;
+extern "libsqlite3.so.0" {
+	fn sq_open(f uint, pp uint, flags i32, vfs uint) i32 = "sqlite3_open_v2";
+	fn sq_close(db uint) i32 = "sqlite3_close_v2";
+	fn sq_prepare(db uint, sql uint, n i32, pp uint, tail uint) i32 = "sqlite3_prepare_v2";
+	fn sq_bind_text(st uint, i i32, t uint, n i32, d uint) i32 = "sqlite3_bind_text";
+	fn sq_bind_int(st uint, i i32, v int) i32 = "sqlite3_bind_int64";
+	fn sq_bind_real(st uint, i i32, v real) i32 = "sqlite3_bind_double";
+	fn sq_step(st uint) i32 = "sqlite3_step";
+	fn sq_reset(st uint) i32 = "sqlite3_reset";
+	fn sq_col_text(st uint, i i32) uint = "sqlite3_column_text";
+	fn sq_col_bytes(st uint, i i32) i32 = "sqlite3_column_bytes";
+	fn sq_col_int(st uint, i i32) int = "sqlite3_column_int64";
+	fn sq_col_real(st uint, i i32) real = "sqlite3_column_double";
+	fn sq_finalize(st uint) i32 = "sqlite3_finalize";
+	fn sq_errmsg(db uint) uint = "sqlite3_errmsg";
+	fn sq_rowid(db uint) int = "sqlite3_last_insert_rowid";
+}
+fn le64(b const byte[:]) uint { var v uint = 0; for i in 0..8 { v |= (b[i] as uint) << (8 * i); } v }
+fn db_open(path const byte[:]) uint { make_dirs(parent_dir(path)); let p = cz(path); var out byte[>..] = []; out.resize(8, 0); let rc = sq_open(ffi::ptr(p[..]), ffi::ptr(out[..]), 6, 0); if rc != 0 { 0 } else { le64(out) } }
+fn db_err(db uint) byte[>..] { ffi::cstr(sq_errmsg(db)) }
+fn db_prep(db uint, sql const byte[:]) uint { let s = cz(sql); var out byte[>..] = []; out.resize(8, 0); if sq_prepare(db, ffi::ptr(s[..]), -1, ffi::ptr(out[..]), 0) != 0 { 0 } else { le64(out) } }
+fn db_exec(db uint, sql const byte[:]) bool { let st = db_prep(db, sql); if st == 0 { return false; } let rc = sq_step(st); sq_finalize(st); rc == 101 || rc == 100 }
+fn db_text(st uint, i int, v const byte[:]) { var b byte[>..] = []; b.append(v); b.push(0); sq_bind_text(st, i as i32, ffi::ptr(b[..]), v.len as i32, 0xFFFFFFFFFFFFFFFF as uint); }
+fn db_col(st uint, i int) byte[>..] { let n = sq_col_bytes(st, i as i32) as int; let p = sq_col_text(st, i as i32); if p == 0 || n == 0 { [] } else { ffi::bytes(p, n) } }

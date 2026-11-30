@@ -1,0 +1,25 @@
+import json;
+import net.http;
+import agentkit.sys;
+fn llm_url() byte[>..] { getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8807/v1/chat/completions") }
+fn llm_post(url const byte[:], body const byte[:], d json::Doc&, msg int&, err byte[>..]&) bool {
+	err.clear();
+	var key byte[>..] = []; env("AMNI_LLM_KEY", key);
+	let resp = net::http_json("POST", url, key, body, getenv_or("AMNI_LLM_TIMEOUT_MS", "180000").to_int());
+	if resp.status != 200 { err.append("model server HTTP "); err.append(str(resp.status)); err.push(' '); err.append(cut_utf8(resp.body, 300)); return false; }
+	let root, e = json::parse(resp.body, d);
+	if e.len != 0 { err.append(e); return false; }
+	msg = json::member(d, json::element(d, json::member(d, root, "choices"), 0), "message");
+	msg >= 0
+}
+fn llm_chat(url const byte[:], sys const byte[:], user const byte[:], schema const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var b byte[>..] = [];
+	b.append("{\"messages\":[{\"role\":\"system\",\"content\":"); jq(b, sys); b.append("},{\"role\":\"user\",\"content\":"); jq(b, user); b.append("}],\"temperature\":0.3,\"max_tokens\":1200,\"chat_template_kwargs\":{\"enable_thinking\":false}");
+	if schema.len > 0 { b.append(",\"json_schema\":"); b.append(schema); }
+	b.push('}');
+	var d = json::Doc{}; var m = -1; var err byte[>..] = [];
+	if !llm_post(url, b, d, m, err) { out.append(err); return false; }
+	out.append(jstr(d, json::member(d, m, "content")));
+	out.len > 0
+}

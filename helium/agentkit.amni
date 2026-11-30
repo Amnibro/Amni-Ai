@@ -1,6 +1,7 @@
 import os;
 import agentkit.mcp;
 import agentkit.skills;
+import agentkit.sessions;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -38,9 +39,20 @@ fn cmd_skills() int {
 	else { ok = false; o.append("skills: list | view <name> | create <name> <file|-> | patch <name> [<old-file>] <new-file|-> | delete <name> | pending | approve <name> | reject <name> | lint <file>"); }
 	if ok { print(o); 0 } else { fail(o) }
 }
+fn cmd_sessions() int {
+	let sub = arg_or(2, "search");
+	var o byte[>..] = [];
+	if sub == "index" { return if session_index(o) { print(o); 0 } else { fail(o) }; }
+	if sub != "search" { return fail("sessions: index | search <query> [k] [summary]"); }
+	var idx byte[>..] = []; session_index(idx);
+	let k, kok = parse_int(arg_or(4, "7"));
+	session_search(arg_or(3, ""), if kok && k > 0 { k } else { 7 }, o);
+	if arg_or(5, "") == "summary" { var sm byte[>..] = []; if session_summary(llm_url(), arg_or(3, ""), o, sm) { print(sm); return 0; } return fail(sm); }
+	print(o); 0
+}
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else { fail("agentkit: mcp | skills") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else { fail("agentkit: mcp | skills | sessions") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
