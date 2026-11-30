@@ -1,0 +1,18 @@
+use amni-ai
+into tools_test.amni
+
+This is a program with a main that imports env.base, env.core and env.tools, runs every check below in the order written (native_call, drop_calls, bot_in_game, is_command, game_hist, is_handle, tool_specs), prints "ok <label>" or "FAIL <label>" for each, then prints "tools: <passed>/<total>" and exits with status 1 when any check failed.
+
+Checks on native_call: the reply "Let me look.\n<tool_call>\n<function=web_search>\n<parameter=query>\nweather Buffalo NY\n</parameter>\n</function>\n</tool_call>" gives name "web_search" and arg "weather Buffalo NY" (label "native search"); "<tool_call>\n<function=self_info>\n</function>\n</tool_call>" gives name "self_info" and an empty arg (label "native no param"); plain prose "The sky is blue." is not a call (label "prose"); a call named "none" is not a call (label "none").
+
+Checks on drop_calls: "Sure.\n<tool_call>\n<function=act>\n<parameter=goal>\nplay\n</parameter>\n</function>\n</tool_call>" becomes "Sure." (label "drop block"); "Hi <tool_call><function=x>" becomes "Hi" (label "drop unclosed").
+
+Checks on bot_in_game with users "havoc": records "Amnibro: @adam can you play havoc", "Adam: ?money", "havoc: Adam Overview" joined by byte 30 give true for bot "Adam" (label "playing"); records "Amnibro: hi", "Adam: Sure. What's the game goal?", "havoc: menu" give false (label "only talk"); records "Adam: ?money", "Amnibro: ok" give false (label "no game answer"); the "playing" records followed by 40 records "Amnibro: chat" give false (label "stale game").
+
+Checks on is_command: "?shop 2" and " !fish" are commands, "? hi", "hello" and "?" are not (label "commands").
+
+Checks on game_hist with bot "Adam": records "Amnibro: play", "Adam: ?money", "havoc: Overview\nNet Worth: $5", "Adam: I can't click buttons." joined by byte 30 give "Amnibro: play\nAdam: ?money\nhavoc: Overview\nNet Worth: $5\n" (label "game hist").
+
+Checks on is_handle: "MutantRabbit767" and "bo0sted" are handles, "Net Worth", "⚡ Energy" and an empty name are not (label "handles").
+
+Checks on tool_specs: json::parse accepts tool_specs(false) with no error and json::count of its root is 6 (label "specs chat"); tool_specs(true) parses with 7 entries and contains "\"act\"" (label "specs game").

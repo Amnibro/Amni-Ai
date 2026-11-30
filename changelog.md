@@ -1,3 +1,11 @@
+## 2026-11-29 HAVEN-TOOLS: Haven angels call tools through the model's native chat-template format
+- Root cause of weak Haven replies: the plain-text `{"tool":..,"arg":..}` protocol in the system prompt was almost never chosen by Ternary Bonsai 2 9B, so Adam answered live-fact questions from memory, claimed he had no tools, and refused Havoc follow-ups. The same model calls tools reliably through its chat template's `<tool_call>` format (A/B on real Haven questions: 6/16 -> 10/16 correct tool decisions). Slot KV restore, context checkpoints and the bonsai9b-amni-v1 LoRA were ruled out.
+- `helium/env/tools.gold` -> `env/tools.amni` (Gold): `tool_specs` (OpenAI function tools; `act` only in game sessions), `native_call`, `drop_calls`, `is_command`, `bot_in_game` (the bot's own command answered by a game account in the last 37 records), `game_hist` (game history keeps the bot's commands, drops its old chat replies), `is_handle`. Test `helium/tools_test.gold` -> `tools_test.amni` (15 checks).
+- `env/base.amni`: `tex_render`/`tex_open` render the tools block into the disk-cached prefix.
+- `haven_angel.amni`: native tool specs and `<tool_response>` results; tool calls stripped before reply cleanup; `[^{<]` grammar for answer-only steps; game follow-ups detected from the bot's own recent commands; the act judge is told when a game is live; the bot's own tool status no longer appears in its prompt; people list limited to real handles; "ask something real" wording replaced.
+- `amni/serve/adam_facts.md`, `ami_facts.md`: Helium hello world and the API library link.
+- Replay scenarios: Havoc net-worth follow-ups and Helium hello world (`helium/env/replay_target.jsonl`).
+
 ## 2026-10-06 PIPE-1 (v6.25.0): answer LUT -> retrieval -> Draft context -> img2img-style refine at strength s -> corrections into the knowledge store (behind AMNI_PIPE1, default off)
 - `amni/compute/gf17_overlay.py`: A5-style GF(17) overlay `Ov`.
   - Solved 0/1-band ribbon, banded GF(17) elimination through MUL/M17 LUTs, 6 value + 6 fingerprint digits, TOMB markers.
