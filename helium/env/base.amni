@@ -177,7 +177,7 @@ fn tex_open(t Tex&, base const byte[:], slot int, bot const byte[:], kind const 
 	t.turn.clear(); t.turn.append(r2[a + 6..v]);
 	t.stop.clear(); for c in t.turn { if c == '\n' { break; } t.stop.push(c); }
 	var h u64 = 1469598103934665603; for c in t.pre { h = (h ^ c) * 1099511628211; }
-	t.file.clear(); format(t.file, lower(bot), "-", kind, ".bin");
+	t.file.clear(); format(t.file, lower(bot), "-", kind, ".bin"); var tf byte[>..] = []; if env("AMI_TEX_FILE", tf) && tf.len > 0 { t.file.clear(); t.file.append(tf); }
 	var hp byte[>..] = []; env("HOME", hp); format(hp, "/.local/share/", lower(bot), "/tex-", kind, ".hash");
 	var hs byte[>..] = []; read_file(hp, hs);
 	let tag = str(h);
