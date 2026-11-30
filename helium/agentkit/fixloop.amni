@@ -1,0 +1,17 @@
+import os;
+import agentkit.sys;
+import agentkit.mcp;
+import agentkit.terminal;
+import agentkit.tools;
+fn fx_rounds() int { let v, ok = parse_int(getenv_or("AMNI_FIX_ROUNDS", "")); if ok && v > 0 { return v; } 7 }
+fn fx_loop(check_cmd const byte[:], task const byte[:], out byte[>..]&) bool {
+	let max = fx_rounds(); var round = 0;
+	while round < max {
+		var co byte[>..] = []; if exec_capture("", check_cmd, co) == 0 { out.append(str("check passed after ", round, " fix rounds")); return true; }
+		var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); var tr byte[>..] = []; var ans byte[>..] = [];
+		agent_chat(llm_url(), "You fix code so the check command passes. Use tools to edit files and make the smallest change.", str(task, "\n\nThe check `", check_cmd, "` failed with:\n", co[..], "\n\nFix the code."), ms, 7, str("fix-", now_s(), "-", round), tr, ans); mcp_close_all(ms);
+		round++;
+	}
+	var fin byte[>..] = []; if exec_capture("", check_cmd, fin) == 0 { out.append(str("check passed after ", round, " fix rounds")); return true; }
+	out.append(str("check still failing after ", round, " rounds:\n", fin)); false
+}
