@@ -9,7 +9,7 @@ let ENV_STALL = 3;
 let ENV_MISS = 5;
 let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool}. Send only commands whose exact syntax appears in the printed text; commands the person asking wrote in the goal count too. If you have not seen the commands yet, send the help or menu command first and read it. Menus hide commands: before deciding the environment lacks what the goal needs, open each <Label> control you have not opened. A command that is not in the printed list probably does not exist; the harness lets a few plain one-word guesses through per run, so use one only for an action the goal or the printed text points to and the pages do not list, never for a name or a game title. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. Pages (help, status, shop, lists, info) only show things: read a page once, its text stays in your log, and open it again only after your state changed. Playing means sending the actions that earn, win or advance and reading their results; reading pages alone is not playing. RUN FACTS are computed by the harness from the game's own replies: trust them over your notes, and a meter that is still full (energy, turns, casts) means you have not used the actions it pays for. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try. A goal to play, earn or win with no amount is met only after you have kept sending earning or advancing actions until the game says you are out of energy, turns or things to do; a goal with an amount is met only when RUN FACTS or a reply shows that amount. gives_away is true if next would give, send or transfer money or items to someone else.";
 let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"}},\"required\":[\"state\",\"why\",\"done\",\"next\",\"gives_away\"]}";
-let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, and what is next if the goal is not met. RUN FACTS are computed from the game's own replies: take numbers and what changed from them and from the replies, never from STATE NOTES when they disagree. Name only actions listed under ACTIONS, and never say you did something that is not listed there. Say something did not answer only about an action whose reply below is empty. No JSON, no lists of commands, no quotes of the replies.";
+let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, and what is next if the goal is not met. RUN FACTS are computed from the game's own replies: take numbers and what changed from them and from the replies, never from STATE NOTES when they disagree. Name only actions listed under ACTIONS, and never say you did something that is not listed there. Say something did not answer only about an action whose reply below is empty. ENDED says why the run stopped: when it is not done, say in everyday words that you ran out of turns for now or got stuck, and never use the word in ENDED itself. No JSON, no lists of commands, no quotes of the replies.";
 struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..], mid int, typ real }
 struct Replay { name byte[..64], game byte[..64], n int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
 struct Browser { url byte[..256] }
@@ -141,6 +141,7 @@ fn gm_plain(t const byte[:], out byte[>..]&) {
 	while i < t.len {
 		if i + 8 <= t.len && t[i] == 'c' && t[i + 1] == '#' && (i == 0 || !is_tok(t[i - 1])) && gm_hex(t[i + 2..i + 8]) { i += 8; continue; }
 		if i + 2 <= t.len && t[i] == '#' && t[i + 1] == 'c' && (i + 2 == t.len || !is_tok(t[i + 2])) { i += 2; continue; }
+		if i + 4 < t.len && t[i] == '<' && t[i + 1] == 't' && t[i + 2] == ':' && t[i + 3] >= '0' && t[i + 3] <= '9' { while i < t.len && t[i] != '>' { i++; } i++; continue; }
 		if t[i] == '*' || t[i] == '`' || t[i] == '\r' { i++; continue; }
 		out.push(if t[i] == '\t' { ' ' } else { t[i] });
 		i++;
@@ -717,6 +718,14 @@ fn env_last(a, bot const byte[:], out byte[>..]&) {
 	format(out, "YOUR LAST RUN IN THIS GAME (the harness's own record, ", (now - gm_int(gm_f(jl, 0))) / 60, " min ago; goal: ", gm_f(jl, 1), "; it ended: ", gm_f(jl, 2), "): the only commands you sent were ", gm_f(jl, 3), ". ", gm_f(jl, 4), "\n");
 }
 fn env_goal(goal const byte[:]) const byte[:] { var e = goal.len; for m in [" (your plan: ", " (from past tries: "] { let i = at_of(goal, m); if i >= 0 && i < e { e = i; } } goal[..e] }
+fn env_quiet(steps Step[>..]&, out byte[>..]&) {
+	for s in steps {
+		if !s.sent || out.len > 0 { continue; }
+		var ok = 0; var hush = false;
+		for t in steps { if t.sent && t.cmd == s.cmd { hush = starts_with(t.obs[..], "(nothing came back"); ok = if hush { ok } else { ok + 1 }; } }
+		if hush && ok >= 2 { out.append(s.cmd); }
+	}
+}
 fn env_verb(c const byte[:]) const byte[:] { var e = 0; while e < c.len && c[e] != ' ' { e++; } c[..e] }
 fn env_raw(o const byte[:]) const byte[:] { if starts_with(o, "(nothing new: you saw all of this already) ") { o[43..] } else { o } }
 fn env_probe(nxt const byte[:], known const byte[:], steps Step[>..]&) int {
@@ -727,7 +736,7 @@ fn env_probe(nxt const byte[:], known const byte[:], steps Step[>..]&) int {
 	gm_toks(known) { t => { if t.len > g && t[0] != '<' && t[..g] == nxt[..g] && is_tok(t[g]) { same = true; } } };
 	for s in steps { if s.cmd == nxt { same = false; } }
 	var bad = false;
-	gm_lines(gm_les) { l => { if eq_ci(gm_f(l, 1), nxt) && gm_f(l, 2) != "ok" { bad = true; } } };
+	gm_lines(gm_les) { l => { if eq_ci(gm_f(l, 1), nxt) && gm_f(l, 2) == "fail" { bad = true; } } };
 	if !same { 0 } else if env_has("help|commands|menu|start|info", nxt[g..], '|') { 1 } else if bad { 0 } else { 2 }
 }
 fn env_first(st0 byte[>..]&) { gm_lines(gm_st) { l => { var q = 0; while q < l.len && l[q] != '=' { q++; } var o byte[>..] = []; if q < l.len && !gm_fact(st0, l[..q + 1], o) { st0.append(l); st0.push('\n'); } } }; }
@@ -783,7 +792,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 	gm_prompt(known0, head, false);
 	var lr byte[>..] = []; env_last(a, bot, lr);
 	if lr.len > 0 { head.push('\n'); head.append(lr); }
-	var stall = 0; var miss = 0; var sent = 0; var guess = 0; var st0 byte[>..] = []; var again = false; var warned = false;
+	var stall = 0; var miss = 0; var sent = 0; var guess = 0; var st0 byte[>..] = []; var again = false; var warned = false; var hushed = false;
 	while true {
 		if steps.len >= ENV_STEPS { r.end.append("step cap"); break; }
 		if clock() - t0 >= ENV_MAX_S { r.end.append("time cap"); break; }
@@ -840,6 +849,8 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		while nxt.len > 0 && nxt[nxt.len - 1] == ' ' { nxt.pop(); }
 		if okd && dn && sent == 0 { env_note(steps, "(done)", "(not accepted: you have not acted yet, so your own state is unknown; nothing printed for other people is yours)", false); miss++; continue; }
 		if okd && dn && sent >= 3 && !warned && !env_moved(st0) { warned = true; env_note(steps, "(done)", "(not accepted yet: none of the numbers the game shows about you has changed in this run, so nothing you sent has had an effect yet. If the goal is to play, earn or win, send an action that earns or advances and read its result; if the goal only needed information, set done again)", false); miss++; continue; }
+		var qc byte[>..] = []; if okd && dn && !hushed { env_quiet(steps, qc); }
+		if qc.len > 0 { hushed = true; env_note(steps, "(done)", str("(not accepted yet: ", qc, " answered earlier in this run and its last send got no reply; silence is not a refusal, so send it once more before stopping)"), false); miss++; continue; }
 		if okd && dn { r.end.append("done"); break; }
 		if nxt.len == 0 { env_note(steps, "(nothing)", "(you chose no action but the goal is not done: send a command from the printed text, or set done if nothing useful is left)", false); miss++; continue; }
 		if okg && gv && !owner { env_note(steps, nxt, "(not sent: giving money or items away needs the owner to ask)", false); miss++; continue; }
@@ -860,7 +871,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		for s, i in steps { if s.sent { p3 = p2; p2 = p1; p1 = i; } }
 		if p3 >= 0 && env_verb(steps[p1].cmd[..]) == env_verb(nxt) && env_verb(steps[p2].cmd[..]) == env_verb(nxt) && env_verb(steps[p3].cmd[..]) == env_verb(nxt) && env_raw(steps[p1].obs[..]) == env_raw(steps[p2].obs[..]) && env_raw(steps[p2].obs[..]) == env_raw(steps[p3].obs[..]) { env_note(steps, nxt, "(not sent: that command gave exactly the same reply three times in a row, so sending it again changes nothing; do something else)", false); miss++; continue; }
 		var stale = false;
-		for s in steps { if s.sent { var sn = 0; for c in s.obs { if c == '\n' { sn++; } } let dull = starts_with(s.obs[..], "(nothing came back") || (starts_with(s.obs[..], "(nothing new") && s.dl.len == 0 && sn > 3); stale = if s.cmd == nxt { dull } else { stale && dull }; } }
+		for s in steps { if s.sent { var sn = 0; for c in s.obs { if c == '\n' { sn++; } } let dull = starts_with(s.obs[..], "(nothing new") && s.dl.len == 0 && sn > 3; stale = if s.cmd == nxt { dull } else { stale && dull }; } }
 		if stale { env_note(steps, nxt, "(not sent: last time it brought nothing new; try a different command from the printed text)", false); miss++; continue; }
 		var gw byte[>..] = []; var gs byte[>..] = [];
 		if gm_guard(nxt, steps, gw, gs) { if gs.len > 0 && env_seen(gs, corpus) { print("env plan: ", gs, " before ", nxt, " (learned)"); flush_stdout(); nxt.clear(); nxt.append(gs); } else { env_note(steps, nxt, gw, false); miss++; continue; } }
