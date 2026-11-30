@@ -1,0 +1,18 @@
+import os;
+import json;
+import agentkit.sys;
+fn node_self() byte[>..] { getenv_or("AMNI_NODE", "home") }
+fn node_wake_file() byte[>..] { getenv_or("AMNI_WAKE_FILE", home_path(".config/amni/wake-word")) }
+fn node_wake() byte[>..] { var t byte[>..] = []; var w byte[>..] = []; if read_file(node_wake_file(), t) && trim(t[..]).len > 0 { w.append(trim(t[..])); } else { w.append("hey amni"); } w }
+fn node_set_wake(word const byte[:]) bool { if word.len == 0 { return false; } let f = node_wake_file(); make_dirs(parent_dir(f)); write_file_atomic(f, word) }
+fn node_frame(kind const byte[:], from const byte[:], body const byte[:]) byte[>..] { var o byte[>..] = []; o.append("{\"kind\":"); jq(o, kind); o.append(",\"node\":"); jq(o, from); o.append(",\"body\":"); jq(o, body); o.push('}'); o }
+fn node_sync(out byte[>..]&) { out.append(node_frame("wake", node_self(), node_wake())); }
+fn node_dispatch(line const byte[:], out byte[>..]&) bool {
+	var d = json::Doc{}; let r, e = json::parse(line, d); if e.len != 0 { out.append("bad node message"); return false; }
+	let kind = jstr(d, json::member(d, r, "kind")); let body = jstr(d, json::member(d, r, "body"));
+	if kind == "wake" { if !node_set_wake(body) { out.append("empty wake word"); return false; } out.append(str("wake word synced: ", body)); return true; }
+	if kind == "ping" { out.append(node_frame("pong", node_self(), "")); return true; }
+	if kind == "hello" { out.append(node_frame("ack", node_self(), node_wake())); return true; }
+	out.append("unknown node message kind"); false
+}
+fn node_serve() { var inp byte[>..] = []; read_stdin(inp); for ln in split(inp[..], '\n') { if trim(ln).len == 0 { continue; } var o byte[>..] = []; node_dispatch(ln, o); print(o); } }

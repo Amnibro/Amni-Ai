@@ -28,6 +28,7 @@ import agentkit.hw;
 import agentkit.pkg;
 import agentkit.docs;
 import agentkit.cowork;
+import agentkit.node;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -595,8 +596,19 @@ fn test_cowork() {
 	let aj = cw_annotate_js(100, 200, "Click buy"); check("cowork annotate js", contains(aj[..], "left:100px") && contains(aj[..], "top:200px") && contains(aj[..], "pointer-events:none") && contains(aj[..], "Click buy"));
 	let bj = cw_banner_js("Agent is driving"); check("cowork banner js", contains(bj[..], "position:fixed") && contains(bj[..], "Agent is driving"));
 }
+fn test_node() {
+	check("node default wake word", node_wake()[..] == "hey amni");
+	check("node set wake", node_set_wake("hey rikku") && node_wake()[..] == "hey rikku");
+	let f = node_frame("ping", "watch", ""); check("node frame shape", contains(f[..], "\"kind\":\"ping\"") && contains(f[..], "\"node\":\"watch\""));
+	var sy byte[>..] = []; node_sync(sy); check("node wake sync carries word", contains(sy[..], "\"kind\":\"wake\"") && contains(sy[..], "hey rikku"));
+	var d1 byte[>..] = []; check("node dispatch wake", node_dispatch("{\"kind\":\"wake\",\"node\":\"phone\",\"body\":\"yo amni\"}", d1) && contains(d1[..], "synced") && node_wake()[..] == "yo amni");
+	var d2 byte[>..] = []; check("node dispatch ping", node_dispatch("{\"kind\":\"ping\",\"node\":\"phone\",\"body\":\"\"}", d2) && contains(d2[..], "\"kind\":\"pong\""));
+	var d3 byte[>..] = []; check("node dispatch hello", node_dispatch("{\"kind\":\"hello\",\"node\":\"watch\",\"body\":\"\"}", d3) && contains(d3[..], "\"kind\":\"ack\"") && contains(d3[..], "yo amni"));
+	var d4 byte[>..] = []; check("node dispatch bad json", !node_dispatch("not json", d4));
+	var d5 byte[>..] = []; check("node dispatch unknown kind", !node_dispatch("{\"kind\":\"boom\",\"node\":\"x\",\"body\":\"\"}", d5));
+}
 fn main() {
-	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") || getenv_or("AMNI_GW_STATE", "") != str(tb(), "/gateway.tsv") || getenv_or("AMNI_GW_ALLOW", "") != str(tb(), "/gateway-allow.txt") || getenv_or("AMNI_HW_FILE", "") != str(tb(), "/peripherals.tsv") || getenv_or("AMNI_COWORK_FILE", "") != str(tb(), "/cowork") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") || getenv_or("AMNI_GW_STATE", "") != str(tb(), "/gateway.tsv") || getenv_or("AMNI_GW_ALLOW", "") != str(tb(), "/gateway-allow.txt") || getenv_or("AMNI_HW_FILE", "") != str(tb(), "/peripherals.tsv") || getenv_or("AMNI_COWORK_FILE", "") != str(tb(), "/cowork") || getenv_or("AMNI_WAKE_FILE", "") != str(tb(), "/wake-word") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -627,6 +639,7 @@ fn main() {
 	test_pkg();
 	test_docs();
 	test_cowork();
+	test_node();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
