@@ -1,8 +1,8 @@
 import os;
 import net.sock;
-import store;
-import dream;
-import harness;
+import .store;
+import .dream;
+import .harness;
 namespace trig;
 struct Trig { name byte[>..], kind byte[>..], spec byte[>..], gate byte[>..], action byte[>..] }
 fn load(d const byte[:]) Trig[>..] { var o Trig[>..] = []; for r in harness::rows(store::at(d, "triggers.tsv")) { if r.len >= 5 { o.push(Trig { name: str(r[0]), kind: str(r[1]), spec: str(r[2]), gate: str(r[3]), action: str(r[4]) }); } } o }

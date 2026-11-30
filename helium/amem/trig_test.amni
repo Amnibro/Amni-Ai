@@ -1,6 +1,6 @@
 import os;
-import check;
-import trig;
+import .check;
+import .trig;
 fn rows(d const byte[:], tsv const byte[:]) { write_file(str(d, "/triggers.tsv"), tsv); }
 fn has(p const byte[:]) bool { file_exists(p) }
 fn main() {

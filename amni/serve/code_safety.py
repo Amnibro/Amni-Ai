@@ -1,7 +1,8 @@
 """code_safety — static danger scan for code Adam runs (generated OR crawled). AST-based so it survives
 obfuscation a regex misses (e.g. getattr(__import__('os'),'system')). Flags filesystem mutation, shell,
 network, dynamic exec, and sandbox-escape primitives. Used to REFUSE high-risk code before any subprocess run."""
-import ast,re
+import ast,ipaddress,operator,re
+from fractions import Fraction
 _DANGER_MODULES={'subprocess','socket','ctypes','shutil','pty','smtplib','ftplib','telnetlib','pickle','marshal','requests','urllib','http','multiprocessing','mmap','fcntl','winreg','_winreg','xmlrpc','asyncio','curses','cffi','importlib','dill','shelve','code','aiohttp','httpx','paramiko'}
 _POWERFUL_ROOTS=('os','sys','subprocess','builtins','importlib','ctypes','socket','shutil','pickle','marshal')
 _DANGER_OS_CALLS={'system','popen','remove','unlink','rmdir','removedirs','rename','replace','kill','fork','forkpty','exec','execl','execle','execlp','execv','execve','execvp','execvpe','spawn','spawnl','spawnv','spawnve','startfile','chmod','chown','setuid','setgid','putenv','unsetenv','abort','_exit','open','write','dup','dup2','pipe','symlink','link','chdir','chroot','truncate','ftruncate','mkfifo','mknod','setegid','seteuid','setreuid','setpgid','umask'}
@@ -55,7 +56,22 @@ def is_safe(code):
     d=danger_scan(code)
     high=[x for x in d if x['severity']=='HIGH']
     return (not high,d)
-def run_capped(argv,timeout=8,max_output_bytes=200000,env=None,cwd=None,mem_mb=256):
+_ARITH_OPS={ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul,ast.Div:operator.truediv,ast.FloorDiv:operator.floordiv,ast.Mod:operator.mod,ast.Pow:operator.pow,ast.USub:operator.neg,ast.UAdd:operator.pos}
+def safe_arith(expr,max_bits=8192,num=None,funcs=None):
+    B=lambda x:max(x.numerator.bit_length(),x.denominator.bit_length()) if isinstance(x,(int,Fraction)) and not isinstance(x,bool) else 0
+    def ev(n):
+        if isinstance(n,ast.Expression):return ev(n.body)
+        if isinstance(n,ast.Constant) and type(n.value) in (int,float):return num(n.value) if num else n.value
+        if funcs and isinstance(n,ast.Name) and n.id in funcs and not callable(funcs[n.id]):return funcs[n.id]
+        if funcs and isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and callable(funcs.get(n.func.id)) and not n.keywords and 0<len(n.args)<=3:return funcs[n.func.id](*[ev(a) for a in n.args])
+        if isinstance(n,ast.UnaryOp) and type(n.op) in _ARITH_OPS:return _ARITH_OPS[type(n.op)](ev(n.operand))
+        if not (isinstance(n,ast.BinOp) and type(n.op) in _ARITH_OPS):raise ValueError('unsupported arithmetic expression')
+        a,b=ev(n.left),ev(n.right);ex=B(a) and B(b)
+        if ex and ((isinstance(n.op,ast.Pow) and abs(a)!=1 and a!=0 and b.denominator==1 and (b if type(a) is int and type(b) is int else abs(b))*B(a)>max_bits) or (isinstance(n.op,(ast.Mult,ast.Div,ast.Add,ast.Sub)) and (type(a) is not int or type(b) is not int or isinstance(n.op,ast.Mult)) and B(a)+B(b)>max_bits)):raise OverflowError('result exceeds the arithmetic size guard')
+        return _ARITH_OPS[type(n.op)](a,b)
+    if not isinstance(expr,str) or len(expr)>2000:raise ValueError('expression missing or too long')
+    return ev(ast.parse(expr.strip(),mode='eval'))
+def run_capped(argv,timeout=8,max_output_bytes=200000,env=None,cwd=None,mem_mb=256,nproc=0,fsize_mb=16):
     """Run a subprocess with resource caps so a memory/output bomb can't exhaust the host:
     - output cap: stream stdout/stderr, KILL the process tree once total bytes exceed max_output_bytes;
     - wall-clock timeout: kill on expiry;
@@ -66,11 +82,11 @@ def run_capped(argv,timeout=8,max_output_bytes=200000,env=None,cwd=None,mem_mb=2
     def _limits():
         import resource
         m=int(mem_mb)*1024*1024
-        for res,val in ((getattr(resource,'RLIMIT_AS',None),m),(getattr(resource,'RLIMIT_DATA',None),m),(getattr(resource,'RLIMIT_CPU',None),int(timeout)+2),(getattr(resource,'RLIMIT_FSIZE',None),16*1024*1024)):
+        for res,val in ((getattr(resource,'RLIMIT_AS',None),m),(getattr(resource,'RLIMIT_DATA',None),m),(getattr(resource,'RLIMIT_CPU',None),int(timeout)+2),(getattr(resource,'RLIMIT_FSIZE',None),int(fsize_mb)*1024*1024)):
             if res is not None:
                 try:resource.setrlimit(res,(val,val))
                 except Exception:pass
-        try:resource.setrlimit(resource.RLIMIT_NPROC,(0,0))
+        try:resource.setrlimit(resource.RLIMIT_NPROC,(nproc,nproc)) if nproc is not None else None
         except Exception:pass
         try:os.setsid()
         except Exception:pass
@@ -139,25 +155,43 @@ def b64_within_limit(b64,max_decoded_bytes=None):
     mx=max_decoded_bytes if max_decoded_bytes is not None else int(os.environ.get('AMNI_MAX_UPLOAD_BYTES',str(15*1024*1024)))
     return (len(b64 or '')*3)//4<=mx
 _FETCH_SCHEMES={'http','https'}
+_BLOCK_PORTS={7877,8777,8797,8798,8807}
+_CGNAT=ipaddress.ip_network('100.64.0.0/10')
+_NAT64=(ipaddress.ip_network('64:ff9b::/96'),ipaddress.ip_network('64:ff9b:1::/48'))
+def _host_ips(ip):
+    out=[ip]
+    if isinstance(ip,ipaddress.IPv6Address):
+        if ip.ipv4_mapped:out.append(ip.ipv4_mapped)
+        if ip.sixtofour:out.append(ip.sixtofour)
+        if ip.teredo:out.append(ip.teredo[1])
+        if any(ip in n for n in _NAT64):out.append(ipaddress.IPv4Address(int(ip)&0xffffffff))
+    return out
+def _bad_ip(ip):
+    for a in _host_ips(ip):
+        if a.version==4 and a in _CGNAT:return True
+        if a.is_private or a.is_loopback or a.is_link_local or a.is_reserved or a.is_multicast or a.is_unspecified:return True
+    return False
 def _ssrf_resolve(url):
     """Core SSRF check that also returns the PINNED ip (the first resolved address) so a caller can connect to that
     exact ip and defeat DNS-rebinding. Returns (ok, reason, pinned_ip_or_None). pinned_ip is None when the env
     override is on (no resolution performed)."""
-    import os,socket,ipaddress
+    import os,socket
     from urllib.parse import urlparse
     try:p=urlparse(url)
     except Exception:return (False,'unparseable url',None)
     if (p.scheme or '').lower() not in _FETCH_SCHEMES:return (False,f'scheme {p.scheme!r} not allowed (http/https only)',None)
     host=p.hostname
     if not host:return (False,'no host in url',None)
+    port=p.port or (443 if (p.scheme or '').lower()=='https' else 80)
+    if port in _BLOCK_PORTS:return (False,f'blocked local service port {port}',None)
     if os.environ.get('AMNI_ALLOW_PRIVATE_FETCH','0')=='1':return (True,'',None)
-    try:infos=socket.getaddrinfo(host,p.port or (443 if p.scheme.lower()=='https' else 80),proto=socket.IPPROTO_TCP)
+    try:infos=socket.getaddrinfo(host,port,proto=socket.IPPROTO_TCP)
     except Exception as e:return (False,f'dns resolve failed: {type(e).__name__}',None)
     pin=None
     for _fam,_t,_pr,_cn,sa in infos:
         try:ip=ipaddress.ip_address(sa[0])
         except Exception:return (False,f'unresolvable address for {host}',None)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:return (False,f'blocked internal/private address {ip} for host {host!r}',None)
+        if _bad_ip(ip):return (False,f'blocked internal/private address {ip} for host {host!r}',None)
         if pin is None:pin=str(ip)
     return (True,'',pin)
 def ssrf_check(url):

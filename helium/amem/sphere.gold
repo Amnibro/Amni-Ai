@@ -1,0 +1,26 @@
+use amni-ai
+into amem/sphere.amni
+
+The module starts with the lines "import os;", "import binary;", "import gfx.zlib;" and "namespace sphere;".
+
+Module state lives in module variables filled once by `load`: whether loading was tried, whether it worked, a word table of 524288 slots holding a word hash and its node (node minus one marks an empty slot), every node's unit position kept as three f32 arrays px, py and pz, every node's cell at level 1024, the tangent sources sorted ascending with each tangent's destination cell, and a count table of 262144 slots holding a word hash and its corpus count. Both tables use open addressing: start at the hash modulo the slot count and step forward one slot, wrapping, until the hash or an empty slot is found.
+
+`whash(w)` is the 32-bit word hash: start at zero and for each byte of w multiply by 83492791, add the byte value plus one, and keep the low 32 bits. It returns an int.
+
+`npz_entry(zip, name, out)` copies one array's raw data out of a numpy .npz file held in zip and reports whether it found it, clearing out first. It walks the zip local file headers from offset zero while the four bytes there are "PK" followed by bytes 3 and 4. In each header the method is the 2-byte little-endian value at offset 8, the compressed size the 4-byte value at 18, the uncompressed size the 4-byte value at 22, the name length the 2-byte value at 26 and the extra length the 2-byte value at 28; the name follows the 30-byte header, the extra field follows the name and the data follows the extra field. When the compressed size is 4294967295 the real sizes are in the extra field's block with id 1 (blocks are a 2-byte id and a 2-byte length, then that many bytes): its first 8 bytes are the uncompressed size and its next 8 the compressed size. For the entry whose name is name, method 0 means the data is stored as is and method 8 means it is raw deflate, inflated with zlib::inflate_raw; any other method fails. The inflated bytes are a .npy file: byte 6 is the major version, version 1 keeps the header length as the 2-byte value at offset 8 with the array data starting at 10 plus that length, and versions 2 and 3 keep it as the 4-byte value at 8 with the data at 12 plus that length. Only the array data goes into out.
+
+`load()` loads the sphere once and reports whether it is available; later calls return the first answer. The sphere path is the AMI_SPHERE environment variable when set and not empty, otherwise HOME followed by "/ai/Amni-Ai/data/concepts/sphere.npz"; the count path is AMI_COOC when set and not empty, otherwise the sphere path's folder followed by "/cooc_graph.npz". From the sphere file it reads word_hash.npy (little-endian u32 values) and word_node.npy (i32) into the word table, xyz.npy (f32, three per node) scaled to unit length into px, py and pz, cell_id_1024.npy (i32), tangent_src.npy (i32), and tangent_dst_gf.npy (six bytes per tangent, base-17 digits least significant first, decoded to one cell number per tangent). From the count file it reads word_hash.npy (u32) and counts.npy (8-byte little-endian integers) into the count table; a missing count file leaves every count at zero. Loading fails when the sphere file or any of its arrays is missing or the word arrays differ in length. On success it prints "sphere: " with the word, node and tangent totals and the seconds taken, and flushes stdout.
+
+`node_of(w)` returns the node of word w from the word table, or minus one when w is not there or the sphere did not load.
+
+`count_of(w)` returns the corpus count of word w from the count table, or zero.
+
+`dot(a, b)` returns the cosine of nodes a and b as a real.
+
+`cell(a, n)` returns node a's cube-map cell at level n: with ax, ay and az the absolute coordinates, when ax is at least ay and at least az the face is 0 for nonnegative x and 1 otherwise with u being y over ax and v being z over ax; otherwise when ay is at least az the face is 2 for nonnegative y and 3 otherwise with u being x over ay and v being z over ay; otherwise the face is 4 for nonnegative z and 5 otherwise with u being x over az and v being y over az. Each of u and v maps to the floor of u plus one, times half of n, clamped to zero through n minus one. The cell is the face times n times n, plus the u index times n, plus the v index.
+
+`radius(a)` returns the cosine of node a's twentieth nearest other node: scan every node's cosine with a, keep the 21 largest in a small sorted buffer, and return the smallest of those, so node b is among a's 20 nearest when its cosine reaches the radius.
+
+`tangent(a, b)` tells whether nodes a and b are tangent-linked: one of a's tangent destination cells equals b's level-1024 cell, or one of b's equals a's. Each node's tangents are found by binary search over the sorted sources.
+
+`near(a, b, ra)` tells whether node b is in node a's spherical recall: they are the same node, they are tangent-linked, or their cosine reaches ra.

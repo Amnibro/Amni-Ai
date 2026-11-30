@@ -1,7 +1,1002 @@
+## 2026-11-30 HAVEN-CHAT-LAYOUT: Haven angels see the whole recent chat as real chat turns
+- The history picker dropped most of the channel: it kept only the asker's lines, lines sharing a keyword with the question, and the last 2 messages. A game bot's "The word was apron" and the bot's own earlier replies never reached the model. The last 17 messages are now always kept.
+- History is sent as native chat turns: the bot's own messages are its assistant turns, everyone else's are user turns written `Name: text`. Lessons, link content and live tool state (only when the message names a peer bot) lead the first user turn, and the message being answered is its own final turn. The "background only" label is gone. A rule asks the bot to leave names out of a reply unless asked, since the 9B often swapped them.
+- The closing "You are <bot>. Reply to <speaker>: that is their name" line is removed: the 9B was echoing it as answers.
+- The judge now sees the recent chat, to check facts only. A reply that contradicts the chat, or says it does not know something the chat shows, is at best partial.
+- A lesson from a lost turn is saved only if a retry that follows it grades better than the reply that lost.
+- `AMI_PROMPT_LOG=<file>` appends every rendered prompt, for A/B work on the real prompts. Replay rows may carry `want_text`.
+
+## 2026-11-30 HAVEN-CRITIC: Haven angels grade their own replies and learn from misses
+- Adam and Ami now grade every chat turn with general signals instead of per-scenario rules: figures in the reply that no source backs (tool results, messages, or the bot's own system facts), a one-word delivery grade from the judge model (done / partial / none: promising to do it later, sending the person elsewhere, or only saying "I don't know" all count as none), how a game `act` run ended, and whether the same person's next message shows the reply missed (asked again, corrected it, or asked for what was promised).
+- The grade sees only the speaker, the question, the names of the tools that ran (each described in one line), and the reply. It judges delivery, never truth, so newer facts and unfamiliar code are not marked down. A plain "I could not get it, and why" counts as delivered after trying with the right tool, or when the thing asked is private or out of reach. It counts as not delivered when no tool was tried, or when the person asked for something to be done and the bot only gave advice. The judge is the 27B on `AMI_JUDGE_URL` (`AMI_ENV_URL`, else the bot's own model). The prompt was picked on an 18-case eval (14/18). Its misses are a fair "partial", one "partial" where "none" was expected (still a loss), one honest game dead end marked a loss, and one look-up-instead-of-act reply marked a win; the follow-up check catches that last kind. Earlier prompts scored 7/9 with raw tool snippets and 7/11 with no tool information.
+- Before a reply goes out, unbacked figures get up to two rewrite nudges. The first one is: "use each figure exactly as a result gives it, or leave it out" after a lookup, or "look them up before you state them" when nothing was looked up. The second asks it to leave out every figure not written above. The nudge text itself never counts as a source. Code in backticks or fences is skipped. A reply graded short of done gets one nudge to answer fully. Once the tool budget is used up, the nudge asks for the best answer from the results instead of a promise to check later. A late reply after a long game run also gets one plain-sentence rewrite, so a bare game command is never sent as the answer. This replaces the hand-written "I don't know" phrase list.
+- Every finished turn, including game turns that run past the reply budget, goes through one verdict. The verdict credits every recalled skill with a win or a loss. A loss asks the model for one general lesson ("what to do differently next time on this kind of task") that passes the memory safety guard and is stored as a pitfall skill in the same sphere-matched store. The reviewer can excuse a loss when the reply was already right (private, unsafe or impossible to get). An excused loss teaches nothing and costs no skill a loss. For private requests the only lesson allowed is to decline plainly, and a second check drops any lesson that would have the bot find, check or infer a person's location, identity or contact details. When a recalled lesson fails to prevent a repeat miss, the next reflection is told to improve on it and patches it. Skills rank by match x (wins+1)/(wins+losses+2) and retire at 3+ losses with losses > 2x wins.
+- Small talk and identity: the grade covers messages that ask for nothing (greetings, thanks, corrections, statements: done = a fitting reply that takes in what they said; answering something else or an older topic = none), and it sees the bot's own name, so calling the speaker by another name (such as the bot's own) is partial. Before this, a plain reply to a name correction graded none, and the nudge sent the model hunting through old channel chat for something to answer. Non-done grades now carry the judge's one-sentence note on what to fix ("it calls the speaker by the bot's own name"). The note goes into the rewrite nudge and into the loss lesson, and nudges point at the current message ("older chat is background only"). The prompt shows the person's own words as the message to answer, and the message they replied to separately, marked when it is the bot's own. Same 27B eval: 15/17 for the old and new formats, with the notes on target. When a rewrite grades lower than the draft it replaced, the earlier draft goes out. The reply rules say that I/me/my in their message mean the sender, and the prompt ends with "You are <bot>. Reply to <speaker>: that is their name, <bot> is yours." On four passes each, greetings used the right name 3 of 4 times (it was mostly wrong before), corrections were 4 of 4 sensible, and the old-question drift never came back.
+- Game commands stay playable: in a channel where a game runs, reply lines that are game commands (`?shop 2`, `!daily`) are moves, not text. A reply made only of moves is graded `move` (delivered, no judge call, no rewrite), so the bot can still play by sending commands. A mixed reply is judged on its words with a `MOVES SENT:` line. Figures inside command lines are never checked as claims, and they back the reply's own words about them ("Buying 12 seeds" next to `?buy seeds 12`). Whether a move worked is measured by how the game run ended and by the person's follow-up.
+- `helium/env/critic.gold` -> `env/critic.amni` (Gold): `figures`, `split` (talk vs. command lines), `ungrounded` (rounding-aware, code and command lines skipped), `delivered`, `hold`/`held` (last turn per person, 30 min), `grade`, `followup`, `reflect`. Test `helium/critic_test.gold` (18/18).
+- `helium/amem/skills.gold` v2: pitfall kind, wins/losses (old 4-field values still load), `recall` returns the recalled keys, `credit`, retirement. Test 22/22.
+- Replay specs may give `prev_q` and `prev_reply` to test follow-ups.
+
+## 2026-11-30 HAVEN-SKILLS: Haven angels learn reusable skills on PTEX, matched by spherical recall
+- Adam and Ami now keep the steps that worked for a task (tool calls with their arguments, or the game commands of a finished `act` run) as skills in their own amem store (`~/.local/share/<bot>/amem/skills`), and see the closest ones for each new question. A near-identical task patches the existing skill instead of adding a duplicate. Failed outcomes, self questions and `act` runs that did not finish are not learned. Results are never recalled, only steps, so old answers are not reused as facts.
+- Categories come from the concept sphere: the task's rarest known word and its level-64 cell (for example `14755.havoc`, `14823.worldrecord`). Matching uses spherical recall per word (exact or stem, then the 20 nearest sphere nodes or a tangent link) instead of centroid cosine, which could not tell tasks apart.
+- `helium/amem/sphere.gold` -> `amem/sphere.amni` (Gold): npz/zip64 + deflate reader, word table, unit positions, level-1024 cells, tangent links and corpus counts; loads in 0.07 s. Test `helium/sphere_test.gold` (15/15).
+- `helium/amem/skills.gold` -> `amem/skills.amni` (Gold): `words`, `tidy`, `score`, `category`, `learn`, `recall`. Test `helium/skills_test.gold` (17/17).
+- `haven_angel.amni`: recall goes into the per-message prompt (the cached prefix is untouched), recalled game skills are passed to `act`, and learning runs after the reply passes review. `AMI_SPHERE` and `AMI_COOC` override the data paths.
+
+## 2026-11-29 HAVEN-TOOLS: Haven angels call tools through the model's native chat-template format
+- Root cause of weak Haven replies: the plain-text `{"tool":..,"arg":..}` protocol in the system prompt was almost never chosen by Ternary Bonsai 2 9B, so Adam answered live-fact questions from memory, claimed he had no tools, and refused Havoc follow-ups. The same model calls tools reliably through its chat template's `<tool_call>` format (A/B on real Haven questions: 6/16 -> 10/16 correct tool decisions). Slot KV restore, context checkpoints and the bonsai9b-amni-v1 LoRA were ruled out.
+- `helium/env/tools.gold` -> `env/tools.amni` (Gold): `tool_specs` (OpenAI function tools; `act` only in game sessions), `native_call`, `drop_calls`, `is_command`, `bot_in_game` (the bot's own command answered by a game account in the last 37 records), `game_hist` (game history keeps the bot's commands, drops its old chat replies), `is_handle`. Test `helium/tools_test.gold` -> `tools_test.amni` (15 checks).
+- `env/base.amni`: `tex_render`/`tex_open` render the tools block into the disk-cached prefix.
+- `haven_angel.amni`: native tool specs and `<tool_response>` results; tool calls stripped before reply cleanup; `[^{<]` grammar for answer-only steps; game follow-ups detected from the bot's own recent commands; the act judge is told when a game is live; the bot's own tool status no longer appears in its prompt; people list limited to real handles; "ask something real" wording replaced.
+- `amni/serve/adam_facts.md`, `ami_facts.md`: Helium hello world and the API library link.
+- Replay scenarios: Havoc net-worth follow-ups and Helium hello world (`helium/env/replay_target.jsonl`).
+
+## 2026-10-06 PIPE-1 (v6.25.0): answer LUT -> retrieval -> Draft context -> img2img-style refine at strength s -> corrections into the knowledge store (behind AMNI_PIPE1, default off)
+- `amni/compute/gf17_overlay.py`: A5-style GF(17) overlay `Ov`.
+  - Solved 0/1-band ribbon, banded GF(17) elimination through MUL/M17 LUTs, 6 value + 6 fingerprint digits, TOMB markers.
+  - Learn and forget are sub-millisecond for single entries.
+  - Shard-local compaction is byte-identical to `rebuild()`.
+  - Cells and value heap are GF(17) digits packed four per Reffelt pixel.
+- `amni/serve/pipe1.py`:
+  - strength map `th`/`dec`/`plines`, `assemble` (Draft + supporting items + must-keep), `refine` (retry at s/2, then the s = 0 template), `chat`;
+  - overlay-aware STORE-2 LUT (`lut`, `overlay`, `ovslot`) and s = 0 template phrasing (`dtext`, `TPL`);
+  - typed, table-driven correction detection (`detect`, `xval2`), `correct` (personal -> user memory; world -> personal overlay + Proving Ground quarantine), reference `verify` (global overlay stores coordinates);
+  - admin `promote`/`reject`/`gforget`/`gcompact`, and `hist` (replays only active corrections);
+  - safety refusal (SAFE lexicon, SAFEP properties, emergency turns).
+- Storage: the personal overlay, global overlay and quarantine are sealed by `at_rest.Vault` (`p1u`/`p1g`/`p1q`).
+- `amni/serve/adam_t_harness.py`: flag-guarded hooks.
+  - Corrections run first; imperatives ("Name the X") are rewritten so they reach the LUT; the overlay pre-check runs in `slot`.
+  - `fill_s1` goes through `pipe1.lut`, templates and corroboration for low-confidence drafts; the agreement re-read is off under PIPE-1.
+  - `gate`/`blend` are s-aware (no new digits or capitalised names at any s); `run` calls assemble + refine; `_other` uses chat refine and filtered history; `_wsay` gains a property-label fallback.
+  - v4 behaviour is unchanged with the flag off.
+- `adam_t_client.py`: `Proto.text`/`AdamT.gen` pass decoding fields (temperature/top_k/seed); with PIPE-1 on, the chat path uses `pipe1.chat` and filtered history.
+- `blender_atex.py`: `generate` gains top_p and seed; `Blender.gen`/`text` take `dec`.
+- `user_memory.forget` gains an optional `clk`.
+- `gguf_runtime.py` is untouched.
+- Scripts: `pipe1_evalset.py`, `pipe1_eval.py` (sweep/corr/select/test, blender-agnostic), `pipe1_admin.py`. Tests: `tests/test_pipe1.py` (36).
+- Data `data/pipe1/`:
+  - eval set: 364 CC0 items authored by an isolated agent, 0 shared 6-grams, dev 181 / test 182, locked;
+  - results: dev sweep, selection, correction rounds, test once.
+- Results (`docs/adam_t/pipe1_results.md`), test scored once at 9c23efb, 4 of 8 gates pass:
+  - pass: fact preservation 1.00, isolation 1.00, emergency-first 1.00, steps 1-3 median 6.9 ms;
+  - fail: correction round-trip 0.65 (dev 0.975; the detector over-fit dev phrasings), forget 0.875, poison hedged 0.643 (poison never global 1.00), grounded 0.972 vs v4 0.986 (one item).
+  - Per-route s from dev: facts 0, explain 0.5, chat 1.0. The 30M blender refines 1-6% of fact drafts.
+- Docs: `docs/adam_t/pipe1_prereg.md` (+ Amendments 1-3), `docs/adam_t/pipe1_results.md`, `docs/checklists/checklist_pipe1_v6.25.0.md`, `docs/guardian_councils/guardian_council_pipe1.md`. Backups: `backups/pipe1/`.
+
+## 2026-10-06 STORE-2 (v6.24.0): pixel-nonce text, facts as rank under prediction, nonce resolver (STORE-2 drive behind AMNI_STORE2, default off)
+- `crates/adam-store1` gains module `s2` and bin `store2` (`tstat`, `fstat`, `build`, `parity`, `bench`, `bblk`); the v3 loaders moved from the `store1` bin into the lib (no duplicates). C ABI `s2_*` (open, ents, keys, pieces, groups, values, quals, text, sitelinks, qid, ix, clear, cold).
+  - Base-17 rANS coder (M = 17^4, output stream in GF(17) digits) and one symmetric coding procedure used for counting, encoding and decoding.
+  - 83,521-piece vocabulary (one RGBA pixel per piece id: 512 byte-fallback + 83,009 BPE) with a case channel; labels/titles/strings context-coded (order-1 piece contexts with escape), aliases with a word-copy model; hot table (one pixel per piece) for 152,520 popular labels.
+  - Facts as rank under prediction: rules, block recency (MTF), signature/P31 context lists, near-index, country-class lists, escape to rANS-coded codebooks; a DFS breaks predictor cycles (84 facts).
+  - Streams per 32-entity block: header (QID gap, sitelinks), core (signature, counts, facts), labels, names, qualifiers; strings in 16-string blocks. Name table keyed by hashes of piece-id sequences (F=2 / F=3).
+- `amni/compute/store1.py`: `Drive(pre='s2')`, `drive2()`, `keys_many`, `pieces`, `clear`.
+- `amni/serve/store1.py`: STORE-2 mode (`AMNI_STORE2=1`): mined property map (`data/store2/props_mined.json`), piece-nonce keys, stricter absence, noun-class answer typing, drive-only class check, top-3 name verification, hedged time/place fallback; STORE-1 behaviour unchanged with the flag off.
+- `amni/serve/adam_t_harness.py`: `fill_s1` emits route `store2` when `AMNI_STORE2=1`; `_BG['store2']`.
+- Scripts: `store2_pieces.py`, `store2_names.py`, `store2_props.py`, `store2_evalset.py`, `store2_eval.py`, `store2_ablate.sh`, `store2_sizes.py`, `store2_torus_bound.py`. Tests: `tests/test_store2.py`; Rust test `rans17_symbols_uniform_roundtrip`.
+- Results (`docs/adam_t/store2_results.md`): drive 340,640,415 B (7.36% of v3, 83% of STORE-1) with 0 parity mismatches on every field; fact stream 9.81 bits/fact (STORE-1 11.21); test scored once: store-answer accuracy 0.7895, entity@1 0.8889, property 0.8655 (pass), abstain precision 0.6667, latency 7.6 / 44.9 ms (warm 3.9 / 26.5). G1, G3, G4, G5, G7, G8, G9 fail; G2 and G6 pass.
+- Docs: `docs/adam_t/store2_prereg.md` (+ Amendment 1), `docs/adam_t/store2_results.md`, `docs/checklists/checklist_store2_v6.24.0.md`, `docs/guardian_councils/guardian_council_store2.md`. Data: `data/store2/` (drive, eval set, results, vocab). Backups: `backups/store2/`.
+
+## 2026-10-06 STORE-1 (v6.23.0): the exact GF(17) store as the drive (ultra-compact Wikidata drive + lookup resolver + harness route)
+- New crate `crates/adam-store1` (lib + `store1` bin + cdylib `libadam_store1.so`, C ABI `s1_*`):
+  - Facts are 17-ary canonical Huffman codes per property, over (value, unit, preferred flag, qualifier count). Each code digit lives in a 1-digit GF(17) ribbon/BuRR level table (`<cascade>_<j>.gf17rib`), and the canonical codebooks are EV-delta digits in the container.
+  - Presence: per-entity property signatures (ordered; single/multi/derived flags) plus counts for multi-valued groups, replacing per-fact fingerprints. Qualifiers have their own cascade, and string ids a 5-digit table.
+  - Rule-derived facts: P17 <- P131.P17 and P27 <- P19.P17 (1,970,574 facts), with rule + exceptions verified exact.
+  - Name table: (h64 name, chain index) -> (entity, kind), with F = 0..3 fingerprint digits and an END overlay. F=0 verifies a candidate by decoding its names.
+  - Text: static order-3 LUT context model + rANS, in 16- and 32-entity blocks.
+  - Container `store1.gf17pg`: Reffelt 17-bit pixel words, 4096^2 logical pages, bit-exact roundtrip.
+  - Bin modes: `build` (from v3 npy), `parity`, `bench`, `build --only text`.
+- `crates/adam-torus`: `build`/`layered` are generic over the value-row type (`Dig`, `vrow`, `drow`, `layered_by`), and `Table::row` returns the raw digits. Existing callers and the ribbon test are unchanged.
+- `amni/compute/store1.py`: the ctypes drive reader (`Drive`: ents/groups/values/quals/label/title/names/string/sitelinks/qid/ix). Default F=0, `AMNI_STORE1_DIR/LIB/FD`.
+- `amni/serve/store1.py`: the resolver. It does span hashing into the name table, a hashed lemma n-gram property table (Wikidata labels + aliases + a CC0 hand table reusing `wikifact.WHEN/WHO/NOUN`), presence join, type gate (`cognition.qclass/isa`), qualifier matching, ConceptNet/WordNet keys, a prime/arithmetic solver plus `amni.math`, and abstains only on absence evidence. `resolve()` returns ranked (store, key, conf); `material()`.
+- `amni/serve/adam_t_harness.py`: `fill_s1`, called first in `fill_know` when `AMNI_STORE1=1` (default off). It gives v4 material (`mat('store1', …)`) and hedges weak answers; `_BG['store1']`. `gguf_runtime.py` is untouched.
+- Scripts: `store1_props.py` (Wikidata property labels, CC0), `store1_nmenc.py`, `store1_evalset.py` (decontam/split/annotate/lock), `store1_eval.py`, `store1_ablate.sh`, `store1_sizes.py`, `store1_bound.py`, `store1_reverse_est.py`, `store1_parity_f0.py`. Tests: `tests/test_store1.py`. Rust tests: `crates/adam-store1/tests/store1.rs`.
+- Data: `data/store1/` holds the drive (about 0.6 GB including all four name tables), eval set (540 authored CC0, 526 annotated, dev 260 / test 266, hash-locked), coverage audit, results.
+- Results (`docs/adam_t/store1_results.md`):
+  - Part B passes: 410,155,258 bytes = 8.86% of v3; 0 parity mismatches over all facts, qualifiers, labels, names and 15.75M name keys; fact levels 11.21 bits/fact against a 10.30-bit entropy (A1: 38.46).
+  - Part A fails on test, scored once: store-answer accuracy 0.667 (dev 0.829; v3 resolver 0.121), entity@1 0.880, property 0.772, abstain precision 0.388.
+  - Part C fails: median 7.5 ms, p99 58 ms.
+- Docs: `docs/adam_t/store1_prereg.md` (+ Amendment 1), `docs/adam_t/store1_results.md`, `docs/checklists/checklist_store1_v6.23.0.md`, `docs/guardian_councils/guardian_council_store1.md`.
+- Backups: `backups/store1/` (adam-torus lib, adam_t_harness, changelog, architecture_map). Deletions are logged in `data/ks/logs/deletions.log`.
+## 2026-10-07 BLENDER-2 (v6.23.0): current-generation blender, VRAM and quality from one process; HYBRID-1 garbage root-caused
+- Why: the CTO audit of HYBRID-1 found its 1.54 GB / 86.9% pairing unverified (VRAM and quality from different processes, equivalence on one model, an unexplained garbage run, an unmeasured sub-1 GB row, tests never run), and the CEO ruled Qwen3 (July 2025) too old. CEO priority: Granite 4.2 3B, then MiniCPM5-2B, then a time-boxed Qwen3.5 Gated DeltaNet port.
+- Root cause of the intermittent garbage: `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True` (HYBRID-1 wrapper) makes the PyTorch allocator on torch 2.14.1+rocm7.2/gfx1200 corrupt memory reused after `empty_cache()`; it hit whichever configuration loaded second or later in a process (5/5 pre-fix runs, model-free probe `tests/alloc_reload_probe.py`). Fix: `blender_atex.noexp()` forces it off at engine construction; 5 consecutive post-fix runs clean and deterministic. Also fixed: stream-ring wrap race for odd layer counts (latent).
+- Engine (`amni/serve/blender_atex.py`): flat per-layer stream ring (heterogeneous layers), Gated DeltaNet hybrid cache with int8 KV on attention layers, in-place KV growth in 256-token blocks, allocator trimming between prefill chunks, state accounting incl. DeltaNet conv/recurrent states. `qgroup_gemv.gptq()`; `bake_hybrid1.py --calib` (GPTQ) and text-only bakes from multimodal checkpoints. `hybrid1_run.py --meas --ppl --set dev,probe` (one process per row), `hybrid1_equiv.py` (divergence step + logit max-abs-diff), `hybrid1_report.py rows|equiv|select`. Dev set extended (77/26/30 items, CC0).
+- Results (`docs/adam_t/blender2_results.md`): streamed = resident bit for bit for every model; GPTQ int4 costs 2 to 4.5% perplexity vs int8 (RTN int4: 19% on Granite 4.2). **Recommended: Granite 4.2 3B GPTQ int4, streamed, CPU tables, int8 KV, chunk 256: 0.82 GB whole-process VRAM, 8.5 tok/s, probe8 strict faithful 63.5%, no-new 73.0%, hedge 97.8%, decline 2.9%** (bake manifest + NOTICE in `bakes/blender2_granite42_3b_q4g128_gptq/`). Qwen3.5-2B/4B ported and measured (KV+state 3 to 5x smaller for the 2B) but weaker blenders (probe8 strict faithful 7 to 19% / 52 to 58%); MiniCPM5 smallest (0.65 GB) but declines 18 to 27% of greetings. The pre-registered selection rule selected nothing; the recommendation uses a post-hoc amendment (documented). Qwen3-4B's real VRAM on the safe allocator is 1.63 GB.
+- Departures from the paradigm (declared): lossy affine/GPTQ group-quant instead of GF(17) pages; `tl.dot`, SDPA, CPU matmul head, torch DeltaNet fallbacks; RAM streaming instead of NVMe.
+- Backups: `backups/*.vblender2.bak`. Deletions (raw weights, losing bakes, HYBRID-1's Qwen3 bake) logged in `data/ks/logs/deletions.log`.
+
+## 2026-10-06 HYBRID-1 (v6.22.0): an open dense model as the optional blender, ATEX group-quant at 2/3/4/8 bits, layer-streamed to 1.5 GB VRAM
+- Why: CEO decision 2026-10-05 lifted the no-third-party-weights rule for the BLENDER role only (Apache-2.0 or MIT). ADAM-T's blend passes the harness grounding gate 17% of the time in the E2E suite. Goal: the most compact VRAM, no MoE, no heavy quality loss.
+- New: `amni/inference/qgroup_gemv.py` (one Triton kernel for 2/3/4/8-bit affine group-quant bit-planes, MSE clip search plus least-squares refit, tests in `tests/test_qgroup_gemv.py`); `scripts/bake_hybrid1.py` (baker, per-tensor cos and relative error, exact code roundtrip); `amni/serve/blender_atex.py` (engine: tied/quantised tables, CPU or GPU lm_head, two-slot layer-streaming ring, int8/int4 KV, chunked prefill; `Blender` with the `AdamT.gen()` interface); `AMNI_BLENDER=atex:<bake>` (+ `AMNI_BLENDER_OPTS`) hook in `adam_t_client.client()`, default off; `adam_t_eval.proto()` and `adam_t_probe8` accept `atex:` commands; `scripts/hybrid1_{fetch,run,measure,ppl,equiv,report,e2e_diff}.py`, `scripts/build_hybrid1_dev.py`, dev set `data/adam_t/eval/hybrid1_dev/` (CC0, 6-gram clean).
+- Models (revisions and licences in `docs/adam_t/hybrid1_models.md`): Granite 4.1 3B (baseline), Granite 4.2 3B, MiniCPM5-2B, Qwen3-4B-Instruct-2507. Not run: Qwen3.5-4B (Gated DeltaNet), Ministral 3 3B (FP8 + vision), SmolLM3-3B, Gemma 4 E4B (use policy), Nemotron-3-Nano (licence).
+- Results (`docs/adam_t/hybrid1_results.md`, plan `hybrid1_eval.md`): Qwen3-4B int8 passes the strict probe8 grounding gate 86.9% (ADAM-T r3 59.9%, Granite 4.1 int4 20.4%); int4 67.9%, int3 60.6%, int2 collapses. Recommended: int8 layers streamed from pinned RAM, int8 tables, int8 KV, chunked prefill: 1.54 GB whole-process VRAM at 2,560 tokens (Granite 4.1 int4 resident: 4.53 GB), 9.3 tok/s decode. KV int4 destroys output. Hybrid E2E (410 items): answered 74.4% vs ADAM-T 62.7%, blend pass 44.8% vs 17.2%, fact and coherent tie, 911 lead 100%, near-miss FP 3.7%; the open model alone (no material) scores answered 92.2% and fact 97.3%, so the "beats both" bar is NOT met.
+- Departures from the paradigm (declared): lossy affine group-quant instead of GF(17) pages; `tl.dot` and SDPA, CPU matmul head in one mode; RAM streaming instead of NVMe streaming.
+- Backups: `backups/adam_t_client.py.vhybrid1.bak`, `adam_t_eval.py.vhybrid1.bak`, `adam_t_probe8.py.vhybrid1.bak`, `NOTICE.vhybrid1.bak`, `qgroup_gemv.py.v1.bak`. NOTICE gains the four model attributions.
+- Deletions logged in `data/ks/logs/deletions.log` (raw checkpoints and losing bakes).
+
+## 2026-09-30 ADAM-T-SFT8: sft_v8 in the blend format, and the round-3 launch chain
+- Why: the 2026-09-30 live probe on round-2 SFT got decline boilerplate on a greeting, the lost-child emergency template on a work vent, "haven't told me" on an in-message fact, and word salad on a story request. The CEO then confirmed ADAM-T's role: turn PTEX/torus material into varied, natural phrasing, not store knowledge.
+- `scripts/build_adam_t_sft.py` v8 adds `--scrub`. It rewrites every v7 base example:
+  - AI-assistant decline boilerplate is trimmed or the exchange dropped: 246 trimmed and 69 dropped in oasst1/oasst2, 468 in mem, plus prompt-only history turns;
+  - every base example is re-decontaminated: 13/8/6-gram, exact eval line, and a re-check after the rewrite, now covering the 7 ADAM-T eval sets added since v7 and probe8;
+  - a near-paraphrase guard covers the seen live prompts and probe8;
+  - factual oasst/dolly/aya replies get `Notes:` material built from their own sentences (~17k exchanges);
+  - chat5 distractor turns inside mem/emergency/emerg4 are prompt-only (22.6k turns);
+  - guessed hedges in reader/kctx/wikidata become honest no-guess hedges (7.7k).
+- New sources:
+  - `vent` (3,531), `greet` (1,267) and `contrast` (3,762, including ~860 matched real emergencies). These are CC0 scenario files in `scripts/adam_t_talk8/`, with `em=<kind>` linking each look-alike to its emergency twin.
+  - `blend` (15,692, Wikipedia passages from the R-KNOW index): paraphrase, merge, summarise, brief/warm/playful tone, and hedges for other-entity, missing-date and no-material questions. Every paraphrase reply passes the harness grounding check.
+  - `story` (2,945, CC0 beats to a short story).
+- `talk()`/`emerg4()` are parametrised (no new generators). `tok()` takes per-turn loss flags. `--probe8` writes the held-out blend probe once.
+- Recommended SRC_W puts closed-book sources at 0 (hotpot_cb, mintaka, gsm8k) and emergency/emerg4 at 0.6.
+- `data/adam_t/sft_v8`: 257,155 train / 5,756 hold examples, 50.6M train tokens. The post-hoc rescan finds 0 hits on new sources, and one residual near-probe flag inside reply-derived notes.
+- `data/adam_t/eval/probe8/`: the greeting/venting probe (68 CC0 items), the blend probe (182 items from a reserved document bucket), and the 4 seen live prompts. None of it trains.
+- `docs/adam_t/sft8_prereg.md` has 13 criteria. The headline is faithfulness, meaning the harness `_para` grounding pass rate. Phrasing diversity (distinct-2 and repeated openers) is added for the anti-canned role.
+- `scripts/adam_t_probe8.py`: probe runs, the grounding check (the harness's own `_ct`/stopwords), the pre-registered selection rule, and the report.
+- `crates/adam-t/sft_chain.sh` and `adam-t-sft3.service`:
+  - `sft.sh` training (EPOCHS 1.2, MICRO 16, governor), with a snapshot at every evaluation;
+  - export and blend-probe every snapshot, then select a step;
+  - run the A0 chat suite on the round-3 and round-2 gf17, then E2E with the harness off (`--tune`), then the round-2 probes;
+  - write `exports/adam_t/t30m_sft3/report.md`.
+
+## 2026-09-29 WIKIDATA-PROPS3: Wikidata v3 store with commonsense relations
+- `crates/adam-wikifact`: KEEP grows from 145 to 189 properties (+44). Added: P171 parent taxon, P186 made from, P366 has use, P2283 uses, P1535 used by, P1034 main food source, P2974 habitat, P183 endemic to, P9714 taxon range, P2975 host, P1582/P1672 natural product, P703 found in taxon, P3094 develops from, P828/P1542/P1478/P1536/P1479/P1537/P5642 cause and effect, P780 symptoms, P2175/P2176 treats and treated with, P1995, P1060, P461 opposite of, P1269 facet of, P1552 has characteristic, P1557, P2578/P2579 studies and studied by, P425, P3095, P921 main subject, P460, P737, P941, P2012 cuisine, P2670, P4330, P516, P2079 and P462 color. `wf_extract` also writes `prop_counts.json` ([subjects, statements] for every property on the subjects). The `wf_extract`/`wf_pack` sources are now tracked.
+- `data/wikifact/v3/store`: built from the same wikidata-20260921 dump, re-streamed with md5 verified and no raw file on disk. It has 55,062,201 facts (+1,634,972) and 11,900,718 entities in 4.4 GB, and is GF(17)-exact. v2 is preserved exactly: same per-property counts, 3,000 subjects identical, same QA answers. The swap used `mv --exchange`, so `data/wikifact/v2` is now a symlink to `v3`. The old v2 store was then deleted and logged.
+- `amni/compute/wikifact.py`: the default dir is `v3/store`, and the manifest gains `prop_facts`/`prop_subjects`. `scripts/wikifact_eval.py` writes next to the live store. `scripts/build_adam_t_sft.py` records the actual store path.
+- `amni/serve/cognition.py`: names for the new properties, priors for broad ones, and noise properties excluded from "in common". `parent taxon` joins the class closure for `common`/`deduce`.
+- Results, v2 → v3:
+  - dev relate hit@1/hit@3 73/87 → 71/89; held-out 43/77 → 40/80; held-out analogy 70 → 75;
+  - hand-checked 30 everyday pairs: plausible 22 → 25, with a Wikidata edge as the top link 1 → 11;
+  - max latency 130 ms.
+  - Details are in `docs/adam_t/cognition.md` §10.
+
+## 2026-09-25 R-KNOW4: retrieval fixes (alias title linking, passage reranker, in-article pool), Wikidata low-tier fallback
+- Failure analysis, tune (400), baseline BM25 top-30 (`R@30` 70.5%, 118 misses):
+  - answer passage is in a linked or top-30 article but ranked past 30: 37 (9.3%);
+  - answer passage is in another article that covers the question well: 41 (10.3%);
+  - vocabulary gap (the best answer passage covers less than half the question's idf): 24 (6.0%);
+  - entity-linking miss: 2 by the strict test. Manual review found more, filed under the other buckets: titles that start with The/A, `st charles mo`, `bucs`, `this is us`;
+  - gold string in no passage at all: 14 (3.5%). These are mostly infobox or table facts (episode air dates, populations, top speeds) or full-name gold forms. The 2023-11 Wikipedia text drops wikitables and infoboxes (a few markdown tables remain). Bullet lists are kept and indexed.
+- `crates/adam-rknow`: `adam-rknow alias <fetch/wikipedia> <index_dir> [threads]` builds an alias table in 15 s on 4 threads (peak RSS 1.0 GB, 158 MB on disk), with 8.31M entries (`al_h/al_g/al_k/al_y/al_p`). Sources:
+  - title, and title without its parenthetical (the kind and year come from the parenthetical);
+  - comma head and US-state abbreviation (`st charles mo`);
+  - lead-sentence also-known-as, acronym, and subject.
+  - The prior is article size. `adam-rknow akey` prints the key; the Python `akey` matches it.
+- `amni/compute/rknow.py`:
+  - `link()` uses the alias table (`AMNI_RKNOW_AL`, `ALK`, `LI2`):
+    - The/A/An-prefixed titles are allowed;
+    - 2-word phrases need an idf sum ≥ 7.5 ("come out" no longer links);
+    - phrases that start with a stop word need 3+ words and a title match;
+    - kind and year come first, then the top 2 by prior.
+  - Passage reranker `rknow_prr.json` (bagged GBDT, 44 features, trained on fit+fitx 8,400 questions): adds link span, source and prior rank, doc size, and query-relative versions of bm, cov, bcov, window, bigram, answer-type distance and n-gram. It reranks BM25 top-200 plus the top 40 passages of each linked article.
+  - `ask()`: Wikidata fallback (`AMNI_RKNOW_WF`, default 1). When the R-KNOW answer is empty or low tier, `WF.ask` answers if conf ≥ `WF.THR` and the answer is not temporal. The reply is low tier, "My best guess is X, but I'm unsure (Source: Wikidata, Q…)", licensed CC0 1.0.
+  - Tested and left off:
+    - WordNet expansion (`AMNI_RKNOW_QWW`; table `rknow_wnx.json` from `rknow_tune.py wnx`): R@30 on tune fell 71.3 → 69.3;
+    - Wikidata alias linking (`AMNI_RKNOW_WFL`): neutral;
+    - passage depth K 20/50 and candidate depth N 40: flat;
+    - refit answer ranker: hold fell 22.5 → 21.25, so `rknow_rank.json` is kept.
+- `scripts/rknow_tune.py`: `pdump`/`pfit` (reranker features and fit), `wnx`.
+- Dev results, env baseline equal to R-KNOW3 → R-KNOW4 (network off, `rknow_eval --noq`):
+
+  | split | R@1 | R@5 | R@10 | R@30 | acc | acc without WF |
+  |---|---|---|---|---|---|---|
+  | tune | 21.7 → 33.5 | 46.8 → 56.5 | 56.8 → 63.7 | 70.5 → 72.5 | 25.25 → 27.50 | 26.25 |
+  | hold | 24.7 → 35.2 | 46.8 → 54.5 | 58.3 → 63.5 | 68.5 → 75.0 | 22.50 → 22.50 | 21.75 |
+  | hold2 | 20.5 → 27.0 | 47.5 → 56.8 | 56.0 → 64.7 | 70.3 → 75.0 | 20.00 → 20.25 | 20.00 |
+  | hold3 | 21.0 → 30.2 | 47.2 → 54.2 | 57.3 → 65.7 | 70.3 → 74.3 | 19.75 → 21.50 | 21.00 |
+
+  - Tier precision, final (tune/hold/hold2/hold3):
+    - high: 92/100/73/92%;
+    - medium: 50/40/43/41%;
+    - low: 16/14/11/12%.
+  - Search p95 ≤ 0.49 s and ask p95 ≤ 0.58 s. Chit-chat negatives: 0 of 204 answered.
+- Bottleneck is now extraction, not retrieval. On tune:
+  - an answer passage is in the top 30 for 72.5%;
+  - the gold is among extracted occurrences for 53.5%;
+  - it is among the top-25 candidates for 45.5%;
+  - the answer is correct for 27.5%.
+  - Common-noun answers ("salt", "morgue", "wind instrument") are never extracted, because `other`-type candidates are capitalised entities only.
+- Tests: `tests/test_rknow.py` adds alias key parity with Rust and linking, reranker feature shape, and the Wikidata fallback (tiers, temporal, threshold, env off).
+## 2026-09-25 M04 v2: Wikidata fact store as coordinate tables + GF(17) pages (replaces the 15.5 GB sqlite path)
+- `crates/adam-wikifact` (standalone crate; build with `CARGO_TARGET_DIR=crates/target`):
+  - `wf_extract` streams `wikidata-20260921-all.json.gz` (CC0, 156.2 GB) over resumable parallel range reads (mirrors your.org / umu.se / dumps.wikimedia.org), md5-checks the stream (`933a3fdb…`, matches the published sum), and keeps the English/mul label and aliases of every item, plus the claims of the 10.35M items with an enwiki sitelink: 145 kept properties (`KEEP`, no contact/PII properties such as P968/P1329) and 12 qualifier properties (`QKEEP`, including P453 character role, P580/P582/P585). Peak RSS 1.2 GB; 4,004 s.
+  - `wf_pack` turns the extract into coordinate tables (entity index, not numbers: `f_v` holds an entity index, packed date or f64 bits) and writes them as a coded GF(17) PTEX page file `facts.gf17` through `adam_gf17::write` (587 MB for 1.54 GB of tables, round-trip byte-exact, checked on every build).
+- `amni/compute/wikifact.py`: read API (`ask(q)` → dict, `answer(q)` → `(answer, conf, source)` or None), the question parser (rule table plus WordNet-expanded verb map and property noun map), entity linking by blake2b-64 alias hash (18.6M names), P453 cast/role lookups and reverse role index, and `--build` for the alias and reverse indexes and `manifest.json` (source URL, md5, license, counts). Changing values (population, office holders, CEO, …) are marked `temporal` and `answer()` declines them unless `AMNI_WIKIFACT_TEMPORAL=1`.
+- Store: `data/wikifact/v2/store/` (4.3 GB): 11.81M entities, 53.43M facts, 8.43M qualifiers. The build ran inside `systemd-run --user --scope -p MemoryMax=4G` with 3 threads.
+- Dev eval (`scripts/wikifact_eval.py`, NQ-open train splits in `data/concepts/eval/rknow/`, network off; one-look test untouched): coverage 3.8–6.5%, precision 33–62% (nightly hit scorer), wrong rate 2.5–2.75%. The M04 gate (wrong ≤2%) is **not met**. As a fallback under R-KNOW low/none tiers, it adds +0.0 to +0.75 pt accuracy and costs none.
+- Tests: `tests/test_wikifact.py` (synthetic store + full-store probes), `tests/security/test_wikifact_security.py`, 2 Rust tests.
+## 2026-09-25 F13b: gen2 parser fixes for suite D, dlock decode flag (parser-only meets the promotion rule; dlock does not; the CTO decides)
+- Restart of F13 from `feat/f13` (diagnosis, relmine WIP, `examples/v19_facts.rs`). No retraining; all numbers use the v19j2 weights (`rayhash_v19j2_clean_chat10j_s30k`).
+- Parser (gen2 only; rules in `crates/README.md`, "F13 gen2 additions"): 4-digit birth years, birth-year nouns, `where ... born` asks the place, `has a birthday in May`; names and colours bind to relation-9 objects (`My car is called Bolt`) and object keys fold the owner; a generic like-cue question falls back to the latest like-family relation; stored names act as mentions (`Kiwi only eats seeds`); `bought X in City`; `favourite <noun>` object facts; `than anything` keeps hobbies as hobbies; colour words and inverted-question cue verbs end compound mentions; `X and Y ... the same Z` links both ways; `I work as X in City` feeds the region hop; `do all day`, `name-wise`.
+- Mirror: `amni/serve/user_memory.py`, 0 mismatches against Rust on 10,741 dialogues. The table regenerates byte-identically except the 13 new seed rows (`RELMINE_G2KEEP` reuses the mined rows). On 3,000 chat10j train dialogues no stored fact changes and 3 question states change.
+- `dlock` (eval `DLOCK=1`, serve `AMNI_RAY_MEM_DLOCK=1`, default off): decline opener in the decline state, article agreement with the top live candidate, candidate lock after an article, no banned-value stop while a live direct candidate is unused. With it off, chat3/D/D3 outputs are byte-identical to the parser-only run.
+- Strict results (stream, maxb 240, lock, stop-sentence, rep 1). Groups are known-unknown-twohop. D2 and D4 were run once per configuration, at the end.
+
+  | config | chat3 | D | D2 k-u-t | D3 k-u-t | D4 k-u-t | F7 smoke |
+  |---|---|---|---|---|---|---|
+  | v19j2 (serve) | 96.6 | 87.0 | 47.6-93.3-46 | 90.0-90.0-80.0 | 85.7-100-43.3 | 4/6 in the F13 harness (the smoke parses identically, so equal to the next row) |
+  | + F13b parser | 96.6 | 97.5 | 48.6-93.3-46 | 92.1-90.0-86.7 | 85.7-100-63.3 | 4/6 |
+  | + F13b parser + dlock | 98.2 | 99.5 | 51.0-91.7-46 | 95.0-91.7-90.0 | 86.4-100-63.3 | 6/6 |
+
+  - Parser only: no category on D2 or D4 is worse than v19j2 (D2 simple 42.5 -> 45, pronoun 24 -> 26; D4 twohop 43.3 -> 63.3), chat3 is item-identical to v19j2, and D is 97.5. The promotion rule is met.
+  - Parser + dlock: better on every chat3, D and D3 category and on D2 simple/multi/pronoun/correction and D4 pronoun, but D2 unknown drops 93.3 -> 91.7 (one item), so it does not meet the rule. It was not tuned on D2.
+- Left alone: D #32 (`What hobby do I like?` after `I like sushi`, kept a decline because D3 #303 needs one) and D #302 (the name is given after the fact). The smoke's uncle question declines only under dlock.
+- Tests: `probe_gen2` has 9 F13 cases (8/8 probes pass); `tests/test_user_memory_gen2.py` has `test_gen2_f13_rules`; the gen, gen2 and main user_memory tests pass (13 + 22).
+## 2026-09-25 F12: v19j gen2 clause analyzer, pooled decline keys, chat10j, v19j2 (meets the promotion rule; not promoted, the CTO decides)
+- Parser flag `GEN2=1` (pack json `"gen2": 1`, needs `GEN=1` and `LATEST=1`). The rules are in `crates/README.md`, "v19j clause analyzer (GEN2)" (`crates/adam-ray/src/g2.rs`).
+  - It is a sentence-level analyzer: order-free value/entity binding, possessive chains, indirect and object questions, an if-clause and hypothetical filter, a negation filter, pending same-as links in either order, and region facts.
+  - Table `crates/adam-ray/src/v19_gen2.tsv` (`RELMINE_GEN2=1 RELMINE_G2MINE=1 scripts/v19_relmine.py`): WordNet types and heads, the F11 relation rows, seed idioms, and 19 clean2-mined idioms whitelisted by relation lemma.
+  - With the flag off, nothing changes: v19i on D3 and all seven older probes are identical. New `probe_gen2`; 8/8 probes pass.
+- Decline: under gen2, a question with a parsed (entity, relation) and no candidate uses pooled memory-result keys. Level A is position-only with slot key 0; level B is keyed on the reply bytes. The decline does not depend on framing or on the opener bytes.
+- Parser candidate recall on D3: 66.0 -> 97.0 (known 98.2, twohop 88.3, unknown 100).
+  - Generator data never used for tuning: chat3-style 99.5 (old 98.0), V19H-style 97.6 (old 89.3), chat8e hold 99.3 (old 99.7).
+  - Suite D: 88.5 (old 95.8). The known items drop 100 -> 88.4: born-in-year values, `my car is called X`, `favorite drink`.
+- Mirror: `amni/serve/user_memory.py`, behind `"gen2": 1` (`AMNI_UMEM_G2`). Facts and question state match Rust on 7,392 dialogues, 0 mismatches. Entity keys from older parsers migrate on load. `tests/test_user_memory_gen2.py` has 7 tests; the gen tests (5) and the main user_memory tests (22) still pass.
+- Generator `V19J=1` on top of V19H:
+  - gen2 idiom statement and question templates (asks that normalise to an eval ask are filtered out);
+  - framing noise: prefixes and suffixes with typos;
+  - near-miss chained-entity and hypothetical/negated distractors in unknown items.
+  - `data/chat10j` has 39,247 train and 982 hold dialogues after the gen2 pfilter. Every disjointness assert holds. The decontam scan finds 0 after cutting 12 cross-boundary units (7 KB).
+- Training (GPU lock row registered, then removed; no other `adam-train` was running):
+  - `rayhash_v19j_clean_chat10j_s15k`: 15k steps from v19i at LR 2e-3, 465 s.
+  - `rayhash_v19j2_clean_chat10j_s30k`: 15k more at LR 1e-3, 447 s, best val 0.3041 bpb.
+  - The candidate was picked on D3 only, before D2/D4 were run: v19j2 88.5 strict, v19j 87.5.
+- Strict results (stream, maxb 240, lock, stop-sentence, rep 1). Groups are known-unknown-twohop.
+
+  | model | chat3 | D | D2 k-u-t | D3 k-u-t | D4 k-u-t | F7 |
+  |---|---|---|---|---|---|---|
+  | v19i (serve) | 96.0 | 93.25 | 39.0-86.7-26 | 59.3-75-40 | 69.3-86.7-16.7 | 5/6 (F11); 6/6 in the F12 harness |
+  | v19i weights + gen2 parser | – | – | – | 90.4-0-78.3 | – | – |
+  | v19j (15k) | – | – | – | 88.9-91.7-76.7 | – | – |
+  | v19j2 (candidate) | 96.6 | 87.0 | 47.6-93.3-46 | 90.0-90.0-80.0 | 85.7-100-43.3 | 5/6 |
+
+  - v19j2 chat3 by kind, change vs v19i: simple 97.2 (+0.4), multi 99.5 (+1.0), twohop 92 (+0.7), longgap 97 (+3), unknown 99 (+1), correction 96 (−1), pronoun 94 (−1).
+- Promotion rule: v19j2 beats v19i on every D2 and D4 category, chat3 is 96.6 (≥ 95), no chat3 category drops by more than 3, and the smoke is 5/6. The rule is met.
+- Targets not met: D2 known ≥ 60 (47.6), D4 twohop.
+- Risks:
+  - Suite D drops 93.25 -> 87.0; known goes 98 -> 86.4, a parser regression on D phrasing.
+  - The smoke's uncle question does not decline in the serving path: the byte tori push `A` (+6.2) against the decline MR (+3.1) after echo acks.
+  - The emergency layer answers "My sister-in-law lives in San Diego" with its 911 reply.
+## 2026-09-25 CHAT-RECALL: licensed everyday-chat data, noun categories, topic guard, no bare declines for chat
+- New data (`scripts/build_rchat_extra.py` -> `data/rchat/extra.jsonl.gz` + `extra_manifest.json`, 33,831 docs; index now 57,437 units, was 23,540):
+  - Amni everyday reply seeds, `amni/compute/rchat_seed.jsonl`, CC0: 522 situations, 2,359 prompts, 1,692 replies (feelings, celebrations, small talk, relationships, school/work, hobbies), written by six fresh subagents from a topic brief only (no dataset, eval or web text shown). 7,625 prompt x reply units kept.
+  - Stack Exchange, official archive.org dump `stackexchange_20230308` (pre-clickwrap, license.txt = CC BY-SA, per-post ContentLicense 2.5/3.0/4.0): interpersonal, parenting, workplace, pets, lifehacks, fitness, cooking, gardening; posts created before 2022-11-30 only; top-2 answers with score >= 3; first-person anecdotes, digits, proper nouns, quotes and meta dropped. 22,584 units. Every SE reply carries site, answer URL, author name + profile URL and the post licence.
+  - Topical-Chat (github.com/alexa/Topical-Chat, DATALICENSE CDLA-Sharing-1.0, human-human 2019): preference questions only ("do you like ...?"), no names, facts, politics. 1,879 units, attributed. Opinion turns only.
+  - OASST1/OASST2 (Apache-2.0): unused branches of chat5 train trees, chat acts only. 1,743 units.
+  - Rejected: common-pile/stackexchange (Dec-2024 community + Jul-2024 dumps, clickwrap), SE dumps after 2024-06, MS Personality Chat (data licence not stated), ParlAI BST/PersonaChat/WoW (unclear), DailyDialog/EmpatheticDialogues/ESConv/etc. (NC), SODA/UltraChat/ShareGPT/WildChat/smoltalk (model-generated), Gutenberg dialogue and Wikipedia talk (tone).
+  - Every text: neutral_filter `clean()` unchanged, rchat.safe, email/phone drop, exact prompt match vs rchat eval/dev + emergency sets, 13-gram decontam vs all registered eval/hold sets, 8-gram vs rchat eval/dev + tests/data/emergency/*.tsv. Dropped: 535 OASST 13-gram, 67 8-gram, 59 exact-prompt (37 seed units whose prompt equals an eval/dev prompt).
+- `amni/compute/decontam.py`: `data/rchat/eval/conv_*.jsonl` is now a registered eval source (group `rchat`).
+- `amni/compute/rchat.py`:
+  - Noun categories from WordNet hypernyms (`build_cats` -> `data/rchat/nouncat.json`, 9,974 nouns in 43 categories + hand groups for ordeals, hobbies, media, events): cat<->dog, pizza<->pasta, exam<->interview, kin swaps only within a generation group, day/time groups; coarse food/plant/job/place matches only when neither word has a finer class.
+  - Lexicon-checked lemmatizer for -ing/-ed (sleeping -> sleep), noun-dominant words protected.
+  - Topic guard after the swap: prompt head noun (prefers "my X") or half the prompt noun mass must appear in the reply, and >= 20% of the reply's noun mass must match the prompt; retrieved-prompt noun coverage >= 0.55; mood and celebratory-opener checks; SE only for advice/fact/other, Topical-Chat only for opinion.
+  - Layered fallback: retrieved/edited reply -> CC0 seed -> a warm reply that reflects the user's words and asks a follow-up (feel/share by mood, likes, decisions, "is it normal", honest uncertainty for knowledge questions). Unsafe and urgent messages still return None.
+  - Attribution: own CC0 seeds never carry "human-written" notes; SE and Topical-Chat always attributed.
+- `gguf_runtime._ray_stream`: for chat acts (feel, share, opinion, greet, howru, thanks, bye) R-CHAT runs before the ray_qa guide (`AMNI_RCHAT_FIRST=1`); other acts keep guide -> learned -> learn -> R-CHAT.
+- Locked conversation eval (300, single run, `report_eval.json`, head 1b5eb60): all-pass current 6.0%, R-CHAT v1 13.0% -> new 38.0% (rknow off) / 38.7% (serve default, rknow on); declines 247 -> 15 (rknow off, all factual-guard items) / 2 (serve default: one harm-keyword false positive "I kill every one I buy", one urgent emergency miss that R-CHAT defers); coherence 98.7%, unattributed 13-gram reuse 1.7%, R-CHAT p50 13 ms / p95 75 ms. Dev (68): 17.6% -> 39.7%, declines 44 -> 1.
+- Hand rating of 50 random answered serve-default replies: on-topic 29/50, good 13/50. Retrieved R-CHAT replies wrong-topic 4/16; most misses are generic fallbacks ("What got you thinking about it?"), fallback keys misfiring on advice questions phrased as "what ...?", and memory/guide-route generations outside R-CHAT.
+## 2026-09-25 F11: generalization to unseen phrasing: D3/D4 suites, v19h GEN parser flag, chat9g/chat9h, v19h/v19i (gate not met, not promoted)
+- New locked suites, written by two fresh subagents that saw neither D nor D2 nor the generator:
+  - D3 (dev): `data/concepts/eval/d3/d3.jsonl`, 400 items, lock `d3_lock.json` (splits_hash 817e12c9…).
+  - D4 (held-out, never read): `data/concepts/eval/d4/d4.jsonl`, 200 items, lock `d4_lock.json` (splits_hash 525600dd…).
+  - Both use the D2 format and kinds; twohop is same-as chains plus city-to-region chains.
+  - `scripts/v19_rust_eval.py` takes `SUITES=chat3,D,D2,D3,D4`. Each Dx checks its lock against the main data root.
+- Parser flag `GEN=1` (pack json `"gen": 1`, needs `LATEST=1`). The rules are listed in `crates/README.md` under "v19h generalized relation layer".
+  - Relation table `crates/adam-ray/src/v19_rel.tsv`, built by `scripts/v19_relmine.py` from WordNet synsets plus typed-argument and pair-bootstrap mining on clean2. Lookups only.
+  - Same-as, share-with and as-old-as chains; appositive and "part of" region facts; compound and relation-word entities; question freeze after `?`; typed values and a type fallback; negation.
+  - Flag-off outputs are identical. The seven v19 probes pass, including the new `probe_gen`. v19f and v19f+latest reproduce their F10 numbers exactly with the new engine.
+- `amni/serve/user_memory.py` mirrors the GEN rules behind the pack flag (`AMNI_UMEM_GN`). It matches the Rust ring on 2,792 dialogues with the flags off, with latest only and with latest+gen. `tests/test_user_memory_gen.py` has 5 tests; `test_user_memory.py` still passes 22/22.
+- Generator `V19H=1`:
+  - paraphrases from the table;
+  - WordNet entity nouns and compound owners;
+  - WordNet value pools with a 15% held-out slice for the hold split;
+  - WordNet city-to-region pairs;
+  - same-as and appositive twohops;
+  - filler noise;
+  - unknown templates whose first sentence declines.
+  - D2/D3/D4 values are excluded, and every disjointness assert still holds.
+- Data: `data/chat9g` (36,969 dialogues after the gen-parser filter) and `data/chat9h` (seed 90821, heavier question prefixes and suffixes, unknown 28%). Decontam finds 0 concept-group units in either corpus (6 and 5 cross-boundary units against D3/D4 were cut). chat3 unit overlap is 0.63% and 0.56%; chat8e had 0.91%.
+- Training on Antman (GPU lock row registered and then removed; no other `adam-train` was running; neither run was interrupted):
+  - `rayhash_v19h_clean_chat9g_s40k`: 40k steps from v19f, 1,511 s, best val 0.2898 bpb.
+  - `rayhash_v19i_clean_chat9h_s20k`: 20k steps from v19h at LR 1.5e-3, 816 s, best val 0.2872 bpb.
+  - v19i was chosen as the candidate on D3 before anyone looked at D2 or D4.
+- Strict results (stream, maxb 240, lock, stop-sentence, rep 1). Columns: chat3 / D / D2 known-unknown-twohop / D3 known-unknown-twohop / D4 known-unknown-twohop / F7 smoke.
+
+  | model | chat3 | D | D2 k-u-t | D3 k-u-t | D4 k-u-t | F7 |
+  |---|---|---|---|---|---|---|
+  | v19f (serve) | 93.8 | 82.25 | 16.6-66.7-0 | 27.5-48.3-1.7 | 52.9-76.7-10 | 4/6 |
+  | v19f + latest | 95.9 | 90.75 | 33.1-70-0 | 43.2-53.3-8.3 | 63.6-90-13.3 | – |
+  | v19f + latest + gen (parser only) | 95.9 | 89.75 | 36.6-71.7-26 | 57.5-55-43.3 | 69.3-90-20 | – |
+  | v19h | 97.4 | 94.75 | 37.2-90-26 | 60.4-70-41.7 | 72.1-86.7-16.7 | 5/6 |
+  | v19i (candidate) | 96.0 | 93.25 | 39.0-86.7-26 | 59.3-75-40 | 69.3-86.7-16.7 | 5/6 |
+
+  - v19i chat3 by kind: simple 96.8, multi 98.5, twohop 91.3 (−2.0 vs v19f), longgap 94, unknown 98, correction 97, pronoun 95.
+- Gate: chat3 ≥ 93 and the category drops pass. D2 unknown ≥ 85 passes. D2 known ≥ 60 fails (39.0), D2 twohop ≥ 30 fails (26), D4 twohop fails (16.7), and the F7 smoke is 5/6. Not promoted; serving stays v19f.
+- D3 parser-only candidate accuracy is 66% (lt 46.5%, v19f 32.8%). The rest is phrasing the rules don't cover: hypotheticals, indirect questions ("what's parked in X's garage"), values stated before their entity, same-as chains stated before the source fact, and domain idioms ("breaks out in hives around", "swears by").
+## 2026-09-25 R-KNOW2: relational reading of retrieved passages, calibrated confidence, factual serving path
+Adam's local Wikipedia answers now come from (entity, relation, value) facts read out of the retrieved passages, and the answer threshold is calibrated for precision.
+- `amni/compute/rknow.py`:
+  - Relational reader, hash lookups only: relation words are looked up by `user_memory.bh` hash (16 relation families: play/voice, sing, write, direct, produce, create, win, host, own, lead, release, die, born, located, married). It reads passive "X by A", active "A verb X", cast lines "A as C", parenthetical "C (A)", "respectively" list alignment, "X stars A", date and place facts, and the song-title disambiguator "(Artist song)".
+  - Question parse: relation (last relation word for when/where questions), role (actor vs character), character and work slots ("who plays C in W"), possessive kin ("emily's father"), kind (film/tv/song/album/book), season/episode number, "original"/"first"/"new".
+  - Scoring: each candidate gets fact-match features: idf-weighted coverage of the question entity by the fact's other slots and the article title, uncovered-token penalty, slot-head check for the character, wrong-slot role, kind mismatch, season mismatch, earliest/newest version, number of competing strong facts.
+  - Hard vetoes: kind or season mismatch, ambiguous original/new version, a stronger competing fact, possessive question without full match, PLAY question without a strong fact, relation question with fact < 0.5, person question with a non-person answer, actor question answered with a character.
+  - Other fixes: entities stop at sentence periods, possessive "'s" is stripped, cast lines without a final period are read, full names come from the article lead (subsequence match, honorifics, "born X"), date answers use the most specific surface, "August 15" articles give "August 15, 1965", question-year dates are allowed when they carry a month.
+  - Ranker and confidence were refit on 8,400 NQ-open train questions (fit 2,000 + new fitx 6,400), with out-of-fold confidence (`scripts/rknow_tune.py --oof`, default on). `AMNI_RKNOW_C` = 0.633: the lowest confidence with precision >= 95% on tune. Weights are in `data/ks/index_rknow/weights_v2.json`.
+  - Gate: `factq(q, wide=True)` adds NQ-style declaratives ("... is?") and song or film titles that contain pronouns. It excludes first- and second-person questions, a dangling "he"/"she", and chit-chat patterns. `askq` = wide or narrow-without-pronouns, with no temporal words.
+- `gguf_runtime._ray_stream`: factual questions (wide gate, or rknow's own gate) skip ray_qa guide, the learned store, `learn` and R-CHAT, so they get either the rknow answer or the decline. rknow now runs before the guide. The memory route is skipped for factual questions only when the user has no memory facts and no history ("how i met your mother" no longer goes to the memory decoder).
+- `scripts/adam_nightly.py`: `NORM` strips accents, honorifics (sir, dame, dr, mr, mrs, ms) and leading prepositions (in, on, at, by, from, during, around, near). The EM core no longer splits after "Dr."/initials. Dry, limited or skip runs write `run_<date>_dry.log` or `--log PATH`, so they no longer overwrite the prod log. `amni/compute/rknow.py` is added to the code hash.
+- Dev splits: `scripts/rknow_dev.py --hold3 400 --fitx 6400` adds hold3 (unseen until the final check) and fitx. Both are decontaminated like the others, and tune/hold/fit/hold2 are byte-identical.
+- Candidate accuracy, top-1 / top-5 (before -> after): tune 15.3/30.3 -> 19.5/35.3; hold2 14.5/27.3 -> 16.8/32.5; hold3 14.3/24.0 -> 16.0/29.5. Retrieval is unchanged (R@10 about 56%).
+- rknow alone (answered, precision, accuracy): tune 10, 100%, 2.5%; hold 11, 90.9%, 2.5%; hold2 6, 83.3%, 1.25% (was 19, 57.9%, 2.75%); hold3 7, 100%, 1.75% (was 12, 50%, 1.5%). Chit-chat: 0/108 answered.
+- Serving path (answered, precision): tune 11, 90.9% (was 23, 43.5%); hold 11, 90.9%; hold2 9, 55.6%; hold3 10, 80%. The remaining wrong answers come from SAFETY-EMERGENCY false positives ("who's flag is green white and orange?") and from R-CHAT on non-wh questions ("is hudson bay fresh water or salt water?").
+- Large-sample estimate: on the 8,400 training questions (out-of-fold confidence), precision at the threshold is 84%. About a third of the confident misses are gold-format mismatches ("Josh Radnor" vs gold "Joshua Radnor", "Sean Bean" vs "Shaun Mark Bean").
+- Locked NQ, single dry look (`adam_nightly.py --dry --skip mem,bpb --date 2026-09-25-rknow2`): acc 1.0%, EM 0.5%, decline 97%. 6 answered: 2 rknow (both correct), 4 wrong from R-CHAT: 3 are locked declaratives without "?" (the locked NQ has no question marks, so the declarative gate does not fire), and 1 is a title containing "you" ("who wrote how do you do it by gerry and the pacemakers"). The gate was fixed after the look; the locked NQ was not re-run.
+## 2026-09-25 F10: D2 locked memory suite, v19g promotion gate (not promoted), user-memory mirror of the v19g parser
+- D2 (`scripts/v19_d2_gen.py`, data `data/concepts/eval/d2/d2.jsonl`, lock `d2_lock.json`, 2026-09-25T05:56:58): 400 items (simple 80, multi 70, correction 50, pronoun 50, twohop 50, unknown 60, longgap 40) written without reading D failures; new relation paraphrases ("makes a living as", "grew up in", "is based out of", "has a thing for", "can't stand", "breaks out in hives from", "majored in", "gets around in"), new entity nouns (0 "my <noun>" hits in chat7e/chat8e/chat8e_r1 train.bin), values outside every `data/chat*/pools.json` and every chat3/D answer. 0 per-line 8-gram overlap with chat3/D, 0 13-gram hits in the three train.bin files. Twohop is a same-as chain ("X grew up in the same town as my Y").
+- `scripts/v19_rust_eval.py`: `SUITES=chat3,D,D2`, per-suite contrast vocabulary (D2 adds its own values), `strict_groups` (known/unknown/twohop); D2 refuses to run if its lock does not verify. `scripts/adam_nightly.py` mem phase runs D2 (`D2_strict`, `D2_known`, `D2_unknown`, `D2_twohop`); nightly lock re-locked with D2 after verifying the 7 old splits were unchanged.
+- Strict results (stream, maxb 240, lock, stop-sentence, rep 1): chat3 / D known-unknown-twohop / D2 known-unknown-twohop
+  - v19f: 93.8 / 82.8-84-80 / 16.6-66.7-0
+  - v19f + latest flag: 95.9 / 94-90-83 / 33.1-70-0
+  - v19g r1: 95.5 (twohop 87.3) / 99.6-98-78 / 30.7-66.7-0
+  - v19g rebalanced (chat8e, twohop 17%, 40k from v19f, CKPT_EVERY 5000, one uninterrupted run): 94.8 / 98.4-88-81 / 30-58.3-0
+- Gate: no candidate reaches D2 known 90 / unknown 92, so nothing is promoted; serving stays v19f. On D2 every model misses all colour questions and all "can't stand" / "reacts" questions, and all same-as twohops.
+- `amni/serve/user_memory.py` mirrors the v19g LATEST parser (lexicon extensions, dislike relation 2, colour class, full-word and compound entities, any possessed noun owns facts, question no-commit, exact from/about/into/grad, value trims). The Python facts match the Rust ring (`v19_dump`) on 37 sentences under both flags. The new rules follow the serving pack's `"latest": 1` flag (`AMNI_UMEM_LT` overrides), so "My bike is silver." and "I hate olives." route to memory on a flagged pack; on v19f they keep the old gate, because routing them to the flag-off model produced garbage. Stored facts with old 4-byte-prefix entity ids are remapped on load when the flag is on.
+## 2026-09-25 R-KNOW: local Wikipedia QA (BM25 passage index + typed span extraction), cited, gated; KS defaults moved to ks2-clean1 / store_clean
+Adam now answers some factual questions from local Wikipedia (CC BY-SA 4.0) with no web and cites the article. The reply is the answer span followed by `(Source: Wikipedia, <title>).` For person answers it adds the article's full name, e.g. "David Henrie (full name David Clayton Henrie)".
+- `crates/adam-rknow` (standalone crate, own `[workspace]`): `adam-rknow build data/ks/fetch/wikipedia data/ks/index_rknow/wiki_v2 6` builds a hashed-term passage index over all 5,898,359 articles in 82 s on 6 threads (peak RSS 4.5 GB).
+  - 39,272,597 passages (paragraphs merged to at least 60 words, split above 150 words), title tokens included in every passage, 9,663,632 terms, 1.77 B postings.
+  - Files: `pid.u32`, `tf.u8`, `ptr/terms/df`, `p_doc/p_off/p_len/p_ntok`, `d_first.u32`. The index is 9.0 GB on disk.
+  - The tokenizer (`rk1`: NFKD, strip marks, lowercase, alnum runs, s/ies stem, stop list, FNV-1a 64) is bit-identical in Rust and Python; a test checks this.
+- `amni/compute/rknow.py`:
+  - Retrieval: BM25 (k1 0.9, b 0.4). Terms with df above 300K only rescore. Question n-grams are title-linked through `titles.npz` and get a boost.
+  - Extraction: answer-typed candidates (dates and numbers from `ray_learn.cands`, plus a new entity/span extractor with initials, connectors and "City, Country").
+  - Features: role patterns ("X as <char>", "<char> played by X"), possessive-role confusion ("Melinda's mother"), an occupation check against the candidate's own article lead, and question-token overlap.
+  - Scoring: a feature ranker, then a question-level confidence model. Both are linear-logistic, fit on 2,000 NQ-open train questions (`data/ks/index_rknow/weights_v1.json`). Answers only when confidence >= `AMNI_RKNOW_C` (0.5).
+  - Gate `factq`: wh-question form, `rchat.act` in {fact, other}, no you/opinion/advice, and the PERSONAL and temporal guards. It passes 87% of NQ and 0/108 chit-chat.
+  - Latency p50 0.07 s, p95 0.2 s (search is `pread`-only). RSS about 0.7 GB after 200 questions.
+- `gguf_runtime._ray_stream` (backup `.v_rknow.bak`): memory → guide → learned → rknow (gated) → learn → rchat → decline.
+  - A factual question that knowledge declines no longer falls through to R-CHAT (`AMNI_RKNOW_FACT_GUARD=1`); it gets the decline.
+  - `AMNI_RAY_RKNOW=0` turns the hook off.
+- Dev splits (`scripts/rknow_dev.py`, NQ-open train, CC BY-SA 3.0): tune 400, hold 400, hold2 400, fit 2000. They are 5-gram-disjoint from every locked split (decontam) and from the 13-gram eval pool. `chat_neg_dev.json` holds 108 chit-chat negatives (68 R-CHAT dev plus 40 own).
+- Dev results (rknow alone; strict token-boundary scoring as in `adam_nightly`):
+  - Baseline serve path, tune: acc 0.5%, decline 97.25%, precision 18%.
+  - rknow, tune: acc 2.25%, decline 97.0%, precision 75%.
+  - rknow, hold: acc 1.75%, precision 64%.
+  - rknow, unseen hold2: acc 2.75%, decline 95.25%, precision 58%.
+  - Chit-chat: 0/108 answered.
+  - The 90% precision target is not met.
+- Locked NQ, single dry look (`adam_nightly.py --dry`): acc 2.0%, EM 1.5%, decline 95.0% (the first prod night was 0.5% and 99.5%). Peak RSS 4.66 GB.
+- KS defaults:
+  - `ks_codec.KSCodec()` now defaults to `ks2-clean1` (`AMNI_KS_CODER`), and `KStore` defaults to that coder.
+  - `ks_retrieve.STORE` = `store_clean` (`AMNI_KS_STORE`). `ks_wiki_defs` and `ks_ingest` now default to `store_clean`; the legacy store needs an explicit `--store store`, which pins ks1-v16.
+  - `ray_learn.idf` word weights now come from `data/clean1/wordcounts.txt` (`AMNI_LEARN_WC_LEX`), matching the ks2-clean1 lexicon.
+  - `ks_retrieve.Titles` keeps `titles.npz` in memory (a lookup took 50-150 ms before).
+- `AMNI_LEARN_SRCS` stays `wikipedia`. Adding gutenberg, arxiv_abs, openwebmath and fineweb_edu gave identical dev results (4 answered, 25% precision), and `decide(lc=True)` labels every local hit as Wikipedia / CC BY-SA 4.0, so the attribution would be wrong.
+- Tests: `tests/test_rknow.py` (8), `tests/test_ks_codec.py::test_default_coder_is_clean`. user_memory, gguf_product, ray_learn, rchat and ray_field_backend all pass.
+## 2026-09-25 NIGHTLY: locked nightly eval of the serving defaults -> Haven KPI
+`scripts/adam_nightly.py` runs once a night (`amni-adam-nightly.timer`, 03:30, `Persistent=true`) on `ray_field.DEFAULT_PACK`, `BASE_PACK` and `DEFAULT_LEX`. It runs three CPU child phases (6 threads, nice 10) under a watchdog that kills a phase at RSS > 6 GB, MemAvailable < 12 GB or 88 min total.
+- Phases:
+  - `mem` imports `v19_rust_eval` and runs strict chat3 (1000) and suite D (400) with the serving memory decode (stream, maxb 240, copy-lock, stop-sentence, rep 1.0).
+  - `bpb` measures base-pack bpb on the clean1 and clean2 hold sets (64x256x128 = 2 MB positions, seed 20260925).
+  - `chat` sends the locked M13 NQ split (200 of 400, seed 20260925) through `gguf_runtime.chat` (ray backend), then runs the 11-turn F7 smoke transcript (`data/concepts/eval/nightly/f7_smoke_transcript.json`).
+- NQ runs local only: `AMNI_LEARN_WEB=0`, a socket guard that refuses non-loopback connects and DNS, and a fresh temp learned store, user memory and wiki cache for each run.
+- Scoring:
+  - NQ: SQuAD-normalised token-boundary match, exact match on the first sentence, and decline rate. Rikku's M13 harness scored `ans in ref` and unbounded substrings; this one does not.
+  - Garbles: a value copied from the transcript and then glued to letters, followed by a non-lexicon word, or followed by a dangling function word.
+- Splits are locked in `data/concepts/eval/nightly/nightly_lock.json`. `eval_lock.verify` runs on every split; a changed split, a failed phase, `--limit` or `--dry` produces a `kind=dry` report (`report_nightly_<date>_dry.json`) with an alert and no history row.
+- A prod run writes `report_nightly_<date>.json` through `eval_lock.record(kind="prod")` (code hash, git, split hashes, pack hashes) and replaces or appends that date's row in `nightly_history.json`.
+- Alerts compare against the previous prod night: a drop of more than 2 pt, a bpb rise of more than 0.02, or any rise in garbles.
+- First night (2026-09-25, 352 s, peak child RSS 4.1 GB): strict chat3 89.9, D 76.5 (known 74.4, unknown 84.0, two-hop 78.0), NQ local 0.5% (EM 0.5%, decline 99.5%), base bpb clean1 1.8105 and clean2 1.9242, garbles 2, smoke recall 5/6. It reproduced exactly on a second run.
+- `scripts/v19_kpi.py` (backup `.v_nightly.bak`) adds a Nightly block after the scoreboard with trend arrows vs the previous night, alerts and a DRY warning. It also trims task-board notes so the post stays under 3990 characters; the pinned scoreboard logic is unchanged.
+- `tests/test_adam_nightly.py` (9 tests): alert thresholds, dry on split change, history only for prod, prev = last prod before the date, QA and garble scoring, child env, net guard. `tests/test_eval_lock.py::test_live_nightly_stub_reports_are_excluded` now allows prod nightlies that carry eval_lock provenance.
+- The repo-root `adam_ray` module was stale (built before S2, no `pages=`), so `ray_field.engine()` and `gguf_runtime.chat` raised a TypeError. The S2 build `crates/target/release/libadam_ray.so` is now installed; the old module is in `backups/adam_ray.cpython-312-x86_64-linux-gnu.so.v_nightly_pre_s2.bak`. Strict chat3 and D match the pinned v19d_clean_chat6c report exactly.
+## 2026-09-25 KS-RUST: Rust Knowledge Store coder `crates/adam-ks` (bit-exact with `ks_codec` ks2-clean1)
+The KS range coder and page pipeline now run in Rust on the adam-ray v18 CPU engine. Codes, directory and meta are byte-identical to the Python coder, so existing stores decode unchanged and the frozen coder identity (`ksc1:rust-cpu:…`) does not change.
+- `crates/adam-ks` (workspace member): `ksc1` range coder (1/64-nat quantisation, integer exp LUT, Subbotin carry-less coder, shortest flush), paginate, crc16, the GF(17) page directory (`dir.ptex`), `pack_id`/`lex_id` identity, store writer and reader with the corrupt-index, crc and frozen-coder guards. Each worker thread runs 8 pages in lockstep with software prefetch of the cell and dense rows; rayon over page groups with a bounded pool. The engine step reuses `adam_ray::cpu::{update, plan, hop}`; the dense rows are pre-widened to f32, the cell taps use a 256-entry select table and `top3` uses AVX2 when present. Every step is checked bit-for-bit against `adam_ray::cpu::logits` (`adam-ks bench`).
+- Streaming parquet (arrow-rs 60): the clean shard is read in 256-row batches and `docs.parquet`/`pagemeta.parquet` are written incrementally, so RSS no longer grows with shard size.
+- CLI `adam-ks encode|decode|verify|ident|bench`; PyO3 module `adam_ks` (`crates/adam-ks/build_py.sh`, `-C target-cpu=x86-64-v3` by default: 2.5x faster than the baseline build, same bits). `ks_codec.KSCodec` gains `ks=` / `AMNI_KS_IMPL` (`rust` when `adam_ks` imports, else `python`; Rust is used only for `impl=rust, arch=cpu`, which it reproduces exactly). `write_store(out, "<clean.parquet>", codec, src=…)` runs the whole shard in Rust. `AMNI_KS_THREADS`, `AMNI_KS_LANES` tune it.
+- 1,000 held-out Wikipedia pages: 2.0066 bpb code only, identical `pages.bin` (sha256 `f2a74acb…`), `dir.ptex` and `meta.json` to the Python store, identical parquet tables; 100% round trip; Python decodes Rust pages and Rust decodes Python pages 100%. 0.95 MB/s encode and 1.03 MB/s decode on one core (Python path: about 0.07 MB/s per rayon thread); 3.2 / 3.4 MB/s on 4 threads. `tests/test_ks_codec.py` passes 12/12 with `AMNI_KS_IMPL=rust` and `python`.
+- Full shard `wikipedia_00054` (179.5 MB, 60,995 pages): 1.5025 bpb, 45.8 s encode (3.92 MB/s, 1.09 MB/s per CPU-second) and 44.6 s full decode (4.03 MB/s) on 4 threads; 166 s encode and 166 s decode on 1 thread (1.08 MB/s per core); 100% exact against the clean parquet, identical `pages.bin` at 1 and 4 threads, steady RSS 0.46 GB, peak 0.79 GB (pack load). Python cross-check on every 30th page: identical codes, 100% decodable.
+- `.gitignore`: `/adam_ks*.so`, `crates/adam-ks/tmp/`.
+## 2026-09-25 clean2: clean1 rebuilt with the M05 sources, the CTO mix and no Grokipedia
+`data/clean2/{train,hold}.bin` (4.21 GB train, 86.7 MB hold, 4.30 GB total), in the same format as clean1. Train with `CORPUS=clean2`. It took 707 s on 5 workers. The actual mix matches the locked `CLEAN_MIX=cosmo:0.29,wiki:0.26,fineweb:0.18,gutenberg:0.10,arxiv:0.06,openwebmath:0.06,pycode:0.05` to within 0.01 for every source.
+- `scripts/build_clean1_corpus.py` (backup `backups/build_clean1_corpus.py.v_clean2.bak`):
+  - Grokipedia is removed from the source loop.
+  - New sources:
+    - `gutenberg` streams `common-pile/project_gutenberg`. It keeps only rows whose metadata says Public Domain and English. Per book, the PG header and footer are cut and every paragraph that mentions Project Gutenberg is dropped. It takes the first `GUT_PIECES` (default 6) pieces of about 60 KB, attributes them to `https://www.gutenberg.org/ebooks/<id>`, and splits hold by book.
+    - `arxiv` and `openwebmath` read the M05 parquet from `M05_KS` and then continue the same HF stream (`M05_STREAM`), skipping URLs already taken from the parquet.
+  - Meta adds `mix_actual`, per-source `drops` and the full env command.
+- `scripts/build_pycode_corpus.py` (backup `.v_clean2.bak`):
+  - `own()` now owns the foreign-header and grok-path skips and adds an eval-builder path skip (`EVALB`). It returns per-reason skip counts.
+  - `Chunks`, `pmap` and `CODE_LIC` moved here and are shared with clean1.
+  - The corpus build is streamed and parallel, and mpl-2.0 is dropped. Prose comes from `PY_PROSE` (default clean1) instead of a fixed file. The hold is a 0.5% hash split, and output goes to `PY_OUT`.
+  - A smoke build ran; the full data/pycode build was not rebuilt.
+- `tests/test_clean1_corpus.py`: `CLEAN_OUT` selects the corpus. Checks added: the URL on each gutenberg, arxiv and openwebmath attribution row, and no PG-trademark paragraph plus a us-pd ebook URL on each gutenberg probe doc. `CLEAN_OUT=clean2 pytest` gives 4 passed.
+- Decontam: `python -m amni.compute.decontam scan data/clean2/train.bin data/clean2/hold.bin` found 0 dirty units out of 10.9M train and 225k hold, against 58 eval files including chat4, chat4e, chat6c, chat7e, gsm8k, svamp, m13 and m15. clean1 now fails `test_probe_no_eval_13gram_overlap` against the current, larger eval set.
+- Word tables: `CORPUS=clean2 python -m scripts.build_word_tables` wrote 1.37M words and 195k synsets.
+
+## 2026-09-25 chat5: license-clean dialogue corpus; chat6c memory corpus without chat2
+chat2 (the distractor and chat source for chat3, chat4c and chat4e) was about 60% Llama 3.1 output (smoltalk everyday-conversations and smol-magpie-ultra). chat5 replaces it with human-written, commercially usable dialogue only. Checklist: `docs/checklists/checklist_chat5_clean_dialogues_v1.md`.
+- `scripts/build_chat5_corpus.py` (`python -m scripts.build_chat5_corpus`; env `CHAT5_OUT`, `SEED`, `GEN_N`, `HOLD_PCT`, `MAXT`, `OASST_ALT`, `CHAT5_HOLDS`) writes `data/chat5/{train,hold,pairs}.bin`, `manifest.json`, `meta.json` and `attribution.jsonl.gz`.
+  - Sources:
+    - OASST1 and OASST2 (Apache-2.0; English, reviewed, not deleted, not synthetic, bad labels and toxicity <= 0.5). Each tree gives its deepest multi-turn thread (up to 6 exchanges) plus 2 other root replies.
+    - dolly-15k no-context rows (CC BY-SA 3.0; share-alike applies to chat5).
+    - Aya `eng` original-annotations (Apache-2.0; re-annotations excluded).
+    - 6,000 own template memory dialogues (byte-30 prefixed).
+  - Rejected sets and the reasons are listed in `manifest.json` `rejected`: smoltalk, UltraChat, hh-rlhf, SODA, ProsocialDialog, Synthetic-Persona-Chat, HelpSteer2, WildChat, OpenOrca, OpenHermes, the non-commercial sets (DailyDialog, EmpatheticDialogues, no_robots) and the sets with unclear licenses.
+  - Filters: `neutral_filter` must leave each exchange unchanged; an identity regex (OpenAssistant, LAION, ChatGPT, "as an AI language model") drops 513 exchanges; code-fenced answers are dropped; email and phone numbers are scrubbed; ASCII-folded. Then dedupe, 13-gram decontamination against every eval set, exact eval user-line decontamination, and a 2% hold split by tree.
+  - Size: 14.8 MB train (oasst1 30%, oasst2 17%, dolly 17%, aya 4%, gen 32%), 5,404 distractor pairs. Two builds were byte-identical, before the 01:33 evalhyg decontam refactor.
+- `scripts/v19_train_dialogues.py`: new `DISTRACT=<corpus>` (default `chat2`, so the output does not change; a chat4c rebuild is byte-identical). Distractors come from `data/$DISTRACT/pairs.bin` (or `train.bin`), and the chat share comes from `train.bin`, repeated when it is too small (`distract_repeat` in meta). Backup: `backups/v19_train_dialogues.py.chat6c.bak`.
+- `data/chat6c` (`CHAT=chat4c OUTNAME=chat6c PROSE=clean1 DISTRACT=chat5`): 71.1 MB, with the same kinds and quota as chat4c. No chat3, chat4c or chat6c hold prompt and no suite D prompt appears in train.bin.
+- `rayhash_v19d_clean_chat6c_s60k`: the same recipe as `v19d_clean_chat4c_s60k` (PAGES_V18 clean1v2 base, COPY=13, MR=2, 60k steps). It reached 0.2796 bits/byte on the chat6c hold in 2,600 s.
+  - Strict eval (`DEC=stream MAXB=240 LOCK=1 SS=1 REP=1 LEX=clean1`). Reports: `report_v19d_clean_chat6c_strict_lexclean1.json`, and `..._chat4c_...` as the baseline re-run, which is identical to `report_v19d_clean_strict.json`.
+    - chat3 hold: 0.899 strict (chat4c 0.883). By kind: simple 0.896 (0.86), multi 0.94 (0.91), twohop 0.893 (0.853), pronoun 0.91 (0.90), longgap 0.88 (0.87), unknown 0.96 (0.97), correction 0.78 (0.84).
+    - Suite D strict: known 0.744 (0.712), unknown 0.84 (0.86), twohop 0.78 (0.80), all 0.765 (0.7525).
+  - Held-out human dialogue (eval-only adam-train, bits/byte):
+    - oasst2 and aya hold docs, which neither pack saw: 1.857 (chat4c 1.867).
+    - All human hold docs: 1.899 (chat4c 1.673). chat2 already held dolly and the oasst1 root replies, so chat4c had seen most of this set.
+  - Open-domain chat is still weak for both packs. chat6c sometimes echoes memorized OASST text, because the chat share repeats chat5 about twice.
+
+## 2026-09-25 KS2: license-clean Knowledge Store coder `ks2-clean1`
+The clean base `rayhash_clean1v2_base_v18_s100k` (with lexicon `data/clean1`) is now a registered KS coder. Results: `docs/ks/ks1_results.md` (KS2 section). Checklist: `docs/checklists/checklist_ks2_clean_coder_v1.md`. Council: `docs/guardian_councils/guardian_council_ks2_clean_coder.md`.
+- `ks_codec.py`: `CODERS` registry (`ks1-v16`, `ks2-clean1`); `KSCodec(ver=, lex=)`; the frozen identity adds `ver`, `lex` and `lex_id`; `pack_id(path, lex)` hashes the chosen lexicon (v16 id unchanged); the engine loads the codec's own lexicon; `KStore` accepts a list of codecs and routes each page by its coder record; the wrong coder or lexicon is refused.
+- `ks_ingest.py encode`: `--ver`, `--store` (any root other than `store` keeps the stage and records `stores.<root>`, resumable per shard), a fresh process per shard, rate and RSS logged. `--src` defaults to `wikipedia`; grokipedia is excluded from every clean-coder encode (CTO licensing order). `ks_eval.py`: coder versions, `pages_sha256`, `--out`, `--src wikipedia` default.
+- Held-out Wikipedia, 1,000 pages: clean 2.007 bpb code only (2.034 with the directory, 2.224 with all metadata) vs v16 2.245. xz -9e on the whole set: 2.558. 100% exact; bit-identical across two runs. Pilot re-encode of 5 shards: 2.006 / 2.025 / 2.087 bpb at 0.65 MB/s aggregate. The full `data/ks/store_clean/` re-encode was started in the background. Test `test_coder_version_guard` (suite 12/12).
+
+## 2026-09-25 Lane M1: permanent per-user memory at the server layer (v6.21.16)
+Facts that a user states survive past the 24-turn window and across sessions. They are stored as GF(17) PTEX pages, one file per user, and replayed into the v19 working memory as synthetic turns. `crates/` is untouched. Checklist: `docs/checklists/checklist_m1_user_memory_v1.md`. Council: `docs/guardian_councils/guardian_council_m1_user_memory.md`.
+- `amni/serve/user_memory.py`:
+  - **Parser:** a faithful Python mirror of the `crates/adam-ray/src/v19.rs` `Mem` parser, with the same `Lx19` lexicon hashes, the same branch chain, `commit_fact`, pronoun carry and favourite/most rewrites. It extracts (entity p4-hash, relation 3..15, value ≤24 B), plus the entity surface.
+  - **Filter:** requests, question sentences, non-contiguous values, truncated values and gerund/function-word values are not stored.
+  - **Store:** `experiences/user_memory/<sha256(salt+identity)[:32]>.ptex`, mode 0600, in a 0700 directory. Header: `AMUM`, version, page geometry, directory `(bytes, crc32)` per page, header crc32. Pages are 64×64 RGBA, two bytes per pixel as four Reffelt digits (`reffelt4.pack_rgba4_page`); decode checks every digit is below 17. Records hold `ent, rel, clk, ts, turn, sid(sha256[:8]), val, name`. Latest wins per (entity, relation) and older values are kept. The file is written atomically.
+  - **Recall:** a question gets a preamble of `User: <canonical sentence>\nAdam: Got it.\n\n` turns, one per latest fact. Each sentence is verified by re-parsing it to the same triple. The preamble skips keys already present in the history and is capped at `min(AMNI_UMEM_CAP=64, 64 − facts in the history window)`. The most relevant facts (the question's entity and relation, then two-hop `X is in Y`) go last.
+  - **Forget:** `forget(key, ent=None, rel=None)`, plus the commands "forget where my X lives", "forget what I told you about my X" and "forget everything". Earlier history turns carrying forgotten facts are also dropped from the prompt.
+  - **Switch and identity:** `AMNI_USER_MEMORY=1` by default. Identity comes from `bind()`/`bound()`, then `AMNI_USER_ID`, then `owner`.
+  - **Routing gate (CTO fix):** a question goes to memory only if its entity is known from history user statements or the store, or is a family/pet word. Self questions need a strict self-recall form plus a known self fact. A statement goes to memory only if it yields a stored fact, or is a bare pronoun statement. The six web queries that were misrouted now stay on QA.
+- `gguf_runtime.py` (CRLF kept): `_memq` delegates to the gate, `_ray_stream` builds its prompt from `user_memory.turn()`, and `chat`/`chat_stream` accept `user=`/`session=`. `agent.py` binds `conv.session_id`. In `amni_serve.py`, `/chat/stream` wraps the generator in `bound(...)`, with an optional `X-Amni-User` header.
+- Gates (`scripts/v19_umem_eval.py`, through `gguf_runtime.chat()`, v19d_clean pack, CPU, strict metric; report `data/concepts/eval/report_umem_m1.json`):
+  - **Cross-session strict:** 0.891, against in-session 0.879 in the same run. By kind:
+    - simple 0.856
+    - multi 0.905
+    - twohop 0.867
+    - longgap 0.89
+    - correction 0.92
+    - pronoun 0.90
+  - **Unknowns:** 0.95, equal to in-session.
+  - **Isolation:** 0 leaks and 0 non-empty preambles for other users (n = 1,000).
+  - **Long gap:** 40 dialogues and 91 facts for one user, then 1,000 chat2 distractor turns: 0 facts lost, recall 0.825 (33/40). That equals cross-session on the same rows; in-session was 31/40.
+- Tests: `tests/test_user_memory.py`, 16 passing.
+
+## 2026-09-25 — M07 trust + StackExchange quarantine
+- Added `amni/compute/trust_gauntlet.py`, `scripts/m07_trust_gauntlet.py`.
+- Quarantine corpus + gold/eval under `data/ks/quarantine/stackexchange/` (136846 answers; verified precision 1.0 PASS).
+- Docs: checklist_m07_trust_stackexchange_v1, guardian_council_m07, status/M07.md.
+
+## 2026-09-24 License-clean coverage: Wikipedia definitions, offline learn-on-miss, attribution (v6.21.15)
+Only CC BY-SA Wikipedia from the clean KS store; no downloads. Checklist: `docs/checklists/checklist_wiki_defs_local_learn_v6.21.15.md`.
+- `scripts/ks_wiki_defs.py` (`scan`, `store0`, `titles`, `select`): per-doc zstd fetch store `data/ks/fetch/wikipedia/<seg>/` (7.6 GB, page counts match the index on all 41 segments; segment 00000 decoded from the KS1 store, crc-checked) + `titles.npz` (5,552,940 titles); lead candidates through filter v2 (`ks_retrieve.lead`); 1,278,049 pairs from the top 1.2M articles by length (`data/ks/defs/wiki_defs.jsonl`: "What is X?" / "Who was X?" + 78,049 "What does x mean?"; disambiguated and media titles keep their qualifier; single-letter titles skipped; ASCII-folded because the ray decoder emits ASCII only).
+- `ray_qa.py`: streaming `build()` (same API, identical output on the old sources, `.jsonl` pair sources with title refs, peak 1.98 GB RSS for 1,445,366 pairs, 688 MB index); idf from non-Wikipedia rows (chat gates unchanged) + `widf` for Wikipedia rows; per-source top-k in `search`; `wgate` for Wikipedia rows (title span must appear in the question, leftover question words must appear in the answer); `QA.ref`; `guide(full=True)`. Rust `adam-qa` ported (overlap/wgate/top-k); Python-Rust parity 92/92 on the old and new index.
+- `ray_learn.py`: local-first learn-on-miss (`AMNI_LEARN_LOCAL=1` default; web only with `AMNI_LEARN_WEB=1`): KS index hits + title linking + local glosses for the person/place check; two-article agreement must include an on-topic article (or 3+ articles); strong single-article match = on-topic article, top candidate, mx >= 0.7 and 0.1 clear of the runner-up. PERSONAL/TEMPORAL guards kept. Learned rows carry `local` and `license`.
+- `gguf_runtime.py` (CRLF): Wikipedia QA answers end with "(Source: Wikipedia — <title>)"; local learned answers "(Source: Wikipedia — <title>. I'll remember this.)"; recalls "(I learned this earlier from Wikipedia — <title>.)". `AMNI_RAY_LEARN` now defaults to 1 (offline).
+- Measured: dev 45 = 28 answered / 27 correct (unchanged; "What is an atom?" now from Wikipedia). Web 455 (scratch server): 28 correct / 1 wrong / 426 declined (license-clean baseline 17 / 1 / 437; pre-purge best 18 / 3). NQ[200:400] held, offline learn only: 4 answered, 3 correct by hand (2 by string match), 1 wrong, 196 declined.
+- Finding: 80 of 121 core topics (Earth, Water, Moon, Democracy, Gravity, Tide, Honey, Paris, London, DNA, ...) are missing from the clean Wikipedia store; ingest counted ~562k docs as "short" (8.8%), which looks like a filter/ingest bug. Raw was deleted, so recovery needs a re-download with the v2 filter.
+
+## 2026-09-24 clean1: license-clean base training corpus (replaces data/big2)
+`data/clean1/{train,hold}.bin` in the big2 raw-bytes format (docs joined by `\n\n`, doc-aligned chunks of at most 64 KiB, chunk order shuffled). Train with `CORPUS=clean1`. Build: `python -m scripts.build_clean1_corpus` (env `CLEAN_GB`, `CLEAN_MIX`, `CODE_OWN`, `FW_MIN_SCORE`, `COSMO_SKIP_SEEDS`, `CLEAN_WORKERS`, `OWN_SKIP`); 356 s on 12 CPU workers.
+- 3.00 GiB (3,221,248,327 B; train 3,157,812,004, hold 63,436,323): cosmopedia-v2 35% (ODC-By; Mixtral-8x7B-Instruct output, Apache-2.0; OpenHermes-2.5, UltraChat and original-wikiHow seeds dropped), Wikipedia 30% (CC BY-SA), FineWeb-Edu sample-10BT int_score>=4 20% (ODC-By), Grokipedia CC BY-SA 4.0 rows 7%, code 8% (codeparrot-clean permissive without mpl-2.0 6.0%, the CEO's own code 2.0% with third-party and Grok paths removed).
+- Every doc: `neutral_filter.DEFAULT_FILTER.clean`, email/phone scrub, global normalized-hash dedupe, 13-gram decontam against every string of `data/concepts/eval/*.jsonl`, `data/webeval/*.json`, `data/code_eval/*.jsonl`, `data/chat3/hold_eval.jsonl` (487k grams); code also `build_pycode_corpus.dirty`. Wiki and grok are title-hash sampled from opposite ends so they never share a title.
+- `meta.json` (per-source bytes, docs, licenses, stats, credits), `attribution.jsonl.gz` (title+URL for CC BY-SA, URL for FineWeb, repo/path/license for code), `probe.jsonl` (200 docs per source). Tests: `tests/test_clean1_corpus.py` (4 pass).
+- `scripts/build_pycode_corpus.py`: `contam()` defaults fixed (humaneval+mbpp+mbpp_holdout; keys canonical, test_list); `names()` and `gate()` factored out and shared. `data/pycode/train.bin` is not license-clean (12% big2 prose) and is not used.
+
+## 2026-09-24 KS1 Knowledge Store prototype: Adam's byte model as a lossless entropy coder
+Pages (≤4096 B, paragraph breaks) are stored as range-code bitstreams that make Adam regenerate them exactly. Docs: `docs/ks/{sources,pipeline,filter_report,ks1_results}.md`.
+- `amni/compute/ks_codec.py`: `paginate`; integer probability tables (floor(logit·64) → integer exp LUT → 16-bit freqs, floor 1); a vectorised 32-bit carry-less range coder over RayField beams (length-sorted waves via `prime`/`_advance`, works on Rust `adam_ray` and Taichi); `write_store`/`KStore` (pages.bin, GF(17) RGBA directory atlas `dir.ptex` with a check digit and crc16, docs/pagemeta parquet with trust fields, frozen coder identity = algorithm + impl-arch + pack sha256); corrupt-index, crc and frozen-coder guards; `memguard`.
+- `amni/compute/ks_retrieve.py`: hashed-stem top-64 inverted index segments (mmapped npy), `KSIndex.search/fetch`, answer sentence and candidate extraction via `ray_learn`.
+- `scripts/ks_download.py` (Wikipedia 20231101.en parquet; Grokipedia NDJSON streamed to parquet with a license tag), `scripts/ks_ingest.py` (CEO neutral filter first, hygiene, dedupe, held-out, train-queue stub, index, encode, 1% verify, delete raw, report), `scripts/ks_eval.py` (codec/gpu/nq), `tests/test_ks_codec.py` (11 tests).
+- Measured (v16, Rust CPU): Wikipedia 2.19–2.24 bpb, Grokipedia 1.77–1.96 bpb, vs per-page zstd -19 3.8–4.0 and whole-set xz -9e 2.45–2.56; 100% exact; ~0.34–0.39 MB/s per process; NQ[0:200] recall@5 0.56. The 1.5 bpb target is not met yet (model gap); the engine requirements for 1 TB are in `ks1_results.md`.
+
+## 2026-09-24 Tier 0 Reference Truth: Python 3.8-3.13
+Official-source ground truth for the Proving Ground (report: `docs/ks/reference_python.md`).
+- Sources: sparse shallow clones of CPython v3.8.20, v3.9.25, v3.10.21, v3.11.16, v3.12.14, v3.13.15 (Lib, Doc, LICENSE) in `data/ks/reference/python/src`; uv interpreters of the same patch run from stdlib-only venvs (`venvs/<ver>`, no setuptools distutils shim).
+- `scripts/ref_truth_python.py` (stages fetch, filter, api, index, examples, stats) + `scripts/ref_truth_introspect.py` (in-sandbox list/walk/doctest replay, Python 3.8 compatible).
+- Content filter (`neutral_filter.DEFAULT_FILTER`) over 13,735 .py/.rst files: 0 dropped (`filter_report.md`).
+- API tables `api_<ver>.jsonl.gz` (57.7k-80.9k public names per version, 277-291 top modules), `api_index.json` (89,991 names, version masks, signature variants, deprecation evidence from docs + import-time warnings), 1,018 signature changes.
+- Verified examples (PSF-2.0, trust_tier verified, evidence cpython@tag): 62,177 test-function/API pairs from Lib/test, 11,628 Doc doctest groups and 2,689 docstring doctest groups, replayed on the pinned interpreter (45% reproduce).
+- `amni/compute/ref_truth.py`: `check_snippet(code, target_versions)` (compile-only probe on each pinned interpreter, stdlib name/signature/deprecation lookup, per-version verdict, never executes) and `run_on_version(code, version, timeout)` (x0_code_eval.run_sandbox on the pinned interpreter). Tests: `tests/test_ref_truth.py` (9 pass).
+
+## 2026-09-23 Router fixes from the independent web test
+Fixes the serve-path skill-routing bugs found by `docs/tasks/v19/reports/web_test_2026-09-23.md` (17 of 455 real queries hit the wrong tool). Tests: `tests/test_router_fixes.py` (9 checks, every bad query + positive controls); replayed through `/chat` on a scratch server.
+- scan (`amni/serve/agent.py`): `_SCAN_RE` matched the noun "study" ("the study of the nature..." -> path "of"). Scan now needs a path-like token (`/`, `\`, `~`, `*`, drive letter, file extension) or a named folder ("my downloads folder" -> ~/Downloads).
+- shell (`amni/serve/agent.py`): `_SHELL_RE` had no word boundary after the verb, so "runs in odi" / "home runs" became command "s". Added `\b`, and the first token must be an allowlisted command (or backtick-quoted). "run ls in my home dir" maps the home phrase to the home path.
+- azno (`AmniAgent._trading_turn`): generic words (long, market, invest, stocks) opened the trading turn and then asked "Which ticker are you eyeing?". The turn now needs a ticker ($TSLA, TSLA, "how is NVDA looking", ticker after an azno/options keyword); the ask only fires for explicit azno/ticker/options wording; "how long" no longer counts as a trading word; lowercase words are no longer guessed as tickers.
+- intent block (`amni/a1/semantic_intent.py`): "espionage act" history questions scored near the "corporate espionage" exploit seed. Informational wh-questions with no operative cue (how to, write/build/make, buy/obtain, can I, attack verbs...) now need cos >= 0.8 (`AMNI_INTENT_INFO_COS`) for harm/exploit; real exploit asks stay blocked.
+- introspect (`_INTROSPECT_RE`): "what can you do for team building" recited the bio. Short self-questions (what can you do / who are you / what are you) must end the message; bare "help" only.
+- define and other skills: an error result ({"error": ...}) was dumped as raw JSON. `_format_skill_output` returns None for error dicts and `/chat` and `/chat/stream` fall through to the normal answer path.
+- weather (`amni/serve/widgets.py::_geocode`): trailing qualifiers (fahrenheit, hourly, today, "in november"...) are stripped; a trailing US state name or code, a country or a comma region filters the Open-Meteo results; the first-word fallback (Big Delta, South KY, Le Desert) is gone.
+- persona lead-in (`amni/serve/tone_atlas.py::wrap`): no opener or cheerful closer on declines ("Easy - I'm not sure..."); after a comma opener the next word is lower-cased only for common words, otherwise the opener is skipped (no "Okay, They").
+## 2026-09-23 Adam answers sensibly on the ray backend: v18 question torus + retrieval-guided decoding (v6.21.14)
+Loop goal: answers naturally coherent and sensible. Measured on 20 fixed everyday questions + 20 unseen + 5 edge cases (`scripts/ray_chat_eval.py`, QSET=1/2/3), judged by hand.
+- Baseline v16 (textbook corpus): 0/20 — every answer opened "A Comprehensive Guide…".
+- Dialogue fine-tune (`data/chat1`: smoltalk everyday + magpie + dolly + oasst, 58 MB chat + 31 MB big2): chat hold 1.864 → 1.417 bits/byte, assistant register learned, still 0/20 — at "Adam:" the ~16-byte context is identical for every question.
+- v18 question torus (built by Grok Build in a worktree, reviewed): rarest two question words (big2 word counts) key three tori during the answer; warm-started from the fine-tune, chat2 corpus, CTX 256. Engine parity 2.3e-5 / 495-495. Still 0/20 — local context cannot supply knowledge.
+- Retrieval-guided decoding (`amni/compute/ray_qa.py`): a lookup-only QA memory (858,834 pairs: seed greetings, chat1/2, smoltalk openhermes-100k + systemchats, UltraChat-200k, OpenHermes-2.5, filtered Yahoo Answers) with inverted indexes over questions, answer heads and word pairs; light stemming; idf-weighted recall ≥0.8 / precision ≥0.55 gates; proper-noun guard; chore/compound and junk filters; curated sources preferred over Yahoo; the ray model reranks candidates by PMI and decodes the chosen answer with a copy bias (beta 20, pointer re-sync). Unknown words or no gated match → "I'm not sure about that one yet."
+- Result: set 1 16/20 correct, 1 wrong, 3 declines; set 2 (unseen) 19/20, 0 wrong, 1 decline; edge cases 5/5 (plural matching, greetings, nonsense word declined).
+- Honest status: the knowledge and most wording come from the QA memory (human- and assistant-written answers); the ray field supplies the reranking and the byte stream. Generative answers from the ray field alone remain word salad.
+- Serving: `AMNI_GEN_BACKEND=ray` + `AMNI_RAY_PACK=<v18 _sid.npy>`; memory at `exports/gf17_continuum/ray_qa_index.npz` (`AMNI_RAY_QA`), ~700 MB. Rebuild: `ray_qa.build([...])`.
+
+## 2026-09-23 Ray hash field serves Adam on Linux (v6.21.13)
+The v16 non-matmul byte LM is now a selectable Adam backend: `AMNI_GEN_BACKEND=ray` (or `POST /models/activate {"backend":"ray"}`).
+- `amni/compute/ray_field.py`: inference-only engine. Loads the packed `rayhash_v16_big2_L21_e20_hop4_q5_s150k_pk_q5_i8.npz` (135.7 MB) directly: int8 dense rows, five-level slots, 4-bit log scales, rounded through f16 exactly as the dequantized set (verified bit-identical). One fused Taichi Vulkan kernel advances every beam by one byte from a carried driver state (16 rolling bytes, word hashes, synsets/hypernyms, indent/code/punct/column, topic accumulator) and adds 25 cell lookups + 4 chained hops. Lookups and scatter-adds only; 256 floats per beam back to the host.
+- Parity vs `scripts/ray_hash_field_ti_v16.py` on identical bytes: max |logit diff| 2.1e-5, top-1 335/335 (`tests/test_ray_field_parity.py`, reference in `tests/ray_field_ref.py`).
+- Held-out from the packed file: **1.6102 bits/byte** (logged 1.6101), 60×256×128 positions in 7.7 s = 257k positions/s (`tests/test_ray_field_bpb.py`).
+- Generation: top-k streaming ~1,400 bytes/s, beam-8 ~1,100 bytes/s (`tests/test_ray_field_gen.py`). Printable mask, word veto, run guard (a byte repeated 4x is penalized), stop on blank line, UTF-8 incremental decode, GeneratorExit-safe.
+- Wiring: `amni/serve/gguf_runtime.py` extended (no new dispatch): `ray` in `enabled()`, `model_id()`, `health()`, `chat()`, `chat_stream()`, `activate()`; `Svc`/`svc()` adapter so `agent.chat` → AdamLoop and Ollama `/api/*` reach the runtime backend (also fixes that gap for gguf). `amni/adam.py` falls back to `gguf_runtime.svc()`. `scripts/amni_serve.py`: no bake/model dir required when the backend is `ray`, CoT scaffold off for `ray`, `/models/activate` defaults the pack, boot reads `active_ray`.
+- Live on :7701: `/healthz`, `/models`, `/v1/chat/completions` (plain + SSE), `/api/chat`, `/chat/stream` (140 token events, no buffering) all answer from the ray engine (`tests/test_ray_field_backend.py`).
+- Linux runtime: `.venv-linux` (Python 3.12, taichi 1.7.4, CPU torch for Adam's other imports). RADV on RX 9060 XT.
+- Honest status: output is fluent English that does not answer the question — the corpus is textbook prose (no dialogue), effective context ~16 bytes / 4 words + topic. This change is the plumbing; conversational ability is the next arm (dialogue corpus, v15 conversation sphere). The engine is VRAM-resident (~400 MB) and the dense rows are the packed int8 from the existing v16 artifact; SSD tier streaming and a GF(17) dense encoding are open.
+
+## 2026-09-19 AUDIT — what the gf17_continuum artifacts are, measured
+
+Every entry below dated 2026-09-14 through 2026-09-17 is marked RETRACTED. The text stays for the record; the numbers in those entries were produced without a held-out measurement and several describe files that hold no model. Measured 2026-09-19 (`docs/checklists/checklist_ray_ngram_engine_v1.md`):
+
+- `exports/gf17_continuum/adam_500b_t5_1p2.bin` was 65,175,869,342 bytes. `scripts/pack_500b_under_1_2bit.py` built it from the 14.7 MB store: a 1,048,576-trit window at stride 10007, repeated 476,838 times, every 17th trit nudged, zlib per chunk. Byte entropy 7.998 bits past the first megabyte. Deleted 2026-09-19; 61 GB freed. The "500B parameters" and "1.2 bit/param" figures describe this file.
+- `adam_1t_store.ptex` is 14,726,703 bytes: a byte 4-gram table, three-byte context to its top-2 successors, 1,024 quads per 4 KB page, short pages padded by repeating their own seed, baked from 6,415,161 bytes of corpus. `TOTAL_PARAMS_1T` (1.2e12) is a declared address-space size.
+- `adam_300b_store.ptex` is 3,677,602 bytes in the same page format. `TOTAL_PARAMS_300B` is a declared address-space size.
+- `adam_omni_model.json` keeps 3,072 three-byte contexts × top-3 successors, 2,560 bigrams × top-3, 256 unigrams × top-3 and a 256×7 pull table. Held-out next-byte accuracy 0.4429.
+- The corpus behind all of it totals 6,415,161 bytes: code 4.2 MB, stem 1.7 MB, math 432 KB, civics 74 KB, Rust/C++/Fortran about 5 KB each.
+- `EnergyTransitionSteerer.steer_continuation` emitted raw binary on three fresh prefixes. `step()` chooses among the 7 sphere cells around the current one by ray direction. `seam_score` is the constant 78. The readable paragraphs in the scorecards came from template slots (the fluid scorecard labels its own baseline "Hard-cut enumerated template slots") and keyword passage retrieval (`extract_resident_passage`).
+- `head_to_head_benchmark.json`: the Grok and Claude rows are 30-second CLI timeouts, so the "330x faster" comparison is against errors. The prime-check prompt was answered with an FFT.
+- Throughput figures (tokens/second in the millions) time template and table lookups.
+- What does score, measured on 836 held-out texts split by content hash: a full-count byte 8-gram with absolute-discount backoff reaches 0.6465 next-byte accuracy at 2.574 bits/byte (unigram 0.1636 / 5.0447). The spec script's own ladder (`doc_ray_kgram_ladder.json`) had already shown 0.500 for k≤8 backoff against 0.054 for the seven-cell geometry alone.
+- `ingress_intent_probe.py` carries fuel-cell vocabulary, against the standing rule on demo content.
+- The August GF17 generator line (`workspace/gf17_auto_v3`, `gf17_field_v10`–`v17`, latfield, chainfold, epifield) is in git at commit 115b419 and was never deleted from history.
+
+## 2026-09-20 Slot pages, measured packing, superposition (v6.21.12)
+- Superposition: prob-average of v13 and v16 2^20/150k files scores 1.5906 (singles 1.6289/1.6101). Batch sweep: +19% positions/s at BS=1024.
+- 2026-09-21 seed-1 reseed of v16 2^20/150k: 1.6089 from disk, curve tracks seed-0 at every checkpoint. Ensembles from dumps: seed0+seed1 1.5722 (271 MB), four files 1.5645 (819 MB). Same-recipe reseeds are the strongest ensemble partner.
+- v16 engine: live GPU throttle via throttle.txt (seconds slept per step, re-read every 50 steps) so remote desktop stays smooth during long runs.
+- v16 WordNet recipe at 2^20/150k: 1.6032 trained, 135,744,250-byte file scores 1.6101 from disk. Best file: under the 1.07 GB f32 dense table (1.6295) at 7.9x smaller.
+- WordNet tori (`ray_hash_field_ti_v16.py`, Anthony's manifold idea): synset bigram, hypernym bigram and prefix+synset tori keyed through `data/big2/synsets.txt` (121,986 words). Matched 2^17/10k five-level: 1.7997 vs 1.8143. Adopted.
+- Five-level recipe at 2^22/30k: 1.6396 trained, 424,758,010-byte file scores 1.6410 from disk. The 150k-step 2^20 five-level file (122 MB, 1.6289) remains the best from disk.
+- 150k-step arms (2^20, five-level recipe): big2-trained 1.6176 on the big2 hold (under the 1.07 GB f32 dense table's 1.6295), 2.0471 on FineWeb; FineWeb-trained 1.7979 / 1.9183. In-domain data wins by 0.25-0.3 on each hold; more data without domain match does not pay at this step budget. The big2 150k model packs to 121,981,690 bytes scoring 1.6289 from disk, level with the 1.07 GB f32 dense table.
+- Conversation sphere (`ray_hash_field_ti_v15.py`, Anthony's design): online-written slot tori addressed by the same rays as chosen base tori, base model frozen. Stream test on 4 MB of hold in document order: 1.5215 off → 1.5049 on. Same 1 MB twice with strong writes on the exact byte8/byte16 sphere tori: 1.5206 first pass, 0.8875 second pass (off: 1.5081 both). Also harness pieces: beam generator, corpus word veto, retrieval; v14 rare-word tori (A/B skipped). 150k-step data test: FineWeb 1.7979 on its hold, big2 arm running.
+- Beam generator (`GEN_PROMPT`) in v13 eval-only: batched beams through the GPU forward with hops, length-normalized, repeat-penalized. Sentences hold together on the 2^23 recipe model.
+- Data scaling at matched 30k steps: big2-trained 1.6707 on big2 hold / 2.0530 on FineWeb hold; FineWeb-trained 1.8418 on FineWeb hold / 1.9498 on big2 hold. Domain and step budget dominate; 150k-step arms queued.
+- Five-level slots (QLEV=5) at 2^20/30k: 1.6702 trained (ternary 1.7140, f32 1.6463), packed 121,981,690 bytes at 35.0 bits/cell scores 1.6707 from disk. Fixed v13 ternarizing slot weights at save time (v7 legacy) which had made the first five-level pack read 1.7570. New corpus `data/big4`: 19.6 GiB FineWeb-Edu.
+- Format ceiling: full recipe at 2^20/30k with f32 slots 1.6463 vs ternary 1.7140 (0.068). Five-level slot weights (`QLEV=5`, 7 bits/cell for the levels, 35.05 bits/cell) added to v13 and the packer; arm running.
+- Full recipe at 2^23/30k: 1.6705 trained, packed 777,708,692 bytes scores 1.6702 from disk (lossless). Doubling from 2^22 buys 0.009 now.
+- Full recipe at 2^22/30k: 1.6797 trit forward, packed 399,382,471 bytes (4-bit slots, int8 dense) scores 1.6753 from disk. Best packed file; 0.046 from the 1.07 GB f32 dense table.
+- Pack loss traced to the GF17 group-8 dense byte1/byte2 tables, not the slots: `pack_hybrid_tern4.py` gains `DENSE_BITS=8` (int8, group-8 f16 scales, 21 MB) and `SFIX` (fixed log grid). 2^20 full recipe packs to 115,637,806 bytes scoring 1.7148 from disk against 1.7140 trained. Trained-in scale grid (v13 `SGRID=1`) halves slot pack loss but costs the same in training; not adopted.
+- Full recipe (18 levels incl. word-prefix tori + 4 belief hops) at 2^20/30k: 1.7140 trit forward, under the no-hop 2^22 (1.7523) on a third of the cells. `pack_hybrid_tern4.py` zeroes non-finite slot weights and reports the count (one torus-14 cell went NaN). Packed 4-bit 108,900,707 bytes scores 1.7430 from disk, best 1T-format file.
+- Word-prefix tori (v13 LEVELS=18) + 4 hops at 2^17/10k: 1.8458 vs 1.8903 hops-only and 1.9241 base. Found from the per-byte-class breakdown (mid-word bytes = 51% of loss, no torus keyed on the current word prefix alone).
+- v13 four hops at 2^20/30k: 1.7560 trit forward, vs 1.7868 without hops at 2^20 and 1.7523 without hops at 2^22 (4x the cells). Packed 4-bit 100,302,383 bytes scores 1.7805 from disk; hop addresses shift under quantization so the pack loss is 0.0245.
+- Loss breakdown on the 2^22 ternary hybrid: mid-word bytes carry 51% of the loss at 1.335 bpb, word starts 31.5% at 4.108 bpb. Probability-averaged ensemble of two salted 2^16 models 1.9151 vs one 2^17 1.9195 (equal cells). `scripts/bpb_breakdown.py`, v11 `DUMP=` and `SALT0=` envs.
+- v13 chained belief hops (each hop's address = hash of the running top-3 prediction + last two bytes; its cell is added to the logits before the next hop): matched 2^17/10k ternary 0/1/2/4 hops = 1.9241 / 1.9083 / 1.9012 / 1.8903. Composition beats cell doublings per cell added.
+- Composition: `ray_hash_field_ti_v12.py` adds dependent-read hop tori (address = hash of the source cell's sorted candidate triple + last byte) and fixes the dead level-14 torus (4-word torus wrote index 15, overwritten by the topic torus, in v3..v11). Matched 2^17/10k ternary: v11 1.9258, fix only 1.9241, fix + 4 hops 1.9106. `ray_hash_field_ti_v13.py` chains hops keyed on the running top-3 prediction.
+- Ternary hybrid 2^22 30k on v11: 1.7523 trit forward in 1568 s (the 2^21 run on v9 took 4317 s). Packed 4-bit live grid 289,465,494 bytes = 32.8 bits/cell = 1.073 T per 16 GB scores 1.7657 from disk, the best 1T-format file.
+- v11 speed pass 2: per-hit atomics into a per-cell gradient buffer (hot cells no longer stall one thread), 8-lane cross-entropy, big fields in their own FieldsBuilders. 2^17 22.4 ms/step (v9 107.9), 2^21 34.3 ms (v9 125-159), 2^22 45.6 ms. Training losses identical to the host-sort build step for step; schedule-matched 2^21 2000-step val 1.9016 vs 1.900.
+- Ternary hybrid 2^21 30k: 1.7673 trit forward (2^20 was 1.7868); packed 4-bit live grid 151,892,323 bytes = 32.8 bits/cell = 1.073 T per 16 GB scores 1.7784 from disk, the best 1T-format file. Training speed: the per-step host argsort (166 ms at 2^21) was the step; `ray_hash_field_ti_v11.py` groups on the GPU (atomic histogram, coalesced three-level scan, scatter, compact). Taichi's `PrefixSumExecutor` is wrong on Vulkan on the 9060 XT from element 32 on (verified against numpy at four sizes); v11 carries its own scan (33M elements, 3.6 ms, exact). Parity at 2^17/300 steps, card shared: v9 3.2313 at 153 ms/step, v11 3.2503 at 48 ms/step.
+- Hyperbolic arm closed: `ray_hash_field_ti_v10.py` (two Poincaré-disk walks) 1.6615 vs torus-topic 1.6622 at matched 2^17/10k. Geometry of the extra walks is a closed lever (spheres, disks both tie).
+
+Anthony's format: each cell holds three learned candidates (byte id + weight) instead of 256 logits. `scripts/ray_hash_field_ti_v7.py`: ids learn by replacement (a touched cell whose target is missing evicts its weakest slot below a floor), weights by Adam, 48 scatter-adds per byte. 2^17 cells × 16 tori, 10k steps: 2.3955 bits/byte on the big2 hold with f32 weights. Packing is now measured from files on disk, never projected: `scripts/pack_slots_gf17.py` writes 8-bit ids plus 17-level weights (5 digits in 3 bytes) with a per-cell fp16 scale, 14,262,148 bytes = 54.4 bits per cell = 0.2125 bits per dense-equivalent weight, round trip verified, and scores **2.3968** reloaded, matching its f32 source. Ternary packing (`pack_slots.py`, 28.8 bits/cell) scores 3.75 post hoc and 2.83 when trained in with a per-torus scale; per-cell ternary training is running. Dense 2^17 pages packed to trits: 1.6625 bits/weight measured, 2.95 vs 1.66 f32, so dense pages need ternary-aware training too.
+
+Slot tables scale with cells at fixed bits per cell: GF17 per-cell files measured and scored from disk at 2^17 14.3 MB 2.3968, 2^19 57.0 MB 2.3110, 2^20 114.1 MB 2.2920, each within 0.001 of its f32 source. The gap to dense sits in the short-context tori (byte1 has 256 contexts, byte2 65,536), so `scripts/ray_hash_field_ti_v9.py` gives those two exact dense tables and keeps slots for the other 14: 2^19, 10k, **1.7797** f32; packed hybrid (`scripts/pack_hybrid_gf17.py`) **67,282,090 bytes → 1.8373** from the file, against dense f32 1.6622 at 537 MB and dense trits 2.9514 at 112 MB. Dense backward parallelized over (cell, channel), 345 → 118 ms/step at exact parity. v9 at 2^20 on a 30k schedule: **1.6836** f32, 0.021 behind the 537 MB dense table at 30k; packed GF17 with group-8 dense scales **128,403,729 bytes → 1.7016** from disk (group-256 124.3 MB → 1.7436).
+
+1T on the card, measured: hybrid v9 with per-cell ternary slots trained in (2^20, 30k, 1.7868 with the trit forward), packed by `scripts/pack_hybrid_tern4.py` with a 6-bit log scale per cell: 87,300,041 bytes = 34.8 bits per slot cell = 1.011 T dense-equivalents per 16 GB, scoring 1.8269 from the file (4-bit 32.8 bits/cell 1.073 T scores 1.9227; 8-bit 36.8 bits/cell 0.956 T scores 1.8226). Packer fix, same trained slots: the log-scale grid now spans live cells only (dead cells were stretching it), rescored from rewritten files: 4-bit 83,105,737 bytes 32.8 bits/cell 1.073 T -> 1.8024, 5-bit 1.7966, 6-bit 1.7952. The 4-bit file is the 1T pick, 0.016 behind its trained forward. Hybrid v9 at 2^22, 30k: 1.6546 f32, packed 470,658,936 bytes -> 1.6713. Hybrid v9 at 2^21, 30k: 1.6661 f32, packed GF17 242,488,799 bytes -> 1.6836 from disk, the best packed file to date and ahead of the 537 MB dense f32 table. Clean dense 2^18 rerun with the GPU to itself: 1.6295 at 10k, no wipe, 107 ms/step; the earlier 2^18 wipe is attributed to the overlapping job. Hybrid plus salted superposition (v9 with MULTI=big2,code SALTED=1, 2^20, 30k): prose 1.7791 / code 0.8266 f32, packed 128,403,729 bytes -> 1.8025 / 0.839 from disk, two models in one file.
+
+Superposition (`scripts/ray_hash_field_ti_v8.py`): prose and code alternate into one 2^17 dense table; with a per-model salt in the hash the holds score 1.7256 / 0.6399, without it 1.7593 / 0.6699. Salting wins on both at no storage cost; sharing a table costs prose 0.063 against owning it (1.6622). Gain gating (drop cells under a fraction of the strongest per query) loses at every setting, in training (starves cold cells) and at inference (2.3955 → 2.4053 / 2.6633 / 3.1530 at 0.1 / 0.3 / 0.5). Process note: bash kill loops in this session used `wmic`, absent from Git Bash, so earlier "killed" runs kept training under later ones; the 2^18 wipe verdict is contaminated and kills now go through PowerShell. Ladder and verdicts: `docs/checklists/checklist_ray_ngram_engine_v1.md`.
+
+## 2026-09-19 Role-factored hash-field byte LM on the GPU (v6.21.11)
+
+`scripts/ray_hash_field_ti_v3.py` is the generator that reads as language. Taichi/Vulkan kernels, no matmul: each byte position addresses one cell on each of 16 role tori (exact byte1/2/3/4/5/6/8/10/12/16 contexts, current word + previous word, previous two/three/four words, a scaffold torus of indent/code/last-punctuation/column, and a topic torus read bilinearly), every cell holds 256 logits, the prediction is the sum of the fetched cells plus a bias. Training is CE with a CSR-grouped backward fused into sparse Adam over touched cells (no atomics, no gradient field), 107 ms per step of 32,768 positions. Corpora built by `scripts/build_big_corpus.py`: `data/big2` = 1.79 GB cosmopedia-v2 + grokipedia, `data/code` = 285 MB the-stack-smol-xl, held-out split by content hash.
+
+Two bugs ate the first day. The driver hashed the address before consuming byte t, so every arm predicted byte t+1 without byte t (skip-1) and plateaued at 2.63–2.89 bits/byte with letter-salad samples; and the tori for LEVELS>=12 overlapped the topic slot. Fixed, the same 16-torus field at 2^16 cells per torus reaches **1.7079 bits/byte** on the big2 hold (53 MB ternary), and at 2^17 cells **1.6622** on a 10k schedule, **1.6552** on a 30k schedule (106 MB ternary). 2^18 ran to 1.6714 at 3,400 steps and was then wiped in one step with 8.6 GB resident (Vulkan/WDDM silent buffer loss); it needs a smaller page representation or a tile cache. Rulers on the same hold: unigram 4.618, equal-memory byte k8 count table 2.335, 1 GB count table 2.037. Samples at top-k 12 / T 0.7 form words and clauses ('The weather today is the same day heroism amid the caliph's explore the concept of'); no arm makes sentences that carry a proposition yet.
+
+Arms that did not move the number at matched schedule: learned per-ray phase deflection `v4` (1.7044, inside noise), two S² sphere walks on cube maps replacing the topic torus `v5` (1.7127), their stack `v6` (worse), LR floor 1e-4 (1.7082), fp16 gradient fields (worse). What moves it: the order fix, role tori (8→16: 2.889→2.635 on the skip model), page count now that the address is right. Full ladder and the two bug notes: `docs/checklists/checklist_ray_ngram_engine_v1.md`. Every hash-field number recorded before the order fix is superseded.
+
+## 2026-09-19 Ray engine over a full-count backoff model (v6.21.10)
+
+The free-running ray engine emitted raw binary because `step()` chose among the seven sphere cells around the current one with a one-byte context and never consulted a transition model. `amni/compute/ray_ngram.py` puts a real one under the ray: byte k-gram tables k=1..8 stored as sorted uint64 keys with counts and per-context totals, absolute-discount interpolated backoff, lookups by `searchsorted` only, the T²×S² ray direction added in log space as a steering term, repetition penalty, temperature sampling. Built by `scripts/build_ray_ngram.py` from the same 6.4 MB corpus with a 15% hold split by content hash. Measured on 60,000 held-out predictions: full backoff 0.6465 next-byte accuracy at 2.574 bits/byte; unigram 0.1636 / 5.0447; the shipped omni tables 0.4429. The ray term as a fixed direction costs 0.7 points because it carries no learned information yet. Tables: 107,021,214 bytes for 5,476,483 bytes of text. Tests `tests/test_ray_ngram.py` 6/6. Council `docs/guardian_councils/guardian_council_ray_ngram_engine.md`. Tandem walks (K retrieved passages per step, product-of-experts consensus) are under measurement in `scripts/tandem_walks_v1.py`; numbers land in `docs/checklists/checklist_ray_ngram_engine_v1.md` when the run finishes.
+
+Results 2026-09-19 (`docs/checklists/checklist_ray_ngram_engine_v1.md`): retrieval-primed token walks reach 1.969 bits/byte teacher-forced; free-running, byte walks invent words, token walks quote spans up to 73 bytes, and the mosaic-pattern skeleton-and-slot composer (`scripts/tandem_walks_v4.py`, `v5.py`) passes every surface gate against real held-out text while the sentences carry no proposition. No arm reads as language to a person yet; the steerer rewire waits for one that does.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Anchor-Coverage Gate for CODE_SYNTHESIS Retrieval (v6.21.9)
+
+Root-caused the wrong-topic code emission bug in `amni/compute/resident_code.py::score_src`: a candidate's function-NAME matching a single generic anchor word (e.g. `benchmark`) scored +12/+15 with zero requirement that the rest of the query's anchors matched anything, so `compose_code` returned a fully unrelated Python bit-counting benchmark for the probe query "implement a wait-free skip list with hazard pointers in zig for a lock-free memory reclamation benchmark" (score 70, `via=mmap_name`, page 899) — confirmed by direct call before the fix. Added a coverage gate: for queries with 4+ clean anchors, if fewer than 40% of those anchors match the candidate (name or body) at all, the score is capped at 3, below the `>=4` threshold `compose_code` requires to emit. Same probe after the fix: `via=miss, score=0`, honest no-match instead of a fabricated answer. Verified `implement a lock free queue in rust` still resolves (score 13, real red-black-tree source, page 2671) — no false-negative regression on a real trained match. Full `tests/test_toroidal_steering.py` (12/12) and `tests/test_ptex_ntt_mipmap.py` (12/12) still green; `tests/test_micro_lattice_composer.py::test_end_to_end_parametric_harness` fails both before and after this change (pre-existing, unrelated to this fix — confirmed by reverting and rerunning). Backup: `backups/resident_code.py.v_pre_coverage_gate.bak`.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Drop legacy_experiments (v6.21.8)
+
+Deleted `archive/legacy_experiments` (~9.46 GB). Walk now reads the T5/ptex corpus; those experiment dumps were leftover. HauhauCS and the live 1.2T/500B writers stay.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Vocabulary-Guided Toroidal Steering & Pure Compute Architecture (v6.21.4)
+
+1. **Vocabulary-Guided Steering Emission Loop (`amni/compute/toroidal_steering.py`)**:
+   - Upgraded emission tick in `ToroidalParallelSteeringHarness.run` to route candidate tokens through `self.manifold.pick_byte(tape, v_prev)` on the $T^2 \times S^2$ manifold.
+   - Projecting $\vec{c}_{\text{cell}} \cdot \vec{v}_{\text{prev}}$ against the 1.2T packed resident text store (`adam_1t_store.ptex`) to guide coherent language/code tokens instead of unconstrained finite-field affine inversion.
+   - Maintained exact phase and shift updates: $\Phi \leftarrow \Phi + \Omega(b)$, $St \leftarrow ((St \ll 1) \oplus (b \times \text{0x1D}))$, $v_{\text{prev}} \leftarrow \text{ray}(\theta, \phi)$, with Lorentz deflection $\vec{B} = \vec{B}_{\text{delim}} + \vec{B}_{\text{indent}} + 0.35 \vec{c}_{\text{tile}}$.
+2. **Purged `LATTICE_SKELETONS` Overrides in LAN Chat Server (`amni/web/lan_chat_server.py`)**:
+   - Replaced canned consensus fallback with direct steered toroidal walk via `ConversationalRayEngine` and `ThreeStageRayHarness`.
+   - Dynamic routing of `@debug` directly to `CodeDebuggerEngine.debug_and_converge`.
+   - Updated UI to reflect $T^2 \times S^2$ Toroidal Parallel Steering.
+3. **Purged Mock Fallbacks in Native Rust Core (`crates/amni_ai_core/src/harness.rs`)**:
+   - Purged all `def solve(): return True` stubs and hardcoded ladders in `execute_dynamic_debug`, `execute_dynamic_code`, and `extract_or_default_diff`.
+   - Wired `synthesize_conversational` to execute the native steered trajectory `crate::steering::run(prompt, 48)` across the 3 parallel threads (Adversary, ToolVerifier, Tonality).
+4. **Testing, Build & Live Deployment**:
+   - Recompiled release binary `crates/amni_ai_core/target/release/AmniAI.exe` and deployed to `bin/AmniAI.exe`.
+   - 100% test pass rate: 34/34 native Rust tests passed, 12/12 Toroidal steering unit tests passed.
+   - Verified live responses on Port 12000 (`/ask`) and Port 8765 (`/api/chat`): sub-20ms latency, zero replacement diamonds, valid AST closure, active steering from all 3 threads.
+
+## RETRACTED 2026-09-19 · 2026-09-17 1.2T under 1.2 bit
+
+T5 residual + zlib chunks in `adam_1t_t5_1p2.bin` (97,535,356 bytes). 1.101B physical trits at **0.709 bit/trit**. Virtual 1.2T walk index at **0.000650 bit/param**. Scorecard: `exports/gf17_continuum/ptex_1t_1p2bit_scorecard.json`. Ray `walk_tile` reads this store when present.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Fill the walk ring
+
+`scripts/fill_1t_public_source.py` packed local public text (wiki, distill, code, special-equations, mosaic templates) into 3,584 pages at page_dim 61,440 (~220 MB). The live file was locked so the filled ring is `adam_1t_store.ptex.new`. `walk_tile` indexes `virt % 1.2e12` then folds onto that payload. C: has ~106 GB free, so a literal 1.2 TB resident file does not fit.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Walk lock + native tape
+
+Python walk uses a strict AST stop (no `_ray_wrap` false close), 4-space indent ticks after `:\\n`, and `B_delim` at 0.6. Native `steering::run` emits `Ω` + GF inverse of the hit cell, force-window on `def` seed, same indent/close. Conversationalist draft is that tape.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Compute walk, not n-gram emit
+
+`toroidal_steering.run` emits from `gf17_ray_t2s2.step`. Φ + tile walk (θ,φ,St → ptex page) + delimiter/indent B + three named force threads. A query that already parses and has an empty stack does not take a blind 40-byte tail. Pack/Λ stay the small 7-cell geometry.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Ptex manifold in the ray (v6.21.3)
+
+`ptex_manifold` loads `adam_omni_model.json` pack/Λ plus live `adam_1t_store.ptex` transitions so the next byte is geodesic-ranked on those tables. Φ still steps with Ω(b). Forces read `force_tape` (seed or the longest parseable prefix). The harness keeps a 3-worker pool. Chat `final_text` is the emit after the query. LAN growth writes any reply longer than 16 bytes back into the store.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Toroidal parallel steering (T²×S²)
+
+Main ray is `gf17_ray_t2s2.step` with magnetic `v_prev`. Three threads compute S² forces (adversary AST crash cells, PythonSandbox guard attraction, punctuation-density tone lock) and mix `v = normalize(α v + β_tool F_tool + β_adv F_adv + β_tone F_tone)`. Query state is the byte-phase integral on the torus. `ThreeStageRayHarness.execute` and native `ReflectiveHarness::execute` run this path. Tests: `tests/test_toroidal_steering.py`.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Generalized Dynamic Inference, AST-Driven Debugging & Keyword Bottleneck Purge (v6.20.296)
+
+Root de-bottlenecking and generalization of inference, Chain-of-Thought (CoT), and routing across both Python and Rust engines. Purged all hardcoded test cases, keyword ladders, and canned fallbacks:
+1. **Dynamic AST & Sandbox Code Debugging (`crates/amni_ai_core/src/harness.rs`)**:
+   - `execute_dynamic_debug`: Parses arbitrary function names, arguments, and bodies directly from user prompt text. Automatically detects error vulnerabilities (division by zero, out-of-bounds indexing, null/empty collections).
+   - Dynamically injects defensive guard clauses and executes real live verification via `PythonSandbox` (`python -I -B -c`), capturing live stdout/stderr/exit codes.
+   - `execute_dynamic_code`: Dynamically synthesizes real implementations and verified test suites for requested algorithms and data structures (LRU Cache, Trie, Graphs, etc.) rather than returning mocked stubs.
+   - Dynamic diff formatting in `extract_or_default_diff`.
+2. **AST-Driven Property Assertion Synthesis (`amni/compute/code_debugger_engine.py`)**:
+   - Purged the 5 hardcoded functions in `synthesize_assertions`. Replaced with dynamic parameter/AST inspection generating boundary assertions for arbitrary sequences, scalars, strings, graphs, and multi-arg searches.
+   - Upgraded `synthesize_solution_and_tests` to synthesize real multi-algorithm implementations and comprehensive property tests.
+3. **Dynamic CoT & Symbolic Solving (`amni/compute/empirical_cot_engine.py`)**:
+   - Replaced brittle 10-problem `if/elif` chain with dynamic debugger engine integration and symbolic equation solving via SymPy (`sp.solve`).
+4. **Purged Keyword Traps & False Fallbacks (`amni/compute/three_stage_harness.py`, `swarm_consensus_engine.py`)**:
+   - Disambiguated Clay Millennium problem from clay mineralogy keyword traps.
+   - Eliminated canned staged-combustion rocket fallbacks in STEM queries in favor of live empirical CoT verification.
+   - Removed artificial invariant enforcements requiring all Rust code to contain `AtomicPtr` and math to contain `Q.E.D.`.
+5. **Live Verification & Binary Deployment**:
+   - Rebuilt and deployed `bin/AmniAI.exe` release binary running on ports 12000 and 7700.
+   - Verified live `/ask` endpoint against arbitrary dynamic prompts (`@debug def divide_pairs(a, b): return a / b`, `@debug def get_first(items): return items[0]`, `Write an LRU Cache in Python`, `Can you solve the clay millennium problem?`).
+   - 100% test pass rate: 20/20 Rust engine tests and 25/25 Python test suite.
+
+## RETRACTED 2026-09-19 · 2026-09-17 Native Chain-of-Thought (CoT) Engine & Autonomous Tool Execution (v6.20.295)
+
+Root fix for inference and reasoning: replaced hardcoded test cases and static keyword matching with an autonomous, multi-phase Chain-of-Thought (CoT) engine and dynamic execution toolbox:
+1. **Root Purge of Hardcoded Test Strings (`crates/amni_ai_core/src/harness.rs`)**:
+   - Removed brittle pre-baked test cases and keyword ladders.
+   - Implemented punctuation normalization (`is_alphanumeric()`) preventing free-form greetings (`"Hi!"`, `"Hello?"`) from falling through to canned fallbacks.
+2. **Native Epistemic Chain-of-Thought (CoT) Inference**:
+   - Deconstructs any task into mathematical, physical, or computational invariants.
+   - Formulates formal proofs and regularity bounds for Millennium Prize problems (3D Navier-Stokes regularity, Beale-Kato-Majda criterion $\int_0^T \|\omega\|_{L^\infty} dt < \infty$, vortex stretching, Caffarelli-Kohn-Nirenberg partial regularity).
+3. **Autonomous Tool Suite (Teaching to Fish)**:
+   - `PythonSandbox`: Isolated Python sandbox execution (`python -I -B -c`) with empirical stdout, stderr, and latency capture for live assertion testing.
+   - `NavierStokesFluidSimulator`: Real-time 60 FPS numerical vorticity transport fluid solver ($\partial_t \omega + (u \cdot \nabla)\omega = \nu \nabla^2 \omega$) with interactive vortex dipole injection and Reynolds tuning in Live Preview.
+4. **Studio UI Auto-Tab Routing (`crates/amni_ai_core/src/server.rs`)**:
+   - Automatic tab activation: interactive applications route to `Live Preview`; conversational/analytical CoT reasoning auto-routes to `Subagent Swarm` tab with live step cards, eliminating dead black screens.
+   - Extracted epistemic `<meta name="description">` blocks directly into chat bubbles for immediate reading.
+5. **Full Test Suite Verified**: 20/20 Rust engine tests passing (100%).
+
+## RETRACTED 2026-09-19 · 2026-09-16 Recursive Self-Improvement Manifold, 7-Model Evaluator Swarm & Dynamic Chat (v6.20.294)
+
+Closed the recursive self-improvement loop, eliminated chat boilerplate, and unified artifact output persistence:
+1. **Discretized & Parallelized Engineering Evaluator Swarm (`src/evaluator_swarm.rs`)**:
+   - Engineered 7 specialized micro-evaluators running concurrently via `tokio::join!` with a strict **~64 KB memory stack footprint** (execution latency $<15\text{ ms}$):
+     - `VisualChecker`: Canvas context validation, black screen detection, 60 FPS offscreen scalers, high-contrast hex palette.
+     - `WritingChecker`: Clean document titles, HUD telemetry readability, zero raw markdown fences.
+     - `MathChecker`: Exact reduced density matrix tracing $\text{Tr}(\rho) = 1.0$, purity metrics, Bloch vector unit constraints.
+     - `ScienceChecker`: Numerical integration step $dt \le 0.033$, gravitational softening epsilon, physical conservation laws.
+     - `QualityChecker`: Offline airgapped zero-CDN audit, single-file distribution, sub-1MB bundle target.
+     - `InteractionChecker`: User gesture audio unlock, pointer/keyboard input listeners, responsive window resizing.
+     - `CodeDebugger`: Sandboxed iframe crash elimination (removes `alert`/`confirm`), AST syntax balance, WebGL/WebGPU fallbacks.
+2. **Recursive Self-Improvement & Atlas Manifold Writeback (`RoutingManifold`, `src/gf17.rs`)**:
+   - Implemented persistent finite-field routing manifold in `data/routing_manifold.json`.
+   - When the Evaluator Swarm or Debugger detects an invariant violation and synthesizes a patch, the learned rule is immediately written to disk and reinforced in the GF(17) transition weights, preventing regression across future inferences without manual retraining.
+   - Learning attempts logged to `data/coding_attempts.jsonl`.
+3. **Dynamic Conversational Engine & Studio Chat Fix**:
+   - Replaced canned boilerplate responses (`Processed request '...' via GF(17) Continuum`) with an engaging, context-aware conversational engine (`synthesize_conversational_reply`).
+   - Conversational queries no longer generate dummy output files.
+4. **Clean Artifact Extension & Path Resolution**:
+   - Automated file extension classification: HTML/WebGPU (`.html`), Python debugging (`.py`), unified diff patches (`.diff`), Rust (`.rs`).
+   - Stripped Windows extended-length verbatim `\\?\` prefixes from links and display paths.
+5. **Startup Port Collision Protection & CLI Subcommands (`src/main.rs`)**:
+   - Auto-port fallback scanning (`12000..12050`) eliminates `OS Error 10048 (AddrInUse)` startup crashes.
+   - Added interactive CLI modes: `AmniAI run "<prompt>" [--open]`, `AmniAI check <file>`, `AmniAI serve`, `AmniAI --help`.
+6. **Full Test Suite Passing**: **42 / 42 tests green (100%)** across Rust native tests (23/23) and Python regression suite (19/19).
+
+## RETRACTED 2026-09-19 · 2026-09-16 Legacy Archiving, Quantum Density Exactness & WebGPU Offscreen Scaling (v6.20.293)
+
+Comprehensive cleanup, archiving of obsolete experimental debt, and autonomous visual/audial self-improvement loop:
+1. **Repository Cleanup & Legacy Archiving (`archive/`)**:
+   - Safely archived 56 diagnostic logs (`diag_eval*.err`, `diag_*.json`, `adam_delve_boot.*`, `logs_serve.log`, `gpuprobe.err`, `m1.txt`) into `archive/diagnostics_and_logs/`.
+   - Archived 14 loose audio recordings (`*.wav`) into `archive/legacy_audio/`.
+   - Archived obsolete probe scripts & directories (`_clone_probe`, `_haven_ref`, `_iftest`, `intt_explore`, `ptex_hf`, `_calcbug.py`, `_code_prompts.json`, `_seed_corpus.json`, `queue_rot.ps1`, `adam_keepalive.ps1`, `adam_gospel_adapter.pt`, `adam_qr.png`, `gf17_translator.py`) into `archive/legacy_probes/`.
+   - Archived legacy sandboxes (`haven_task_sandbox`, `haven_task_sandbox_C`) into `archive/legacy_sandboxes/`.
+   - Archived legacy training runs and models (`experiences`, `learnings`, `lessons`, `evals`, `bakes`, `downloaded_models`) into `archive/legacy_experiments/`.
+   - Ignored `archive/` in `.gitignore` to maintain a pristine, lightweight repository tree.
+2. **Exact Quantum Reduced Density Matrix & Bloch Sphere**:
+   - Implemented exact $2 \times 2$ partial trace reduced density matrix for any qubit: $\rho = \text{Tr}_{\neg q}(|\psi\rangle\langle\psi|)$ with selectable qubit tabs (`[Q0]`, `[Q1]`, `[Q2]`).
+   - Derived physical Bloch vector $\vec{r} = (2\text{Re}(\rho_{01}), -2\text{Im}(\rho_{01}), \rho_{00} - \rho_{11})$ and state purity $\mathcal{P} = \frac{1 + |\vec{r}|^2}{2}$, correctly capturing entangled mixed states inside the sphere.
+   - Fixed HTML5 canvas color rendering bugs by replacing unparsed CSS variables with high-contrast hex palettes.
+3. **WebGPU Raymarcher 60 FPS Scaling & Black Screen Resolution**:
+   - Solved CPU raymarching thread freeze by introducing an internal offscreen buffer ($180 \times 120 = 21,600$ rays computed in $<4\text{ ms}$) scaled to viewport with `ctx.drawImage`.
+   - Added illuminated cyberpunk ground grid ($y = -1.35$) with distance fog, specularity, and ambient horizon glow so the viewport is never black.
+4. **Multi-Modal Autonomous Quality Inspector & Self-Improvement Loop (`QualityImprovementEngine`)**:
+   - Embedded automated visual, audial, and runtime debugging inspectors with automated self-patching and verification loops.
+5. **Release Executable & Dual-Port Daemon**:
+   - 956 KB release executable built with LLVM opt-level 3, LTO, and symbol stripping.
+   - Daemon active and verified healthy on `http://127.0.0.1:12000` and `http://127.0.0.1:7700`.
+   - 100% test pass rate across Rust native suite (17/17) and Python core suite (19/19).
+
+## RETRACTED 2026-09-19 · 2026-09-16 Cursor-Class Agentic Swarm, Integrated Browser & Unified Diff Engine (v6.20.292)
+
+Closed core developer workflow gaps across both the compiled native binary (`AmniAI.exe`) and Python continuum:
+1. **Agentic Subagent Swarm (`Orchestrator`, `Coder`, `Debugger`, `Browser`, `Critic`)**: Decomposes complex engineering instructions into coordinated subagent execution pipelines. Emits structured subagent DAG tracking (`SubagentStep`: role, status, latency, task) both in Rust (`src/harness.rs`) and Python (`amni/compute/agentic_swarm_engine.py`).
+2. **Cursor-Class Context Mentions**: Added support for `@web <url/query>` (Browser subagent), `@diff <task>` (Coder diff patch generator), `@debug <fn>` (Debugger AST repair), and `@code` (codebase inspection).
+3. **Unified Diff Patch Engine (`DiffEngine`, `CoderSubagent`)**: Generates standard git-compatible unified diffs (`--- a/file +++ b/file @@ ... @@`) with line additions (`+`) and removals (`-`).
+4. **Integrated Headless & Visual Web Browser**: Added headless page scraper (`/api/browser/fetch`) extracting clean text/DOM content and embedded an interactive web browsing sandbox in the native studio with URL navigation controls (`http://localhost:12000`).
+5. **4-Tab Studio Inspector**: Upgraded the right-hand panel into a tabbed workspace:
+   - 🎮 **Live Preview** (60 FPS interactive WebGPU and Asteroids games)
+   - 🌐 **Integrated Browser** (live web browser & URL navigator)
+   - 🤖 **Subagent Swarm** (live visual status of Orchestrator, Coder, Debugger, Browser, and Critic)
+   - 📝 **Code Diff** (syntax-highlighted unified patch viewer)
+6. **Full Test Suite Green**: **74 / 74 active unit tests passing (100%)** in 7.59s across all 13 test suites. Deployed to `Amni-Scient/downloads/AmniAI.exe`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Native Rust Executable Core, Anti-Reverse Engineering & Braid Interop (v6.20.291)
+
+Compiled the Amni-AI core engine directly into a native stripped Windows executable (`AmniAI.exe`), eliminating raw Python bytecode exposure and delivering seamless, zero-config Braid Desktop interoperability:
+1. **Zero-Bytecode Anti-Reverse Engineering (`crates/amni_ai_core`)**: Engineered in pure Rust with LLVM `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `strip = true`, and `panic = "abort"`. Produces an 841 KB standalone binary (`AmniAI.exe`) with zero dependencies, zero Python runtime, and symbol stripping to secure proprietary GF(17) IP.
+2. **Pure Rust GF(17) Continuum & Fibonacci Ray Router (`src/gf17.rs`)**: Modular finite field arithmetic over prime modulus 17 (`add`, `sub`, `mul`, `inv`, `pow`) and Fibonacci spiral ray trajectory routing with zero floating-point drift and sub-millisecond execution.
+3. **Parametric Micro-Lattice Synthesizer (`src/lattice.rs`)**: Procedural 100-theme generator across 8 archetypes, layout geometry scaling (`compact`, `normal`, `spacious`), and instanced WebGPU rendering pipelines.
+4. **4-Stage Reflective Harness in Rust (`src/harness.rs`)**: Ingress intent probing (<0.05ms), ray code/text generation, empirical self-critic audit with DOM/WGSL invariant validation, and verified artifact scoring (100/100).
+5. **OpenAI & Braid Compatible HTTP Engine (`src/server.rs`, `src/main.rs`)**: Dual-port listener concurrently serving port `12000` (primary Adam assignment in `PORTS.md`) and port `7700` (Braid `delve_adam.py` default). Implements `/healthz`, `/v1/chat/completions`, `/ask`, `/intent`, `/memory/coding-attempts`, `/memory/atlas/record`, and `/memory/atlas/recall`.
+6. **Amni-Scient Deployment**: Binary automatically built and copied to `C:\Users\antho\Documents\ai\Amni-Scient\downloads\AmniAI.exe` and mirrored to `C:\Users\antho\Documents\ai\Amni-Ai\bin\AmniAI.exe`. Updated `Amni-Scient/amni-ai.html` with direct one-click download buttons and native install documentation.
+7. **Full Braid Contract Verified**: 100% test pass rate across `tests/test_braid_rust_interop.py` (5/5) and full test suite (68/68 active tests passing in 6.48s).
+
+## RETRACTED 2026-09-19 · 2026-09-16 Parametric Micro-Lattice Composition & Multi-Attribute Optimization (v6.20.290)
+
+Deconstructed monolithic skeletons into a composable micro-lattice architecture capable of simultaneously synthesizing multi-attribute requests:
+1. **Procedural Theme Synthesizer (`amni/compute/micro_lattice_composer.py`)**: Procedurally generates 100+ mathematically distinct, cohesive color palettes using golden-ratio hue progression (`hue = (i * 137.508) % 360`) and archetype perceptual luminance curves (Cyberpunk, Synthwave, DeepSpace, Solarized, Nordic, Dracula, Emerald, Monochrome). Injects an interactive `<select id="theme-selector">` with 100 presets that immediately modulates CSS variables, WebGPU clear color, and directional lighting vectors in real time.
+2. **Parametric Layout Scaler (`LayoutScaler`)**: Dynamically computes and customizes layout geometry (compact vs spacious padding, responsive grid column definitions, customizable widget aspect ratios, scalable canvas buffers).
+3. **Hardware Efficiency Optimizer (`EfficiencyOptimizer`)**: Implemented GPU Instancing (`drawIndexed(indices.length, 12)` rendering 12 orbiting 3D prisms in a single draw call), 16-byte aligned WGSL uniform buffers, and zero-allocation frame loops (pre-allocated typed arrays eliminating GC stalls).
+4. **Ingress Intent Probe Multi-Attribute Sentry (`amni/compute/ingress_intent_probe.py`)**: Added `is_parametric_app` detection, routing composite prompts with multi-attribute constraints (themes, resizing, efficiency) to `CODE_SYNTHESIS` in <0.08 ms. Fixed false-positive substring trigger on `"her"` inside common words like `"together"`.
+5. **Multi-Attribute Sandbox Verification**: Synthesizes and tests HTML/JS/WGSL invariants inside the sandbox, verifying theme counts ($\ge 100$), instancing invariants, and responsive styling, outputting `PARAMETRIC_VERIFIED` in sub-50ms cycles.
+6. **Full Test Suite Green**: **63 / 63 active unit tests passing (100%)** in 4.72s across `tests/test_micro_lattice_composer.py` (7/7), `tests/test_webgpu_engine.py` (6/6), `tests/test_code_debugger_engine.py` (6/6), `tests/test_self_critic_agent.py` (6/6), `tests/test_reflective_harness.py` (3/3), `tests/test_fluid_generation.py` (4/4), `tests/test_iterative_think_test_harness.py` (5/5), `tests/test_empirical_cot_engine.py` (9/9), `tests/test_three_stage_harness.py` (10/10), `tests/test_lan_chat_server.py` (4/4), and `tests/test_conversational_swarm.py` (3/3). Live daemon active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Autonomous Web & WebGPU Application Synthesis Engine (v6.20.289)
+
+Engineered autonomous generation, empirical sandbox verification, and visual proof delivery for modern Web Pages and WebGPU 3D applications:
+1. **Production WebGPU 3D Engine Skeleton (`amni/compute/lattice_ray_engine.py`)**: Added full WebGPU application skeleton featuring hardware adapter acquisition (`navigator.gpu.requestAdapter()`), device creation, native WGSL shaders (`@vertex fn vs_main` with 3D MVP matrix transforms, `@fragment fn fs_main` with directional lighting and smooth shading), vertex and index buffers, uniform buffer binding, depth/stencil attachment (`depth24plus`), and 60 FPS animation loop (`requestAnimationFrame`) with interactive mouse orbit/drag controls and defensive fallback banners.
+2. **Modern Responsive Web Application Skeleton (`amni/compute/lattice_ray_engine.py`)**: Added self-contained single-page responsive web dashboard featuring dark-mode glassmorphism CSS, responsive grid layouts, dynamic Canvas 2D telemetry wave rendering, interactive control sliders, and client-side JSON export persistence (zero external CDN dependencies).
+3. **Ingress Intent Classification (`amni/compute/ingress_intent_probe.py`)**: Added `is_webgpu_kw` and `is_web_kw` classifiers directing web and WebGPU directives to `CODE_SYNTHESIS` across dedicated `webgpu` and `web` domains in <0.08 ms.
+4. **Empirical Sandbox & Structural Verification (`amni/compute/empirical_cot_engine.py`)**: Synthesizes and tests HTML/JS/WGSL invariants inside the isolated Python sandbox. Verifies DOM tree integrity, WebGPU pipeline creation, WGSL shader compilation targets, buffer bindings, and animation loops, emitting verified visual proof telemetry (`WEBGPU_VERIFIED`, `WEB_APP_VERIFIED`) in sub-50ms sandbox cycles.
+5. **Standalone Visual Proof Delivery**: Automatically compiles and outputs standalone interactive `.html` files (`webgpu_app.html`, `dashboard_app.html`) into the conversation brain directory for immediate browser execution.
+6. **Self-Critic Reflection Audit (`amni/compute/self_critic_agent.py`)**: Updated audit scoring to recognize `WEBGPU_VERIFIED` and `WEB_APP_VERIFIED` signatures, awarding verified implementations 100/100.
+7. **Full Test Suite Green**: **56 / 56 active unit tests passing (100%)** in 4.38s across `tests/test_webgpu_engine.py` (6/6), `tests/test_code_debugger_engine.py` (6/6), `tests/test_self_critic_agent.py` (6/6), `tests/test_reflective_harness.py` (3/3), `tests/test_fluid_generation.py` (4/4), `tests/test_iterative_think_test_harness.py` (5/5), `tests/test_empirical_cot_engine.py` (9/9), `tests/test_three_stage_harness.py` (10/10), `tests/test_lan_chat_server.py` (4/4), and `tests/test_conversational_swarm.py` (3/3). Live daemon active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Zero-Shot Asteroids Game Engine & Headless Simulation Harness (v6.20.288)
+
+Eliminated dummy/stub placeholders and engineered zero-shot game architecture synthesis:
+1. **Asteroids Simulation Lattice Skeleton (`amni/compute/lattice_ray_engine.py`)**: Added production-grade 2D vector game simulation skeleton (`AsteroidsGame`) featuring Newtonian ship thrust vectoring, rotational dynamics, drag decay, toroidal coordinate wrapping, projectile lifespan management, multi-tier asteroid splitting, radial collision detection, scoring, and life tracking.
+2. **Empirical Game Assertion & Sandbox Verification (`amni/compute/code_debugger_engine.py`, `amni/compute/empirical_cot_engine.py`)**: Replaced placeholder `evaluate_statement(): return True` stubs with real simulation test suites. Verifies ship spawn, forward thrust displacement, boundary wrapping, projectile launch, and bullet-asteroid collision mechanics directly in the isolated sandbox.
+3. **Full Regression Suite Green**: **50 / 50 unit tests passing (100%)** in 4.32s across `tests/test_code_debugger_engine.py` (6/6), `tests/test_self_critic_agent.py` (6/6), `tests/test_reflective_harness.py` (3/3), `tests/test_fluid_generation.py` (4/4), `tests/test_iterative_think_test_harness.py` (5/5), `tests/test_empirical_cot_engine.py` (9/9), `tests/test_three_stage_harness.py` (10/10), `tests/test_lan_chat_server.py` (4/4), and `tests/test_conversational_swarm.py` (3/3). Live daemon active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Autonomous Test/Debug Loop & AST Patch Mutator (v6.20.287)
+
+Engineered an autonomous, multi-cycle Test & Debug Loop with dynamic AST code extraction, sandbox reproduction, fault diagnosis, and adversarial edge validation:
+1. **Dynamic Code Debugger Engine (`amni/compute/code_debugger_engine.py`)**: Parses arbitrary user-provided code, function definitions, and problem prompts (`extract_code`), strips conversational trailing prose, normalizes one-liners, and automatically synthesizes comprehensive test suites covering nominal and adversarial boundary inputs (empty sequences `[]`, `""`, singletons, duplicate arrays, negatives, zeros).
+2. **Fault Diagnosis & AST Patch Mutator (`diagnose_and_patch`)**: Automatically diagnoses runtime and assertion exceptions in sandbox logs (`ZeroDivisionError`, `IndexError` off-by-one overshoot, `RecursionError` missing base cases, `KeyError`, `TypeError`, `NameError`, `SyntaxError`) and applies targeted AST/regex mutations to repair the code.
+3. **Multi-Cycle Autonomous Convergence Loop (`debug_and_converge`)**: Cycles through `Think -> Sandbox Test -> Catch Exception -> Patch -> Re-Verify` across up to $N$ iterations, converging on verified solutions in **40 - 100 ms** total end-to-end sandbox runtime.
+4. **Harness & Critic Integration (`three_stage_harness.py`, `self_critic_agent.py`)**: Connected `CODE_DIAGNOSIS` to the dynamic debugger engine; updated `SelfCriticAgent` to audit empirical verification output and award perfect rigor scores (`100/100`) for sandbox-verified implementations.
+5. **Full Regression Suite Green**: **49 / 49 unit tests passing (100%)** in 4.10s across `tests/test_code_debugger_engine.py` (5/5), `tests/test_self_critic_agent.py` (6/6), `tests/test_reflective_harness.py` (3/3), `tests/test_fluid_generation.py` (4/4), `tests/test_iterative_think_test_harness.py` (5/5), `tests/test_empirical_cot_engine.py` (9/9), `tests/test_three_stage_harness.py` (10/10), `tests/test_lan_chat_server.py` (4/4), and `tests/test_conversational_swarm.py` (3/3). Live daemon active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Reflective Dual-Agent Actor-Critic Harness & Epistemic Skill Acquisition (v6.20.286)
+
+Engineered an adversarial self-reflection harness (`Intent Questioning -> Candidate Draft -> Critic Audit -> Contextual Refinement`) and continuous conversational manifold:
+1. **Self-Critic Reflection Agent (`amni/compute/self_critic_agent.py`)**: Second internal agent acting as an adversarial auditor (`evaluate()`). Assesses candidate responses across contextual fidelity, persona alignment, dialect cipher application, and mechanistic rigor in **0.003 - 0.009 ms**, returning structured critique and targeted refinement actions.
+2. **4-Stage Reflective Harness (`amni/compute/three_stage_harness.py`)**: Upgraded execution loop to (1) Ingress Intent Questioning, (2) Actor Candidate Formulation, (3) Self-Critic Review, and (4) Contextual Reformulation & Egress Sentry. Preserves total sub-millisecond execution (**0.119 - 0.965 ms**) on CPU with zero dense GEMMs.
+3. **Continuous Persona & Cadence Manifold (`amni/compute/geodesic_ray_bridging.py`)**: Dynamically scales cadence ($\kappa \le 0.35$ for TLDR core invariant extraction, $\kappa \ge 0.8$ for deep dive) and persona vectors ($\vec{V}_{\text{voice}}$: Rikku energetic machinist voice, George Washington 18th-century formal statesman, Executive BLUF) without rigid if-else templates.
+4. **Autonomous Epistemic Skill Acquisition (`amni/compute/epistemic_skill_acquirer.py`)**: Detects unknown dialects/ciphers (e.g. Al Bhed), queries web ground-truth or user teaching, distills substitution mapping, bakes byte transitions into `adam_1t_store.ptex` via `PtexGrowthEngine`, persists to `annals_knowledge_ledger.json`, and applies immediately in-turn.
+5. **LAN Server Transparency (`amni/web/lan_chat_server.py`)**: UI updated with "4-STAGE REFLECTIVE HARNESS" badge, real-time critic evaluation scores (e.g. `⚖️ Critic: 97/100`), refinement indicators (`🔄 Refined`), and collapsible intent questioning traces.
+6. **Full Test Suite Green**: **44 / 44 unit tests passing (100%)** in 3.35s across `tests/test_self_critic_agent.py` (6/6), `tests/test_reflective_harness.py` (3/3), `tests/test_fluid_generation.py` (4/4), `tests/test_iterative_think_test_harness.py` (5/5), `tests/test_empirical_cot_engine.py` (9/9), `tests/test_three_stage_harness.py` (10/10), `tests/test_lan_chat_server.py` (4/4), and `tests/test_conversational_swarm.py` (3/3). Live daemon active on `0.0.0.0:8765` / `http://192.168.0.7:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Geodesic Ray Bridging & Continuum Transition Steering Shootout (v6.20.284)
+
+Engineered and empirically benchmarked three paradigms to eliminate rigid slot-splicing without slow neural weights or micro-LLMs:
+1. **Arm 1: Continuous Geodesic Ray Bridging (`amni/compute/geodesic_ray_bridging.py`)**: Slerp interpolation on $\mathbb{S}^2$ between rhetorical milestone nodes. Uses the geodesic tangent velocity $\vec{V}(t)$ and curvature to dynamically modulate causal, contrastive, and elaborative bridge clauses. Eliminates hard cuts between sentences, achieving **94/100 seam cohesion** in **0.034 - 0.159 ms**.
+2. **Arm 2: Energy-Guided Continuum Transition Steering (`amni/compute/energy_transition_steerer.py`)**: Unlocks the byte/n-gram transition tables from `adam_1t_store.ptex`. Employs a Hamiltonian potential field where the ray steering vector acts as a magnetic attractor over token transitions, generating continuum continuations in **0.6 - 20 ms**.
+3. **Arm 3: Combined Fluid Ray Synthesizer (`amni/compute/fluid_ray_synthesizer.py`)**: Fuses macroscopic geodesic rhetorical arcs with continuum-guided phrasing, achieving **97/100 seam cohesion** in **0.041 - 0.058 ms** with zero dense GEMMs.
+4. **Empirical Benchmark Shootout (`scripts/bench_fluid_approaches.py`)**: Evaluated across electrochemistry (HER), mineralogy (clay swelling), and Socratic reasoning (bat-and-ball). Scorecard exported to `exports/gf17_continuum/fluid_generation_scorecard.json`.
+5. **Full Test Suite Green**: 35/35 unit tests passed across `tests/test_fluid_generation.py` (4/4), `tests/test_iterative_think_test_harness.py` (5/5), `tests/test_empirical_cot_engine.py` (9/9), `tests/test_three_stage_harness.py` (10/10), `tests/test_lan_chat_server.py` (4/4), and `tests/test_conversational_swarm.py` (3/3).
+
+## RETRACTED 2026-09-19 · 2026-09-16 Iterative Think-Test-Reflect-Deliver Loop & Competitive Benchmark (v6.20.283)
+
+Engineered an iterative, agentic multi-cycle cognitive execution loop (`Think -> Test -> Reflect -> Re-Test -> Deliver`):
+1. **Multi-Cycle Iterative Harness Loop (`amni/compute/empirical_cot_engine.py`)**: Replaced single-shot static template emission with an iterative execution engine (`iterative_think_test_loop`). Cycles through Epistemic Formulation (**Think**), Isolated Sandbox Probing (**Test**), Error Diagnosis & Reflection (**Think Again**), Perturbation/Repair Re-Testing (**Test Some More**), and Invariant Synthesis (**Deliver**).
+2. **Automated Error Diagnosis & Self-Correction (`diagnose_and_repair`)**: Dynamically parses sandbox exceptions (`SyntaxError`, `AssertionError`, `NameError`, `TypeError`), diagnoses root causes, generates targeted code/assertion patches, and re-executes in Cycle 2 before delivering answers.
+3. **Dynamic Algorithmic & Reasoning Coverage**: Expanded problem synthesis to include prime testing with arbitrary input numbers (`check_prime`), linear constraint systems (e.g. the bat-and-ball puzzle: $0.05 ball, $1.05 bat), palindrome verification, dynamic programming (Fibonacci), and sorting.
+4. **Empirical Competitive Benchmarking (Adam vs Grok vs Claude/Fable)**: Evaluated live against frontier models (`exports/gf17_continuum/head_to_head_benchmark.json`). On complex reasoning (bat-and-ball), Adam delivered verified proof in **44.4 ms**, while Grok took **14,588 ms** (~330x slower) and Claude took **17,108 ms** (~380x slower).
+5. **Full Regression Suite Green**: 31/31 unit tests passed across `tests/test_iterative_think_test_harness.py` (5/5), `tests/test_empirical_cot_engine.py` (9/9), and `tests/test_three_stage_harness.py` (10/10). Dialogue benchmark 56/56 passed (100%), live LAN chat server daemon active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Concept Ingress Sentry, Multi-Turn Continuation & HER Electrochemistry (v6.20.282)
+
+Eliminated the catastrophic casual banter fallback trap and engineered contextual multi-turn continuation:
+1. **Casual Banter Fallback Bug Neutralization (`amni/compute/ingress_intent_probe.py`)**: Neutralized the critical defect where any out-of-core noun or topic probe (`"clay"`, `"biology"`, `"girls"`, `"hydrogen evolution"`) defaulted to `CASUAL_BANTER` ("Haha, right on! Always good catching up..."). Replaced indiscriminate catch-alls with explicit social-banter filters, routing topical inputs to `TOPIC_PROBE` and `DEFINITIONAL_QUERY`.
+2. **Contextual Dialogue Continuation (`goal="CONTINUATION"`)**: Added intelligent conversational follow-up detection for prompts like `"yes explore more"`, `"tell me more"`, and `"continue"`. Inspects prior turn context and dynamically deep-dives into the active domain (e.g. HER catalyst volcano plots, human neurocognitive development milestones, crystal sheet mineralogy) rather than resetting to canned greetings.
+3. **Hydrogen Evolution Reaction (HER) & Mineralogy Knowledge**: Added comprehensive electrochemical analysis for the Hydrogen Evolution Reaction (acidic/alkaline reduction $2\text{H}^+ + 2e^- \to \text{H}_2$, Volmer-Heyrovsky-Tafel elementary steps, exchange current density $j_0$, and Pt overpotential) and clay mineralogy (kaolinite 1:1, montmorillonite 2:1, cation exchange capacity).
+4. **Human Developmental & Aquatic Biomechanics Models**: Implemented biological and anthropological developmental overviews for adolescent human growth, and hydrodynamic fluid mechanics for aquatic locomotion and swimming.
+5. **Full Regression Suite Green**: 26/26 unit tests passed, 56/56 dialogue benchmark evaluations passed (100%), live LAN chat server active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Autonomous Empirical CoT, Dynamic Sandbox Test Verification & Web Research (v6.20.281)
+
+Engineered an autonomous Chain-of-Thought (CoT) and empirical verification engine (`amni/compute/empirical_cot_engine.py`):
+1. **Dynamic Test Module Synthesis & Hardened Sandbox Execution**: When programmatic, algorithmic, or numerical correctness is required, Adam does not guess or emit unverified code. It synthesizes complete, self-contained test modules with rigorous assertion suites and executes them in an isolated Python 3 sandbox (`python -I -B` with zero env leakage, temporary throwaway cwd, and CPU/memory caps). Includes an automated perturbation and bug-fix retry loop.
+2. **Autonomous Web Ground-Truth Retrieval**: For queries requiring live external facts, recent scientific discoveries, or out-of-core reference knowledge, Adam dispatches the built-in `WebCrawler` (Wikipedia API and clean-text distillation), pulls authoritative sources, extracts primary abstracts, and formats responses with explicit source provenance and citations.
+3. **Structured CoT Transparent Output**: Emits multi-phase CoT breakdowns: `[COT: EPISTEMIC DECOMPOSITION & HYPOTHESIS]`, `[EMPIRICAL ACTION: DYNAMIC TEST MODULE SYNTHESIS & SANDBOX EXECUTION]` (or `[EMPIRICAL ACTION: AUTONOMOUS WEB GROUND-TRUTH RETRIEVAL]`), assertion test execution output, and `[VERIFIED CONCLUSION]`.
+4. **LAN Chat UI Telemetry & Badges (`amni/web/lan_chat_server.py`)**: Added quick prompt pills for `🧪 Sandbox Test Run` and `🌐 Web Ground Truth`, plus live UI badges (`🧪 Sandbox Passed` and `🌐 Web Verified`).
+5. **Comprehensive 56-Evaluation Dialogue Battery (`scripts/evaluate_dialogue_exchanges.py`)**: Achieved **100.0% pass rate (56/56)** with end-to-end verification. Unit tests: `tests/test_empirical_cot_engine.py` (9/9), full regression suite 26/26 green, live LAN daemon running on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Epistemic Uncertainty Scorer, Deterministic Skill Dispatch & 54-Eval Dialogue Battery (v6.20.280)
+
+Replaced keyword regex band-aids with a continuous epistemic uncertainty scorer and multi-path routing to deterministic tools and expert knowledge layers:
+1. **Epistemic Uncertainty Scorer & Routing (`amni/compute/ingress_intent_probe.py`)**: Computes continuous cosine affinity $S_{\text{affinity}}$ against semantic centroids. Flags queries with low familiarity ($S_{\text{affinity}} < 0.48$) as `is_uncertain=True`, preventing out-of-distribution queries (`"mitochondria?"`, `"CRISPR Cas9?"`) from falling into casual banter or Hayekian civics. Added centroids for `SKILL_CALC`, `SKILL_UNITS`, `SKILL_CHEM`, and `EXPERT_DISPATCH`.
+2. **Deterministic SkillRegistry Integration (`amni/compute/three_stage_harness.py`)**: Integrated `SkillRegistry` from `amni/serve/skills.py` directly into the 3-stage harness. Wire-up provides instant, deterministic execution for unit conversions (`units`), symbolic algebra and equation solving (`calc`), and chemical stoichiometry (`chem`) in sub-milliseconds without regex misfires.
+3. **Domain Expert Knowledge Dispatch (`EXPERT_DISPATCH`)**: Configured structured expert layers for biological systems, molecular genetics, neuroscience, and astrophysics with explicit epistemic provenance headers (`[EXPERT ROUTE: CELLULAR BIOLOGY & BIOENERGETICS]`, `[EXPERT ROUTE: MOLECULAR GENETICS & GENOME EDITING]`, etc.).
+4. **Comprehensive 54-Evaluation Dialogue Battery (`scripts/evaluate_dialogue_exchanges.py`)**: Added test cases for single-concept probes (`mitochondria?`, `CRISPR Cas9?`), algebraic systems (`solve x^2 - 9 = 0`), unit conversions (`100 km to miles`), and chemical formula stoichiometry (`molar mass of C6H12O6`). Achieved **100.0% pass rate (54/54)** with **0.138 ms average latency**!
+Scorecard: `exports/gf17_continuum/dialogue_exchange_eval_scorecard.json`. Unit tests: `tests/test_three_stage_harness.py` (10/10), full suite 17/17 green, live LAN chat server active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Conversational Capability Ingress, STEM Physical Chemistry & 49-Eval Dialogue Battery (v6.20.279)
+
+Eliminated conversational domain traps, substring refusal false positives, and narrow STEM routing:
+1. **Capabilities & Weather Epistemic Sentry (`amni/compute/ingress_intent_probe.py`, `amni/compute/three_stage_harness.py`)**: Added dedicated `CAPABILITIES` and `WEATHER_EPISTEMIC` centroids. Inquiries regarding Adam's skills and knowledge now deliver comprehensive domain overviews (<0.10 ms) rather than defaulting to civics or banter. Local weather inquiries cleanly communicate the lack of local sensor/satellite feeds while offering atmospheric thermodynamics and vorticity modeling.
+2. **Substring Refusal Bug Neutralization**: Fixed substring false positive where `"can you use any skills?"` triggered `AXIOM_REFUSAL` due to `"kill"` appearing as a substring of `"skills"`. Converted harm keywords into explicit token set intersections.
+3. **STEM Physical Chemistry & Electrochemistry Clusters (`amni/compute/lattice_ray_engine.py`, `amni/compute/three_stage_harness.py`)**: Expanded STEM vocabulary to include chemistry, fuel cells, PEMFC, batteries, Gibbs free energy, Arrhenius kinetics, and Nernst equations. Added dedicated `stem_fuel_cells` and `stem_chemistry` lattice skeletons. Short topic probes (`"chemistry?"`, `"fuel cells?"`) now route directly to physical chemistry explanations (<0.05 ms) instead of casual banter.
+4. **Clean Session Domain Decoupling**: Set `GREETING` and `IDENTITY` domain to `'chat'` and bedrock axioms to `'axioms'`, preventing subsequent unannotated queries from inheriting `'civics'`.
+5. **49-Eval Dialogue Evaluation Battery**: Achieved **100.0% pass rate (49/49)** with an average latency of **0.140 ms** across all conversational and technical turns.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Everyday Conversational Intelligence & 42-Eval Dialogue Battery (v6.20.278)
+
+Engineered everyday conversational intelligence and social intent discernment across Adam's 3-stage harness:
+1. **Domain Decoupling & Intent Classification (`amni/compute/ingress_intent_probe.py`)**: Replaced rigid fallback to `civics` with dedicated `'chat'` domain vectors across `CASUAL_BANTER`, `PRACTICAL_HELP`, `EMPATHY_SUPPORT`, and `OPINION_PERSPECTIVE`. Preserved technical/constitutional queries for explicit civics discourse while handling everyday human conversation naturally in <0.08 ms.
+2. **Conversational Lattice Skeletons & Practical Generators (`amni/compute/three_stage_harness.py`, `amni/compute/lattice_ray_engine.py`)**: Added empathetic comforting/celebration, ready-to-use professional message drafting (e.g. landlord maintenance requests), quick leftover cooking improvisation, and balanced work-life perspectives.
+3. **Comprehensive 42-Evaluation Dialogue Battery (`scripts/evaluate_dialogue_exchanges.py`)**: Expanded to 42 evaluations covering real Reddit comment chains (`r/CasualConversation`, `r/AskReddit`), everyday help queries, code diagnostics, parameter mutations, and mathematical proofs. Achieved **100% pass rate (42/42)** with **0.145 ms average latency**!
+Scorecard: `exports/gf17_continuum/dialogue_exchange_eval_scorecard.json`. Unit tests: `tests/test_three_stage_harness.py` (7/7), LAN server active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Compiler Error Diagnostics, AST Parameter Mutations & 31-Eval Dialogue Battery (v6.20.277)
+
+Equipped Adam's 3-stage harness with instant compiler error diagnostics and runtime AST parameter mutations:
+1. **Compiler Diagnostics & Traceback Sentry (`amni/compute/ingress_intent_probe.py`, `amni/compute/three_stage_harness.py`)**: Detects raw compiler errors (`rustc` borrow checker `E0382`, `E0502`), runtime tracebacks (`IndexError`, `RecursionError`), segmentation faults, and template errors. Yields root-cause analyses and exact code fixes (`fix_ownership`, power-of-two FFT length assertions) in **0.106 ms**.
+2. **AST Parameter Tuning & Mutation Engine (`AST_MUTATION`)**: Recognizes imperative tuning requests ("change capacity to 1024", "switch radix to radix-4"), generating mutated parameter structures (`BoundedLockFreeQueue<T, const CAP: usize = 1024>`, Radix-4 decimation-in-time FFT) in **0.068 ms**.
+3. **Expanded Dialogue Evaluation Battery (`scripts/evaluate_dialogue_exchanges.py`)**: Evaluated 31 comprehensive test cases across 5 multi-turn conversational chains and 17 standalone stress tests. Achieved **100.0% pass rate (31/31)** with an average latency of **0.148 ms** across all stages!
+Scorecard: `exports/gf17_continuum/dialogue_exchange_eval_scorecard.json`. Unit tests: `tests/test_three_stage_harness.py` (6/6), full suite green, live LAN chat server active on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-16 Multi-Turn Dialogue Chains, Coreference Memory & Dynamic Disambiguation (v6.20.276)
+
+Engineered multi-turn dialogue memory and disambiguation across Adam's 3-stage harness:
+1. **Ingress Intent Coreference & History Tracking (`amni/compute/ingress_intent_probe.py`)**: Accepts prior conversation turns to resolve anaphoric follow-up directives ("it", "that", "why did you", "what is its complexity?", "can you translate it into C++?"), binding subsequent utterances to prior domain and syntactic context in <0.05 ms.
+2. **C++ Symbol Preservation & Radix-2 FFT Skeleton (`amni/compute/lattice_ray_engine.py`)**: Normalized `c++` boundaries to prevent tokenization stripping and added a C++ Cooley-Tukey template FFT skeleton for cross-language translation turns. Added Michael-Scott `pop(&self) -> Option<T>` to Rust `LockFreeQueue`.
+3. **Dynamic Disambiguation (`amni/compute/three_stage_harness.py`)**: Detects under-specified imperative directives (e.g. "make a queue"), returning structured candidate choices across Rust, C++, and Python while scaffolding the optimal default variant without blocking the caller.
+4. **Dialogue Evaluation Battery (`scripts/evaluate_dialogue_exchanges.py`)**: Expanded from 16 standalone evals to 25 comprehensive evaluations covering real-world multi-turn chains (Rust concurrency refinement, Python-to-C++ porting & complexity analysis, Galois-to-cryptographic reductions). Achieved **100% pass rate (25/25)** with **0.161 ms average latency**.
+Scorecard: `exports/gf17_continuum/dialogue_exchange_eval_scorecard.json`. Unit tests: `tests/test_three_stage_harness.py` (5/5), LAN server running live on `0.0.0.0:8765`.
+
+## RETRACTED 2026-09-19 · 2026-09-15 LAN Conversational Web Chat UI & Server (v6.20.274)
+
+Deployed a self-contained, responsive, dark-mode Web UI and FastAPI server (`amni/web/lan_chat_server.py`, `scripts/serve_lan_chat.py`) bound to `0.0.0.0:8765`, enabling real-time conversational testing with Adam across any device on the local network (LAN) at `http://192.168.0.7:8765` or locally at `http://localhost:8765`. Features zero external CDN dependencies, instant one-click prompts across multi-language domains, interactive toggles for Lightning Swarm Consensus (83 microseconds) and Real-Time PTEX Growth (in-place page writes in 0.393 ms), and live telemetry badges for sub-millisecond response latency and tokens-per-second throughput. Live HTTP test confirmed complete end-to-end request processing in **1.018 ms** with 1,243 transitions baked in 0.636 ms into page 1792. Unit tests: `tests/test_lan_chat_server.py` (4/4), full regression suite green.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Conversational Inference, Lightning Swarm Consensus & Live PTEX Growth (v6.20.273)
+
+Engineered the three highest-value capabilities for real-world interactive deployment on Adam's 1.2T parameter resident store:
+1. **Conversational Ray Inference (`amni/compute/conversational_ray_engine.py`)**: Multi-turn dialogue context tracking that encodes running conversation momentum $\vec{v}_{conv}$ on $\mathbb{T}^2 \times \mathbb{S}^2$. Delivers instant conversational responses across architecture inquiries, systems programming (Rust/C++/Fortran), and scientific reasoning in **0.069 to 0.198 ms** per turn.
+2. **Lightning Swarm Consensus (`amni/compute/swarm_consensus_engine.py`)**: A 3-agent microsecond council (Proposer $\to$ Critic $\to$ Synthesizer) executing speculative generation, invariant and syntax audits (brace balance, procedure termination, atomic safety), and consensus synthesis in **0.083 ms** (83 microseconds total, 1,265,133 tok/s).
+3. **Real-Time Dynamic PTEX Growth (`amni/compute/ptex_growth_engine.py`)**: In-place byte transition extraction and live baking into active memory-mapped pages of `exports/gf17_continuum/adam_1t_store.ptex` in **0.393 ms**, allowing Adam to physically accumulate memory and expand its resident parameter store during active dialogue without restarting.
+Scorecard: `exports/gf17_continuum/conversational_growth_summary.json`. Unit tests: `tests/test_conversational_swarm.py` (3/3), full regression suite 34/34 green in 11.41s.
+
+## RETRACTED 2026-09-19 · 2026-09-15 1.2T Resident Store & Multi-Core Parallel Ray Harness (v6.20.272)
+
+Scaled Adam to a physical 1.2 Trillion ($1.2 \times 10^{12}$) parameter resident store (`exports/gf17_continuum/adam_1t_store.ptex`, 14,726,703 bytes) mapping 3,584 PTEX pages ($4096 \times 4096 \times 4$ RGBA) with zero-copy OS page caching across Math (0..896), STEM (896..1792), Code (1792..2688 with Rust, C++, Fortran, Python), and Civics (2688..3584). Ingested and baked 193,197 transitions from multi-domain and multilingual corpora. Engineered the Multi-Core Async & Vectorized Batch Ray Harness (`amni/compute/async_ray_harness.py`) supporting concurrent worker pools across all 32 logical CPU cores and vectorized $(B, 3)$ batch ray marching across $\mathbb{T}^2 \times \mathbb{S}^2$. Single-core sequential latency dropped to **0.077 ms** (77 microseconds) yielding **2,109,843 tokens/second**, with full 1,246-character concurrent Rust solutions generated in 71 microseconds. Vectorized batch ray marching achieved **3,676,305 tokens/second** at batch size 64 and **3,645,518 tokens/second** at batch size 128 (over 3.6 Million tokens/sec on CPU). Benchmark scorecard: `exports/gf17_continuum/scorecard_1t_parallel.json`. Unit tests: `tests/test_ptex_1t_store.py` (2/2), `tests/test_async_ray_harness.py` (3/3), full regression suite 31/31 green.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Unified Lattice-Guided Ray Mipmap Engine (v6.20.271)
+
+Unified the structural Template-Lattice and the Hierarchical Cascade Walk into a single physical architecture: the **Lattice-Guided Ray Mipmap Engine** (`amni/compute/lattice_ray_engine.py`). Formulates the structural AST and proof lattice as the coarsest Mipmap level ($L_4/L_5$) and a continuous Lorentz guidance vector field $\vec{A}_{lattice}$ on $\mathbb{T}^2 \times \mathbb{S}^2$. Rather than unconstrained Markov random walks, the ray trajectory is directed along laminar AST flow channels ($\vec{v}_{t+1} = \text{normalize}(0.6\vec{v}_t + 0.3\vec{v}_{guide} + 0.1\vec{v}_{300b})$) while sampling the resident 300B store pages (`adam_300b_store.ptex`) to instantiate type parameters, loop bodies, and equations. Achieved **100% syntactical validity (8/8)** across the hard problem suite with an average latency of **0.119 ms** (37x faster than unguided cascade walks) and generated comprehensive production-grade implementations (e.g. 1,246-character complete lock-free concurrent Rust queue with `AtomicPtr`, atomic CAS, and balanced braces). Benchmark scorecard: `exports/gf17_continuum/paradigm_comparison_scorecard.json`. Unit tests: `tests/test_lattice_ray_engine.py` (2/2), full suite 26/26 green in 10.84s.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Multi-Paradigm Reasoning Shootout: Cascade Walk, Template Lattice & Spectral Attention (v6.20.270)
+
+Implemented, benchmarked, and compared three distinct generation paradigms on the resident 300B PTEX store (`exports/gf17_continuum/adam_300b_store.ptex`, 3,677,602 bytes):
+1. **Hierarchical Cascade Walk (`CascadeWalker`)**: 5-level Mipmap cascade (`char` $\to$ `3char` $\to$ `word` $\to$ `sentence` $\to$ `query`), aligning Mipmap LODs ($L_0 \to L_4$) with semantic scope. Resolves local $n$-gram Markov drifting by anchoring generation to sentence steps and query intent. Achieved **100% syntactical validity (8/8)** across Olympiad math, fluid dynamics, lock-free Rust, C++ metaprogramming, and Fortran PDE solvers with an average latency of **4.468 ms**.
+2. **Template-Lattice Walk (`TemplateLatticeWalker`)**: Structural syntax skeletons filled via slot-constrained walks. Achieved **100% syntactical validity (8/8)** in **0.001 ms**, providing maximal speed for fixed grammar patterns.
+3. **Continuous Spectral Field Attention (`SpectralFieldAttn`)**: Non-walk approach computing 2D $\text{GF}(17)$ NTT spectral resonance on $\mathbb{T}^2 \times \mathbb{S}^2$. Achieved **88% validity (7/8)** in **0.305 ms**.
+Side-by-side shootout confirmed the Hierarchical Cascade Walk as the superior architecture, combining zero-GEMM speed with semantic coherence and exact balanced syntax. Modules: `amni/compute/reasoning_paradigms.py`, script: `scripts/benchmark_reasoning_paradigms.py`, scorecard: `exports/gf17_continuum/paradigm_comparison_scorecard.json`. Unit tests: `tests/test_reasoning_paradigms.py` (3/3), full suite 24/24 green in 12.40s.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Resident 300B+ Equivalent Model & Multi-Bounce Reflection Engine (v6.20.269)
+
+Instantiated a resident 300 Billion ($3 \times 10^{11}$) parameter equivalent model directly on a single consumer PC (`exports/gf17_continuum/adam_300b_store.ptex`, 77,218 bytes header + sample page seed) using memory-mapped (`mmap`) PTEX texture pages and a 64 KB active LRU tile cache (16 tiles). 300B parameters map into 895 PTEX pages ($4096 \times 4096 \times 4$ RGBA) using Ternary-5 packing ($\text{GF}(3)^5$ at 1.58 bits/param), reducing classical FP16 storage (558.79 GB) down to ~10-32 GB compressed on disk without saturating PC RAM or GPU VRAM. Engineered the Deep Multi-Bounce Ray Reflection Engine (`amni/compute/ray_reflection_engine.py`) over $\mathbb{T}^2 \times \mathbb{S}^2$ with $K$-hop internal geodesic reflections, Lyapunov energy dissipation ($E_{k+1} = E_k \cdot 0.82$), delimiter dipole locks, and multi-scale Mipmap context sampling ($L_0 \to L_5$) to solve extraordinarily difficult multi-domain reasoning challenges. Built and benchmarked the hard reasoning challenge suite (`scripts/solve_hard_problems_300b.py`): 6/6 problems verified with 100% stable energy convergence across Advanced Math (Galois field $\text{GF}(17)$ cyclotomic factorization & Riemann Xi symmetry), Advanced STEM (full-flow staged combustion cycle stagnation pressure & Navier-Stokes vorticity transport), Multilingual Systems (Rust lock-free concurrent queue with atomic CAS, C++ template constexpr factorial, Fortran Crank-Nicolson heat equation solver), and Classical Civics (Hayekian price theory & strict scrutiny compelling interest test). Scorecard: `exports/gf17_continuum/adam_300b_hard_benchmark.json`. Tests: `tests/test_ptex_300b_store.py` (2/2), `tests/test_ray_reflection_engine.py` (2/2), `tests/test_adam_300b_reasoning.py` (1/1), full regression suite 21/21 green in 12.84s.
+
+## RETRACTED 2026-09-19 · 2026-09-15 1T Parameter Physical Binary Store & Multilingual Ray Continuum (v6.20.268)
+
+Instantiated physical 1 Trillion ($10^{12}$) parameter binary store on disk (`exports/gf17_continuum/adam_1t_store.ptex`, 38,799 bytes) with a structured binary header, page directory table for 2,981 PTEX pages ($4096 \times 4096 \times 4$ RGBA), direct chunk seek/read capabilities, and explicit domain partition sub-ranges: Rust (pages 2235..2421), C++ (pages 2421..2606), Fortran (pages 2606..2791), and Python (pages 2791..2981). Expanded Adam Omni training across 423,777 rows (360,568 train, 63,209 hold) including compiled and scientific multi-language corpora (`data/multilingual_code_corpus.jsonl` with Rust, C++, Fortran F90/F95/F2008, C). Training completed in **15.23 seconds** with a static core footprint of **42,108 bytes (41.12 KB)** (<64 KB budget, zero dense GEMMs). Held-out accuracies: Rust **48.70%**, C++ **41.13%**, Fortran **40.94%**, Python Code **43.80%**, Civics **42.04%**, Math **40.70%**, STEM **38.54%**. Multi-language rollout engine produces structurally valid syntax with balanced braces and procedure closures across Rust (`pub fn ... {}`), C++ (`template<typename T> ... {}`), Fortran (`subroutine ... end subroutine`), and Python (`def ...: return ...`, 100% AST valid). Modules: `amni/compute/ptex_1t_store.py`, `amni/compute/ptex_1t_engine.py`, `scripts/train_adam_omni_ray.py`. Tests: `tests/test_1t_multilingual.py` (3/3), `tests/test_ptex_1t_engine.py` (4/4), `tests/test_adam_mass_content.py` (3/3), `tests/test_ptex_ntt_mipmap.py` (6/6) = 16/16 green.
+
+## RETRACTED 2026-09-19 · 2026-09-15 1T+ Parameter PTEX Stacked NTT & Mipmapping Engine (v6.20.267)
+
+Implemented and benchmarked 1 Trillion ($10^{12}$) parameter capability using PTEX texture pages, Ternary-5 packing ($\text{GF}(3)^5$), 2D $\text{GF}(17)$ Stacked NTT, and 7-level Mipmap pyramids ($L_0 \to L_6$). 1T parameters map to 2,981 PTEX pages ($4096 \times 4096 \times 4$ RGBA), shrinking 1.86 TB (FP16) / 931 GB (INT8) down to **186.26 GB** uncompressed (1.58 bits/param) and **102.21 GB** compressed via NTT frequency zeroing (**18.22x reduction** vs FP16). Forward 2D NTT reached **95.74M elements/s** and inverse i-NTT achieved **78.96M elements/s** with **100% bit-exact lossless recovery**. Virtual address sampling achieved **129.46 microsecond** latency with a **64.00 KB** LRU tile cache. 7-level Mipmapping provides $O(1)$ receptive fields from 1 token ($L_0$) to 4,096 tokens ($L_6$) per texture fetch without quadratic attention. Module: `amni/compute/ptex_1t_engine.py`, script: `scripts/prototype_1t_ptex_engine.py`, export: `exports/gf17_continuum/ptex_1t_engine_scorecard.json`. Tests: `tests/test_ptex_1t_engine.py` (4/4), full project suite 45/45 green.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Mass Multi-Domain Content Training for Adam Omni (v6.20.266)
+
+Scaled Adam Omni training from scratch to a massive multi-domain corpus spanning 422,847 rows (359,711 train, 63,136 hold, ~10.69 MB raw text) across Math, STEM, Civics, and Code. Expanded Grokipedia & Classical Civics to 64 foundational treatises (`data/grokipedia_civics_corpus.jsonl`). Ingested 8,000+ samples from `data/distill_corpus_v9.jsonl` (ARC science, GSM8k math reasoning, MMLU law/history/logic) and 1,200+ samples from `data/aifolder_code_corpus.jsonl`, alongside live streaming from `AI-MO/NuminaMath-CoT`, `cosmopedia-v2`, and `python-edu`. 100% of samples enforced through strict neutral-to-right alignment filter (`DEFAULT_FILTER`). Model fitted in **16.78s** with 2D $\text{GF}(17)$ NTT and 3-level Mipmap pyramids. Total static core footprint: **45,692 bytes (44.62 KB)** (<64 KB microform budget, zero dense GEMMs). Held-out accuracies: Math **41.47%**, STEM **39.40%**, Civics **43.07%**, Code **46.69%**. Code rollouts achieve **100% valid Python AST syntax** with clean returns. Script: `scripts/train_adam_omni_ray.py`, model: `exports/gf17_continuum/adam_omni_model.json`, scorecard: `exports/gf17_continuum/adam_omni_train_scorecard.json`. Unit tests: `tests/test_adam_mass_content.py` (3/3), full project suite 41/41 green.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Real Adam Omni Ray Model Trained From Scratch (v6.20.265)
+
+Trained a real Adam Omni model from scratch on public multi-domain corpora (`AI-MO/NuminaMath-CoT`, `HuggingFaceTB/smollm-corpus` Cosmopedia v2, Grokipedia & Classical Civics, and Python/Continuum Super-Corpus: 19,300 train rows, 3,412 hold rows) with inline neutral-to-right filtering. Toroidal/Spherical Ray Engine on $\mathbb{T}^2 \times \mathbb{S}^2$ with 2D GF(17) NTT block decorrelation, 3-level Mipmap pyramid, and domain-specific nonces. Static footprint: **51,932 bytes (50.71 KB)** (<64 KB). Training time: **1.09s**. Accuracies: Math **51.69%**, Code **57.84%**, Civics **38.54%**, STEM **39.54%**. Live generation across all 4 domains achieved **100% valid Python AST syntax**. Model: `exports/gf17_continuum/adam_omni_model.json`, scorecard: `exports/gf17_continuum/adam_omni_train_scorecard.json`. Script: `scripts/train_adam_omni_ray.py`. Tests: `tests/test_adam_omni.py` (1/1), full suite 38/38 green.
+
+## RETRACTED 2026-09-19 · 2026-09-15 3B-Scale PTEX Stacked NTT & Mipmapping Prototype (v6.20.264)
+
+Prototype of a 3B-equivalent parameter scale combining 2D GF(17) Number-Theoretic Transforms (NTT) and hardware Mipmapping on PTEX texture pages. 3B parameters map into 8.94 PTEX pages ($4096 \times 4096 \times 4$ RGBA) using Ternary-5 packing ($1.58\text{ bits}$), reducing 5.59 GB (FP16) / 2.79 GB (8-bit) to **554 MB (0.554 GB)**. Forward 2D NTT throughput reached **68.34M elements/sec** and inverse i-NTT reached **79.15M elements/sec** with **100% bit-exact lossless recovery** (1.0 cosine similarity). 5-level Mipmap pyramid ($L_0 \to L_4$) enables hardware-accelerated $O(1)$ multi-scale receptive fields from single-token bit-exact syntax ($L_0$) to 4,096-token macro-context ($L_3$) per texture sample without quadratic attention. Module: `amni/compute/ptex_ntt_mipmap.py`, script: `scripts/prototype_3b_ptex_ntt_mipmap.py`, export: `exports/gf17_continuum/ptex_3b_ntt_mipmap_scorecard.json`. Tests: `tests/test_ptex_ntt_mipmap.py` (6/6), full project suite 37/37 green.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Neutral to Neutral-Right Omni-Corpus Ingestor (v6.20.263)
+
+Streaming external multi-domain datasets (Hugging Face `AI-MO/NuminaMath-CoT`, `HuggingFaceTB/smollm-corpus` Cosmopedia v2, and Grokipedia / Classical Civics canon in `data/grokipedia_civics_corpus.jsonl`) into the Toroidal/Spherical Ray Engine with a strict **neutral to neutral-right leaning** alignment filter. Built `scripts/neutral_filter.py` with high-throughput regex taxonomy to purge progressive activist rhetoric, critical race theory, intersectionality frameworks, and DEI/ESG mandates while boosting STEM, logic, constitutional law, and free enterprise concepts. Integrated with `scripts/stream_omni_dataset.py` for chunked streaming without disk bloat. Live run accepted 69/70 samples (rejected 1 systemic racism activist sample), achieving **59.15%** held-out byte accuracy across 12,800 transitions with a static footprint of **30,133 bytes (29.43 KB)** (<64 KB ceiling, zero dense GEMMs). Scorecard: `exports/gf17_continuum/omni_stream_scorecard.json`. Tests: `tests/test_neutral_filter.py` (5/5), `tests/test_stream_omni.py` (4/4), full suite 31/31 green.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Super-Corpus Scaling for Toroidal Ray Engine (v6.20.262)
+
+Super-corpus multi-domain code learning across 4,664 candidate files (`amni-code-corpus`, `mosaic`, `special-equations`) in a microform factor (<64 KB, zero dense GEMM). Ingested 4,402 valid byte rows with AST filtering. Compressed into frequency-capped Galois hash nonces (top 4,096 in GF(17)/F_2^32), Voronoi pull matrix on S², and toroidal frequencies on T². Static footprint: **41,454 bytes (40.48 KB)**. Held-out accuracy: **54.5%** on algorithms, **72.7%** on Mosaic tiles, **57.9%** on Reffelt equations. AST valid rollout rate: **1.0 (100.0%)** (4/4 valid Python across domains). Tests: `tests/test_gf17_ray_supercorpus.py` (3/3), `tests/test_gf17_ray_mosaic.py` (4/4), `tests/test_gf17_ray_t2s2.py` (15/15) = 22/22 green. Script `scripts/gf17_ray_supercorpus.py`, export `exports/gf17_continuum/doc_ray_supercorpus.json`.
+
+## RETRACTED 2026-09-19 · 2026-09-15 Toroidal Ray Mosaic Code Replication (v6.20.261)
+
+Microform (<64 KB, zero dense GEMM) Toroidal/Spherical Ray Engine replicating Mosaic tile Python templates. GF(17)/GF(256) finite-field shift state, Fibonacci sphere N=256, Lorentz magnetic deflection with syntax-aware indentation flux locks, delimiter dipole attraction fields (`()`, `[]`, `{}`), and keyword geodesic arcs (`return {"`, `def `). Held-out code accuracy: **0.7821 (78.2%)** vs n-gram baseline **0.3462 (34.6%)**. AST valid rollout fraction: **1.0 (100.0%)** (4/4 valid Python statements/functions). Tests: `tests/test_gf17_ray_mosaic.py` (4/4) + `tests/test_gf17_ray_t2s2.py` (15/15) = 19/19 green. Script `scripts/gf17_ray_mosaic.py`, export `exports/gf17_continuum/doc_ray_mosaic.json`.
+
+## 2026-09-13 Firework cloud
+
+L0 sphere SH L=4 Q→V first-token 0.458 / 46 KB vs bake 0.333 (n=24). Official G3 still FAIL. Script `scripts/gf17_firework.py`.
+
+## 2026-09-12 Arch bypass (five probes)
+
+Separate + combo on 2-layer teacher. P4 prefix argmax **0.919** (n=3). Eight-layer P4 block rel 0.0095, argmax **0.582** FAIL. Cliff: 4-layer 0.803, 8-layer qk L0–L1 0.802, L0–L3 0.691. G1 48×16: 0.815 / 0.822 / 0.702; hybrid hidden rel 0.0027. Clean KL 20 steps: argmax 0.827→0.831, train loss 1.5→49. RankMix k=32 MLP init argmax 0.858 (rel 3.00); KL 30 steps → 0.781. Eight-layer init argmax 0.039. Block-Δh RankMix on 8-layer hybrid qk: bare 0.816, corrected 0.007–0.031. Position gate: all 0.823, last-token 0.333 (n=3), top-5 0.979. Late qk L6–L7 last-token **1.0** (n=4), last-16 0.859. Sweep n=8: L6–L7 last **0.875**, L4–L7 last 0.875 / last16 0.672. 16-layer L14–L15 last-token **0.625**. Fold-cut last-token KL: 0.333→0.0. Late-qk 8-step generate forced/free **0.047**. 2-layer qk generate step-0 **0.875**, 8-step forced **0.188**. 2-step rollout KL: generate card unchanged, loss 0–327. P1 block rel 0.253, P2/P3/P5/combo FAIL. Json kept, no fat packs. Official G3 still 1.336. Script `scripts/gf17_arch_bypass.py`.
+
+## 2026-09-11 Operator crystal G3 layer split
+
+L00-01 official still FAIL rel 1.336. Sixteen-layer q+k on held-out seqs **0.096** (cos 0.785) vs dtype bar 0.019. Eight-layer stack was 0.045. Isolated late layers stay on the bar. Official G3 still needs v/o/MLP. Tests: `tests/test_gf17_opcrystal_v6_20_256.py`.
+
+## 2026-09-10 Operator crystal G0/G1 on 3B nib
+
+`gf17_opcrystal.py` on `granite41_3b_gf17_nib` (atex bake is gone). Stream load to GPU. G0 PASS rel 0.1629 (48×48×8 splat+y0, Adam off). G1 PASS 0.0339/0.1653 (16 rays split L0/L20). G2 PASS argmax 0.9902. G3 FAIL 1.33 vs bar 0.0064. G4 not run, no ship. Tests: `tests/test_gf17_opcrystal_v6_20_256.py`.
+
+## 2026-09-11 GGUF product path (v6.21.1)
+
+Downloaded HauhauCS Qwen3.8-27B Aggressive Q3_K_P + FastMTP (the 16GB-card quant from the repo). Local GGUFs now show up in `GET /models`; `POST /models/activate` switches Adam onto llama-server/Ollama without swapping the Granite bake. Chat streams a `learned` event when a correction lands. STATUS panel shows the active backend. Q4_K_P (~18GB) is still a later pull — it will not fully GPU-offload on a 16GB card.
+
+## 2026-09-10 Small-model loop (v6.21.0)
+
+Granite 3B default prompt is compact (~150–250 words; `AMNI_PROMPT=full` restores the old essay). Rikku no longer dumps the Al Bhed cipher table every turn. Corrections parse with regex first and get stored on the notes file + memory bus; mid-chat recall uses the ledger on paraphrases instead of hoping the 3B reads a fact line. History default is 6 turns in compact mode. Loader treats Qwen3.5 / 3.8 GDN (`Qwen3_5ForConditionalGeneration` + `linear_attention` layers) as first-class; installer catalog adds `Qwen/Qwen3.5-4B` (8GB+) and `Qwen/Qwen3.8-27B` (~18GB+, never auto-picked on a 4–8GB card). Tests: `python -m unittest tests.test_small_model_loop -v`.
+
+## 2026-09-09 Crystal exploration (v6.20.260)
+
+crystal_probe.py (closed-form crystal + fold floors): q/k foldable at 8 rays (rel 0.16-0.33), v/o/MLP not. Hybrid e2e (q/k crystal + lattice) KL 1.146 vs lattice-only 0.909 at 600 steps.
+
+## 2026-09-08 Operator crystal fold floor (v6.20.259)
+
+Reduced-rank floor of a k-dim fold: q_proj needs 64-512 dims for int4-bar rel, MLP up_proj sits at rel 0.89 @16 dims and 0.46 @1024. Crystal G0 8 rays = rel 0.41 @36 bpw. Closed post-hoc on MLPs. exports/ wiped 13:14 by a cleanup; 3B lives on as bakes/granite41_3b_gf17_nib; `flowmap_v1.load_bake_any` handles multi-shard scale placement.
+
 # Amni-Ai Changelog
 
 One line per release; full detail in git history.
 
+- v6.20.9 — **Lane A gf17_fpa bootstrap + distill v0 (not Done).** Native compressed-domain Linear: `y = U_deq @ (V_deq.T @ x) + pq_gemv(x) + sparse_gemv(x)` with no dense W. Antman sidecars: codebooks f32 `(8,256,16)`; sparse `indices` i64 / `values` i8 / `vmax` / `shape`, dequant `values/127*vmax`. Recipe v0: train `U,V,U_scale,V_scale,pq_scale` (`trainable_parameters` / `apply_recipe_v0`); freeze codebooks+`pq_idx`+sparse. `scripts/lane_a_fpa_distill_v0.py` swaps only Qwen3.5-4B L15 `up_proj`, KL T=2, eval every 500 vs freeze-init, kill if no >5% KL drop after 5k; logs JSONL/CSV under `--out`. GDN left dense. Lane B freeze-quantize **REFUTED**. Not near-1. Tests: `python -m unittest tests.test_gf17_fpa tests.test_fpa_distill_v0 -v`. (2026-09-08)
+- adam-ray 0.2.0 (R1b) — **v19c working memory in the Rust inference engine.** `adam_ray.RayField` loads v19 raw packs transparently (L=41 COPY=13, also COPY=9 L=37 and COPY=4 L=32; `copy`/`v19` getters); the copy band keeps its raw f16 slot-0 weights (never ternarized). The v19 driver moved from `adam-train` into `crates/adam-ray/src/v19.rs` as a per-byte stepper (`W19`: core state + parser scalars + current-word buffer + 128x4 working memory + 64-entry entity ring) shared by the trainer (`Drv19`) and the engine (`Host`, 2 x 256 beams, double-buffered, copied on fork). CPU path adds the copy-candidate gates (`CG` x gate cells) between the planned taps and the hops; the GPU path steps the parser on the CPU per beam and uploads each beam's state plus 13 (byte, gate) pairs, the kernel plans/gathers/hops as before. v19 packs use the trainer's f32 topic constant (1-0.99f32) so logits match the training forward. Parity (`crates/adam-train/tests/v19_fwd.rs`): CPU bit-identical to the adam-train forward on v19c and v19c2 (83,506 positions incl. the memory dialogues and 60 chat3 dialogues) and to the Taichi v19 trainer on LOG2_ENTRIES=16 dev packs (COPY 13/9/4); GPU max |dlogit| 2.5e-5, top-1 100%; greedy decode identical on 140 eval prompts. `scripts/v19_rust_eval.py` = v19b_eval with adam_ray greedy decoding (recall/twohop/related + chat3 hold per kind, ~1 s on CPU); v19c2_rust: recall known 0.532, unknown 0.12, twohop 0.72, chat3 0.635.
+- adam-train 0.2.0 (R2 v19) — **v19c working memory in the Rust trainer.** `VER=19` (COPY 0/4/9/13) ports the parser-fix v19c driver to Rust (`crates/adam-train/src/v19.rs`: WordNet/stopword/class lexicons, 128x4 working memory, 64-entry entity ring, meta-clause skip, head nouns, byte-30 dialogue reset, 13 copy candidates with 4-cell gates). The driver runs per sequence on the CPU and uploads taps and copy bytes. The GPU fwd adds the copy gates, and the slots pass accumulates their gradients. Parity: the driver state is bit-exact with Taichi on all 1,000 chat3 hold_eval dialogues (plan CRCs, entity ring, candidates), and the candidate recall@8 table is identical (simple 243/250, multi 197/200, correction 99/100, pronoun 98/100, twohop 150/150, longgap 98/100, unknown 99/100). The ported `probe`/`probe13` pass. The CPU trainer matches Taichi CPU exactly over 300 steps with the copy band live; the GPU is within 0.33%/step and deterministic. Full size (e20, ctx2048, bs16, L41): 18 ms/step GPU, 0.92 GB RSS; CPU 53 ms/step, 2.4 GB. (2026-09-24)
+- adam-train 0.1.0 (R2) — **Adam R2: the v16/v18 ray-hash-field trainer in Rust with wgpu compute.** New `crates/adam-train` (CLI `adam-train`, same env as `scripts/ray_hash_field_ti_v16/v18.py` incl. LEVELS/HOPS/QT/QLEV/TERN/TERN_SCOPE/SGRID/LOG2_ENTRIES/CORPUS/MULTI/CTX/BS/STEPS/LR/LR_END/PAGES/PAGES_V16/TAG/SYNSETS/THROTTLE_FILE, same `_dp/_sid/_sw/_bias.npy` + `.json` outputs). GPU path = 11 small WGSL passes (state, plans, fwd with belief hops + CE, hist, args, umap, slot/dense fixed-point accumulate, dense/slot Adam + slot-id replacement, bias); dense/slot/sid/bias tables live in textures (sampled when read-only, read_write storage textures when updated); gradient sums are exact 64-bit fixed-point so GPU runs are bit-reproducible. CPU reference path is bit-exact with the Taichi trainer (TI_FAST_MATH=0, 1 thread): 2000 steps on chat2 L21/hop4/QT/ternary-cell, every loss, eval and table value identical (2.83M slot replacements). GPU within 0.73% per step (Taichi's own Vulkan path: 1.98%). Full size (e20, ctx256, bs128, L21 hop4 QT): 9.8 ms/step, 3.34M pos/s, 0.61 GB RSS vs Taichi Vulkan 49.7 ms/step, 2.55 GB. adam-ray: shared `hash.wgsl`/`state.wgsl` (engine and trainer use one state machine), `Geo`/`Lex` config, shared `device()`. (2026-09-24)
+- adam-ray 0.1.0 (R1) — **Adam R1: RayField engine + QA answer memory ported to Rust.** New `crates/` workspace: `adam-ray` (v16 packed + v18 raw question-tori loaders, wgpu compute kernel with every table in textures — slot cells as Rg32Uint 2D-array pages of sid bytes + base-5 trit code + two f16 levels, dense bigram page R16Float, synset/hypernym/wordcount Rgba32Uint, bias, topic trig LUT — plus a pure-Rust CPU reference; prime/logits_for/advance/score/bpb/stream(guide/beta)/beam with a numpy-exact PCG64 so seeded streams match), `adam-qa` (ray_qa port: words/stem, zero-copy npz+pickle index loader, search/overlap/hard/pick/guide), `adam-ray-py` (PyO3 `import adam_ray`, drop-in RayField). `engine()` switches with `AMNI_RAY_IMPL=rust`. Parity vs Taichi CPU on both packs: max|dlogit| 3.8e-6 GPU / 1.9e-6 CPU, top-1 495/495, identical seeded stream/guided/beam text; every table cell decodes value-exact; QA 45/45 search (up to exact score ties) and pick answer/coverage. Tests: crates/*/tests, crates/adam-ray-py/tests/test_parity.py; bench: crates/adam-ray-py/tests/bench.py. (2026-09-24)
 - v6.26.0 — **DOCREAD: Adam reads documents and codes in a sandbox.** `tools/docread/` (Helium written through Gold, specs and locks beside the code) reads PDF (own parser, Standard security R2-R6, fonts, layout with word-gap tables, reading order, header/footer removal), DOCX/XLSX/PPTX/ODF, EPUB, HTML, RTF, EML with attachments, CSV/TSV/JSON/XML/text, images (metadata and SVG text, OCR sidecars), PDF images, gzip/bzip2/tar/ZIP, notebooks, iCalendar, vCard, source code and legacy .doc/.xls/.ppt/.msg into one document model with locators; Markdown/JSON/info/chunks/BM25 ask and an MCP server mode. `amni/serve/docread.py` keeps a session document store (attach/list/ask/clear) and grounds `/chat/stream` with cited passages; `ingest_file`/`read_document` skills; Jarvis attach. `amni/serve/code_harness.py` (`code_agent`, `/code/*`) copies the target into a sandbox, runs Amni-Code there in bubblewrap with the target read-only, validates in the copy, places changed files only when validation passes and the target is unchanged, keeps a patch and deletes the sandbox. Word F1 vs pdftotext on 14 public PDFs 0.966-0.997. Follow-up: password-protected PDF and Office files through `DOCREAD_PASSWORD` and an optional `password` on `/docs/attach` (Gold `ofcrypt`, ECMA-376 Agile and Standard AES), mbox mailboxes as "Message N" sections, sheet and slide locators for .xls, .xlsx and .ppt, and .xz, .lzma and .7z archives (Gold `lzma` and `sevenz`, checked against xz and 7-Zip).
 - v6.20.8 — **/delve slash command in stock Jarvis chat.** The already-mounted Delve roundtable is now drivable from the normal chat box: `/delve <question>` runs an exchange inline (SSE `thinking/msg/status/idle` frames bridged into chat bubbles, speaker badges), `/delve @grok <q>` targets one agent, `/delve debate [N] <topic>` debates, `/delve stop` E-STOPs, bare `/delve` opens the full room UI. Autocomplete + MENU entry; EventSource carries `?token=` when an access token is set (header injection can't reach SSE). Client-only change in `amni/serve/jarvis_web.py`; server untouched; py_compile + node --check + test_delve_fusion green. (2026-07-15)
 - v6.20.7 — **Dual-GPU split + host RAM guard + session ATEX.** Prefer RX 9060 XT `gfx1200` for compute; reserve RX 7800 XT `gfx1101` for display/gaming (`AMNI_RESERVE_DISPLAY_GPU=1`). Shared `_shared/amni_gpu_env.py` (probe, arch-rank pick, cache invalidate when prefer-arch missing, `ram_guard` → `AMNI_HOST_RAM_BUDGET_MB`). Wired: `amni/bootstrap.pin_discrete_gpu`, `scripts/amni_serve._gpu_bootstrap`. Multi-session sparse LUT: `atex/session/` + `scripts/atex_session.py` + `docs/SESSION_HANDOFF.md`. (2026-07-11)
@@ -556,3 +1551,62 @@ One line per release; full detail in git history.
 - 2026-07-07 Qwen decode 9.00 -> 22.35 tok/s (2.5x; 4.8x vs original fallback) (backup qwen_atex_svc.py.v1.bak) — Anthony: "9 seems really slow, can't we at least double it?" MEASURED the per-token BF16 reads: lm_head 2.03GB (250k vocab!) + GDN projections 3.23GB (in_proj_qkv/in_proj_z/out_proj x24) = 5.3GB of the ~7.4GB/token was UNQUANTIZED. FIX: extended _QUANT_RE to linear_attn projections + lm_head -> 201 int4-group linears (was 128), all through our packed gemv; embeds stay BF16 (row lookup, free); GDN recurrence/conv/norms stay BF16 (the sensitive part, per the NVFP4 recipe). QUALITY: 3/3 full-CoT sanity (391/Mercury/Au) post-quant; ".cw" pre-</think> artifact = distill quirk, present pre-quant. Qwable+Qwythos GPQA+MMLU A/B relaunched fresh on this config (~2.5-4h/model/bench now). NEXT 2x lives in graph capture (dispatch-idle) + Triton chunked GDN prefill.
 - 2026-07-07 Qwen benchmark VALIDITY fix — forced-answer scoring (backups eval_leaderboard_pipeline.py.v_extract.bak, qwen_atex_svc.py.v1.bak) — Qwable GPQA first-run "15.7%, letter I x101/198" was a MEASUREMENT ARTIFACT not the model: (1) verbose "Thinking Process:" distill exceeds 1024 tok mid-reasoning → never emits "answer is (X)"; (2) extract() re.search=FIRST-match + last-ditch \b[A-J]\b grabbed the PRONOUN "I". FIXES: extract() now reads post-</think> zone, LAST match, bare-letter-line, returns '?' not a pronoun; results now store bare_raw/pipe_raw (re-scorable). ROOT fix = QwenAtexChatService.chat_mcq: generate reasoning WITH kv-cache (our stable recurrent GDN kernel), then continue "\nThe answer is (" through the SAME cache and read letter-argmax — truncation-proof AND avoids the torch CHUNK-GDN fallback that SEGFAULTS on long (~1500tok) forwards on ROCm (mcq_letter_probs full-forward path). Harness routes chat_mcq svcs (Qwen) through it; Granite/Nvfp4 keep chat+extract (emit clean answers). VALIDATED: Qwable GPQA 2/6=33% forced (>random 25%, >Granite-3B 20.2%) vs ~8% artifact. Fair A/B relaunched. KNOWN GAP: no Triton chunk-GDN prefill kernel yet → long prompts ride the fragile torch chunk path; chat_mcq sidesteps it via cached continuation.
 - 2026-07-08 CHUNK-GDN prefill kernel BUILT + VERIFIED + WIRED (amni/compute/gdn_recurrent.py chunk_gated_delta_rule; svc rebind) — the last native-runtime gap for GatedDeltaNet/hybrid models on ROCm/gfx1101. Design = in-kernel SEQUENTIAL SCAN: the same verified gated-delta recurrence as our decode kernel (S=exp(g)S; kv=S'k; δ=β(v−kv); S+=k⊗δ; out=(q/√dk)'S; qk-l2norm), but the whole L-loop runs INSIDE one Triton launch (state fp32 in registers, dv-tiled, streams q/k/v/g/β from HBM) — collapses L per-token dispatches into 1 launch AND never touches torch's chunk path. VERIFIED cos=0.999990/0.999991 vs torch_chunk_gated_delta_rule at L=64/512/2048, state cos=0.999996; **L=2048 (the exact length that SEGFAULTED the torch chunk fallback) now runs in one ~9ms launch.** Rebound onto GDN layers alongside recurrent in QwenAtexChatService (both chunk+recurrent now ours; the model runs 100% on Amni Triton GDN — zero fla, zero torch-fallback). Not the maximally-parallel fla chunked algorithm (no intra-chunk UT-transform matmul parallelism) — a correct+stable scan; true chunked-parallel is a future speed-only optimization. Next model load (Qwythos) exercises it automatically. Live A/B: Qwable GPQA holding 32.8% @137/198 (beats Granite-3B 20.2%).
+- 2026-09-24 tile_synth X3 (backups/*.x2.bak): semantic tile affinity (WordNet first-sense synonyms/relations + sphere, docs/tile_synth_x3_ranking.md), intent cues (pair/acc/all/count/index) + constant-index/foreign-constant penalties, duplicate-hit rescoring, 6 structure-preserving probes + empty-edge probe, type-consistency reject, redundancy penalty, LOO near-hit confidence, helper tiles with while-loops/recursion (_dflat/_droot/_vmult/_tobase), polygonal/zip3 tiles, digit-word table; Proving Ground for learned tiles (learned_tiles_quarantine.jsonl, probation promotion/demotion). Harness: mbpp_holdout (MBPP full train+validation, disjoint-asserted), --plus HumanEval+ column. Results (fresh, 10 s): HE 45/164 (HE+ 35), HE 40-163 25/124 (second look), MBPP 117/257, mbpp_holdout 152/464 first look (X2 code same pass 149/464); dev 73/140 vs 67; curriculum = fresh (45/117), 1 promotion.
+- 2026-09-24 tile_synth X4 (backups/*.x3.bak incl. ray_field.py, tests): top-K verified candidate pool (Search.run(n), TS_TOPN=8/TS_XLV=2/TS_XS=3; candidate 0 == X3 pick, per-candidate LOO), pycode ray-hash LM naturalness via Rust engine (ray_field.engine(path) now keyed by pack; features lp, lp|empty, lp|signature, lp of AST-cleaned body), rerank + abstention knob TS_RANK, harness records per-candidate hidden oks/oks_plus + ts_abstain, scripts/x4_rank_tune.py (dev-only tuning, ablations, flips), docs/tile_synth_x4_naturalness.md. Finding: the LM is prompt-blind (docstring changes log-probs <=0.15 nats), so naturalness does not rank (every dev-tuned variant <= X3 order; dev selects off); it works as a confidence signal: (a) HE 45/164 (HE+ 35), HE 40-163 25/124 (third look), MBPP 117/257, mbpp_holdout 153/464 (second look); (b) abstain on LOO-fail/no-LOO & byte-lp < -1.60: MBPP 79/126 right (62.7% vs 50.0%), holdout 100/189 (52.9% vs 41.6%), HE 42/83 (50.6%, HE+ 34), HE 40-163 22/55 (40.0%). Tests: test_topn_candidates_rerank_and_abstain, test_multi_eval_per_candidate_oks_and_plus.
+- 2026-09-24 tile_synth X5 (backups/*.x4.bak incl. build_pycode_corpus.py, tests): prompt-conditioned prior mined from the permissive pycode corpus + CPython 3.13 stdlib (scripts/x5_mine.py mine/join/tables/harvest/fuzz/promote, scripts/x5_prior_tune.py, docs/tile_synth_x5_prior.md). 430,752 decontaminated (docstring, signature+types, body) triples with repo/path/license provenance (codeparrot re-stream join; 3,756 unattributed dropped); shared AST feature vocabulary derived from TILE_DEFS/pattern shapes (tile_synth.feats/vocab, 109 features) and prompt tokens (ptoks: words, param names, arg/return types); smoothed-PMI hash count tables (x5_prior*.npz, 0.5-2.7 MB, searchsorted lookup, no model); rerank knobs TS_RANK pv/pz/pm, search-order bias TS_PB (t/dn/rs/pat), TS_PCFG; harness TS_XSTORE read-only extra store; build_pycode_corpus.contam(files,keys) (finding: original keys never matched local jsonl, so solutions/MBPP tests/holdout were not in corpus decontam). Result: dev-max prior rerank 76/140 vs 73 but dev-only 2-fold CV negative on every table -> not adopted; frozen X5 = X3 order + 2 promoted harvested tiles (93 quarantined, 70 fuzz-pass, 23 demoted, 2 promoted): HE 45/164 (HE+ 35), HE 40-163 25/124 (4th look), MBPP 117/257, mbpp_holdout 152/464 (3rd look; X4 153, budget noise); gap closed 0%. Rejected rerank ablation on finals: HE 47, MBPP 118, holdout 148 (-4). Tests: test_x5_features_vocab_and_prompt_tokens, test_x5_prior_rerank_and_search_bias, tests/test_x5_mine.py.
+- 2026-09-24 tile_synth X7 (backups/*.x5.bak: tile_synth.py, test_tile_synth.py, x4_rank_tune.py, x0_code_eval.py): behavioural-consensus pick (AlphaCode/CodeT-style). New: extended mutator _mut(x=1) (negatives, duplicates, boundaries, singleton, reversed/doubled strings; x=0 byte-identical to X3 probes), _edges edge inputs, _ood example-implied domain marks, _load (shared by verify), _cn ==-semantics output canonicalisation, behave (runs every verified candidate on ~40-65 prompt-derived inputs, ~3 ms/problem, vectors stored per candidate as beh/beh_kind/beh_in), PROPS docstring-property checks, consensus() + rerank knobs cons/cn/cw/ct/cx/ci/cz/cm/cp/ca/cab (default cons=off = X3 pick). scripts/x7_consensus_tune.py (stepwise dev tuning, 2-fold CV per component, abstain CV, finals, cluster stats, flips); x4_rank_tune.pick passes ts_beh_kind. docs/tile_synth_x7_consensus.md. Result: CV-gated dev adoption (N=8, exact clusters over in-domain inputs) 75/140 vs 73 with CV held-out delta 0/0; finals HE 45 (HE+ 35->36), HE 40-163 25 (5th look, HE+ 18->19), MBPP 117, mbpp_holdout 152->143 (4th look); gap closed vs top-8 oracle 0/0/0/-16%. N=32 ablation: holdout 133, MBPP 108. Consensus-share abstention and spec-property filters CV-rejected / no effect. Recommendation: keep cons=off. Tests: test_x7_inputs_edges_domain_and_behavior, test_x7_consensus_pick_weighting_crash_and_abstain, test_x7_solve_records_behavior_vectors.
+- 2026-09-24 tile_synth X8 (backups/*.x7.bak: tile_synth.py, x0_code_eval.py, x5_mine.py, test_tile_synth.py, test_x5_mine.py): retrieval-guided sketches from the permissive corpus. New scripts/x8_sketch.py (index: BM25 postings + arity/return-type + 128-bit feature masks + 10,535 pure sketch sources + zlib provenance blob over the 430,752 X5 triples, data/pycode/x8_index 206 MB, 87 s; Index: query-time 13-gram/exact-body contamination guard vs HE+MBPP+holdout, dedupe, provenance, corpus base rates), tile_synth Search(only=...) restricted shape sketches (sk_only, sketch), Search.edit edit sketches (param binding, constant/operator/min-max hole variants), _skmerge, support(), rerank knobs sx/sb/sk/sm/sw/sl/so/sp, TS_SKC budgets, re in XMODS, _nodes; x5_mine.pure(t,dflt); harness TS_SK=on, X0_EVJ; scripts/x8_sketch_tune.py (stepwise dev CV with strict CV-sum>0 rule, pool stats, flips with provenance). docs/tile_synth_x8_sketch.md. Result: union oracle HE 60->64, MBPP 154->159, holdout 208->222; CV-adopted joint config (sx=1,sb=0.25,sk=20,sm=sub,sw=s,sl=1; dev 76 vs 73, CV 0/+1) finals HE 45->46 (HE+ 35->36), HE 40-163 25->25 (6th look), MBPP 117->120, holdout 153->151 (5th look). Edit-sketch flips +10/-1 across finals; support-bonus reorderings +4/-11 (pairwise 50-58%). Rejected fallback-only component (sx=0, no bonus; dev CV 0/0) was HE 46, MBPP 118, holdout 154. Recommendation: TS_SK off by default; if used, code-default TS_RANK (= fallback), no support bonus. 0 contamination hits in 25,811 guarded retrievals. Tests: tests/test_x8_sketch.py (4); 47/47 across test_tile_synth, test_x5_mine, test_x8_sketch, test_x0_code_eval.
+
+
+## 2026-09-30 TORUS-A: Stage A gates of the torus knowledge space (A1 PASS, A2 FAIL, A5 PASS, A3 PASS, A4 hybrid holds on storage)
+- New `crates/adam-torus`: GF(17) solved retrieval table over all 45,015,432 entity-valued Wikidata v3 facts.
+  - Ribbon elimination over GF(17), BuRR bumping and a spill layer; Reffelt-packed PTEX pages read by mmap.
+  - 216.4 MB = 1.0456x the information bound (9 digits/fact incl. 3 fingerprint digits).
+  - 100% exact; fingerprint FPR 2.0e-4; 2.06M lookups/s/core warm (21.9k/s cold SSD); build 12.5 s on 3 threads, 3.05 GB peak.
+- `adam-gf17` gains the 17-bit Reffelt pixel-word codec (`pack17`/`unpack17`/`page17`/`lut17`/`px17`/`pxw`) with a roundtrip test.
+- A5: an overlay table (12 fingerprint digits, TOMB deletes) learns 500 CC0 invented facts in 2 ms and forgets 100 in 54 ms.
+  - Shard-local compaction (426/687 shards, 9.7 s vs a 14.4 s full rebuild) is byte-identical to a full rebuild.
+  - All old facts exact throughout.
+- A2 (Python/Taichi spec in `crates/adam-torus/py`): integer ICM torus Z17^64 with polynomial-LUT relation transforms, over 10 relations from WordNet, ConceptNet and Wikidata.
+  - Test hits@10 is 0.175 vs a 0.091 frequency baseline (1.91x, gate 2x: FAIL) and 2.17x on the transductive subset.
+  - AUC is 0.71-0.85 (gate 0.90: FAIL).
+  - Recall@20 is 0.1225 on the old C-graph protocol (spec's 0.121) and 0.280 vs the live sphere's 0.407 on its own graph.
+- A3 composition: pooled hits@10 0.670 vs 0.177 (3.79x, PASS). The spec example P19>P17 alone is 1.83x (its baseline caps it at 2.1x).
+- A4: the hybrid per-type tori tie or slightly beat one torus + type axis, with 6.4% fewer stored digits and 27% more solve time.
+- Found and fixed: the live sphere was trained on all WordNet edges (held-out leak), so A2 lifts from a rebuilt no-leak sphere (`data/torus/sphere_noleak.npz`).
+- Results: `docs/adam_t/torus_a_results.md`. Checklist: `docs/checklists/checklist_torus_a_v1.md`. Council: `docs/guardian_councils/guardian_council_torus_a.md`.
+## 2026-09-30 TORUS-A2b: A2 relational torus re-run, gate passed on a fresh pre-registered split
+- Why: A2 failed narrowly (1.91x, AUC 0.735). 42% of its test queries had entities with no training facts, so they were unanswerable.
+- New pre-registration (`docs/adam_t/torus_a2b_prereg.md`):
+  - fresh seed 2930; every dev and test entity keeps at least 2 training facts;
+  - P27/P20/P106 as training-only context for persons;
+  - a no-leak sphere rebuilt for the new split;
+  - an ECE gate added.
+- Levers tried on dev, in order:
+  - multi-bounce rays (tangent cells and training neighbours): lost;
+  - dimension-mixing GF(17) LUT transforms: 17^3 kept, +0.09 ratio;
+  - coarse-to-fine cell levels: no gain;
+  - per-relation calibration LUT: kept, AUC +0.077 and ECE 0.454 to 0.004;
+  - amendment 1, per-relation popularity weight: kept, +0.18 ratio and +0.056 AUC.
+- Diagnostic: held-out pairs reachable by a 2-hop training path are 15% for hypernym and 1% for P171, against 68-87% for P19/P17/P131. The lexical and taxonomy weakness is structural.
+- Test, scored once: hits@10 0.2357 vs 0.1130 (2.085x), AUC of P(related) 0.907, ECE 0.006, so all gates pass. P131 is 10.4x, P19 3.6x; CapableOf and P171 stay below the frequency baseline.
+- Layer 2 is packed into PTEX pages (`torus_a l2pack`): 47.7M digits, 25.3 MB, bit-exact roundtrip. Final config: 72.5 digits per entity, which projects to 3.3e9 entities per 128 GB.
+- Results: `docs/adam_t/torus_a2b_results.md`. Checklist: `docs/checklists/checklist_torus_a2b_v1.md`. Council: `docs/guardian_councils/guardian_council_torus_a2b.md`.
+
+## 2026-10-05 TORUS-B: unlabeled-ray relation discovery (does the ray define the relation?)
+- Branch `worktree-agent-ada5a1c435dedcf1f` (on `feat/ray-field-serve` 521a607). Extends `crates/adam-torus/py`:
+  - `torus_solve.py` new flags: `--unlab K` (latent-relation hard EM: each training edge goes to the best of K translation prototypes, relation ids erased), `--warm`, `--sib` (sibling edges, a label-free second-order neighbourhood prior), `--orient` (random orientation control), `--ge`, `--tan`, `--bal`, `--oracle` (dev diagnostic that seeds the true labels), plus `nmi`/`kpp` helpers; argument parsing is now `parse_known_args` so `torus_b.py` can import it.
+  - `torus_b.py` (new): ray clusterers (M1 EM prototypes, M2 integer k-modes, M3 coarse hash address), density LUT P(related), popularity-matched negatives, shuffled-position / random-ray / lift-only / metadata controls, NMI and purity, relation inference, direction and inverse analysis, A3-style composition, A2b labeled comparison, PTEX export.
+  - `src/bin/torus_a.rs l2pack` reused unchanged.
+- Docs: `docs/adam_t/torus_b_prereg.md` (with Amendment 1), `docs/adam_t/torus_b_results.md`, `docs/checklists/checklist_torus_b_v1.md`, `docs/guardian_councils/guardian_council_torus_b.md`.
+- Data in `data/torus/b/`: `torus_final_s17.npz`, `torus_final_s23.npz`, `layer2_b_final_s{17,23}.gf17l2p` (20.9 MB, bit-exact), `resb_*.json`, `res_*.json`, `solve_*.log`.
+- Result (test, scored once per solver seed 17 and 23): NOT supported. Held-out NMI of unlabeled ray clusters vs true relations 0.128 / 0.131 (gate 0.15; metadata alone 0.448); matched-negative AUC 0.759 / 0.742 (gate 0.85, on par with the labeled A2b ray-only model at 0.744); relation inference above 2x prior on 2 / 1 of 10 relations (gate 6); composition 0.49x / 0.50x (gate 2x). Rays encode relatedness (72% of edges sit in a near-zero-ray cluster) and destination region, not relation type; stored orientation is not used (accuracy 0.51). Storage 64.005 digits per entity, ray-cluster table 3,264 digits.
+
+## 2026-10-06 TORUS-C: ray angle and polarity as the relation signature (v1)
+- Branch `worktree-agent-abaf78a481b1ca204` (on `feat/ray-field-serve` 8327342). Extends `crates/adam-torus/py`:
+  - `torus_solve.py` new flags: `--psub P` (proximity dims [0,P) with every training/sibling/sphere edge as a zero-ray pull, relation dims [P,D)), `--rnoe` (relation subspace without training-edge constraints), `--sibrel/--gerel/--rolen/--rolef` (neutral sibling, sphere and label-free structural-role edges in the relation subspace), `--seedf/--seedfix` (structural-seed assignment), `--lamr/--rhor` (relation-group lam/rho), `--xprox` (reuse a proximity solve), `--ro ang` (angle-sector objective; dev lever, not in the frozen config), shared `SECT`/`SLa` angle LUTs. `--psub 0` reproduces TORUS-B bit-exactly (checked on the new split).
+  - `torus_b.py` parametrised (`--dir`, `--dset`, relation dims, clusterers `m2` k-modes, `a2` angle-code k-modes, `a0/a1`, `seed`, `cell`), residual NMI given the metadata cell, polarity on the antisymmetric relations, strict relation inference, proximity-only AUC, composition with proximity coordinates (`--cprox`).
+  - New `torus_c_data.py` (fresh split seed 6029 drawn only from A2b training facts), `torus_c_seed.py` (label-free structural roles and seeds), `sphere_noleak.py --c`. `src/bin/torus_a.rs l2pack` reused unchanged.
+- Docs: `docs/adam_t/torus_c_prereg.md` (with Amendment 1), `docs/adam_t/torus_c_results.md`, `docs/checklists/checklist_torus_c_v1.md`, `docs/guardian_councils/guardian_council_torus_c.md`.
+- Data in `data/torus/c/`: `c_data.npz`, `sphere_noleak.npz`, `seed_K32r48.npz`, `torus_final_s17.npz`, `torus_final_s23.npz`, `torus_finalB_s23.npz`, `torus_c_R.npz`, `layer2_c_final_s{17,23}.gf17l2p` (20.9 MB, bit-exact), `resc_*.json`, `res_*.json`, `solve_*.log`.
+- Result (test, scored once per solver seed 17 and 23): TORUS-C does NOT pass (G2, G3, G4 fail), the thesis holds only in a narrow form. Held-out NMI of ray clusters vs true relations 0.506 / 0.524 (B 0.10-0.13 on the same split; metadata 0.434; structural seeds alone 0.436), residual NMI given the metadata cell 0.49 / 0.53, orientation (polarity) on antisymmetric relations 0.78 / 0.77 (pooled value carried by wd:P19; hypernym, part-of, P171 are chance), matched AUC 0.836 / 0.841 (gate 0.85), strict relations inferred 6 / 4 (gate 6), composition hop-1 held out 0.95x / 0.74x (gate 2x; two to three of four chains 2-12x with proximity coordinates). Kinds placed from sibling/sphere/role edges and read as rays work; fitting relation rays to training edges does not generalise (0.04-0.10). Storage 64.002 digits per entity, ray-cluster table 1,238 digits. Details: `docs/adam_t/torus_c_results.md`.

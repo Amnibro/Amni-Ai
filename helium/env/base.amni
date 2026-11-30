@@ -1,0 +1,214 @@
+import json;
+import net.http;
+fn is_tok(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+fn low(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn contains_ci(hay const byte[:], ned const byte[:]) bool {
+	if ned.len == 0 || ned.len > hay.len { return false; }
+	for i in (hay.len - ned.len + 1) {
+		var ok = true;
+		for j in ned.len { if low(hay[i + j]) != low(ned[j]) { ok = false; break; } }
+		if ok { return true; }
+	}
+	false
+}
+fn eq_ci(a const byte[:], b const byte[:]) bool {
+	if a.len != b.len { return false; }
+	for i in a.len { if low(a[i]) != low(b[i]) { return false; } }
+	true
+}
+fn trim_val(s const byte[:]) const byte[:] {
+	var a = 0; var b = s.len;
+	while a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '"' || s[a] == '\'') { a++; }
+	while b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '"' || s[b - 1] == '\'') { b--; }
+	s[a..b]
+}
+fn cut(s const byte[:], n int) const byte[:] {
+	if s.len <= n { return s; }
+	var k = n;
+	while k > 0 && (s[k] & 0xC0) == 0x80 { k--; }
+	s[..k]
+}
+fn tail(s const byte[:], n int) const byte[:] {
+	if s.len <= n { return s; }
+	var k = s.len - n;
+	while k < s.len && (s[k] & 0xC0) == 0x80 { k++; }
+	s[k..]
+}
+fn esc_json(src const byte[:], out byte[>..]&) {
+	for i in src.len {
+		let c = src[i];
+		if c == '"' { out.append("\\\""); }
+		else if c == '\\' { out.append("\\\\"); }
+		else if c == '\n' { out.append("\\n"); }
+		else if c == '\t' { out.append("\\t"); }
+		else if c >= 32 { out.push(c); }
+	}
+}
+fn is_url_at(s const byte[:], i int) bool { (i + 8 <= s.len && s[i..i + 8] == "https://") || (i + 7 <= s.len && s[i..i + 7] == "http://") }
+fn url_end(s const byte[:], i int) int {
+	var j = i;
+	while j < s.len && s[j] > 32 && s[j] != '"' && s[j] != '\'' && s[j] != ')' && s[j] != '>' && s[j] != '`' { j++; }
+	while j > i && (s[j - 1] == '.' || s[j - 1] == ',' || s[j - 1] == ';' || s[j - 1] == ':' || s[j - 1] == '!' || s[j - 1] == '?') { j--; }
+	j
+}
+fn extract_url(txt const byte[:], out byte[>..]&) bool {
+	for i in txt.len {
+		if is_url_at(txt, i) {
+			let j = url_end(txt, i);
+			if j > i + 10 { out.append(txt[i..j]); return true; }
+		}
+	}
+	false
+}
+fn keep_links(src const byte[:], seen const byte[:], out byte[>..]&) {
+	var i = 0;
+	while i < src.len {
+		if !is_url_at(src, i) { out.push(src[i]); i++; continue; }
+		let j = url_end(src, i);
+		let seen_it = contains_ci(seen, src[i..j]);
+		if seen_it { out.append(src[i..j]); }
+		let wrapped = !seen_it && out.len > 0 && out[out.len - 1] == '(' && j < src.len && src[j] == ')';
+		if wrapped { out.pop(); }
+		i = if wrapped { j + 1 } else { j };
+	}
+}
+fn json_end(s const byte[:], i int) int {
+	var depth = 0; var q = false; var j = i;
+	while j < s.len {
+		let c = s[j];
+		if q { if c == '\\' { j++; } else if c == '"' { q = false; } }
+		else if c == '"' { q = true; }
+		else if c == '{' || c == '[' { depth++; }
+		else if c == '}' || c == ']' { depth--; if depth == 0 { return j + 1; } }
+		j++;
+	}
+	-1
+}
+fn unjson(src const byte[:], out byte[>..]&) {
+	var fence = false; var i = 0; var tmp byte[>..] = [];
+	while i < src.len {
+		if i + 3 <= src.len && src[i..i + 3] == "```" { fence = !fence; tmp.append("```"); i += 3; continue; }
+		let e = if !fence && src[i] == '{' { json_end(src, i) } else { -1 };
+		if !fence && src[i] == '{' && e < 0 && contains_ci(src[i..], "\":") { break; }
+		if e > 0 && contains_ci(src[i..e], "\":") { i = e; continue; }
+		tmp.push(src[i]); i++;
+	}
+	out.append(trim(tmp));
+}
+fn fit(src const byte[:], n int, out byte[>..]&) {
+	if src.len <= n { out.append(src); return; }
+	let base = out.len;
+	var k = cut(src, n).len;
+	var m = k;
+	while m > k / 2 && src[m - 1] != '\n' { m--; }
+	if m > k / 2 { k = m; }
+	out.append(src[..k]);
+	var p = k;
+	while p < src.len && out.len - base < n + n / 4 {
+		var e = p;
+		while e < src.len && src[e] != '\n' { e++; }
+		if src[p - 1] == '\n' && src[p] == '#' && e - p < 160 { if out[out.len - 1] != '\n' { out.push('\n'); } out.append(src[p..e]); }
+		p = e + 1;
+	}
+}
+var slot_urls byte[>..] = [];
+fn slots_of(url const byte[:]) int {
+	var base byte[>..] = []; base.append(url); let v = at_of(base, "/v1/"); if v >= 0 { base.resize(v, 0); }
+	var k byte[>..] = []; k.append(base); k.push('\t');
+	let i = at_of(slot_urls, k);
+	if i >= 0 { return slot_urls[i + k.len] - '0'; }
+	let r = net::http_json("GET", str(base, "/props"), "", "", 7000);
+	var n = 1;
+	if r.status == 200 { var d = json::Doc{}; let root, err = json::parse(r.body, d); let t, ok = json::as_i64(d, json::member(d, root, "total_slots")); if err.len == 0 && ok && t > 1 { n = if t > 9 { 9 } else { t }; } }
+	slot_urls.append(k); slot_urls.push(('0' + n) as u8); slot_urls.push('\n');
+	n
+}
+fn at_of(h const byte[:], n const byte[:]) int {
+	if n.len == 0 || n.len > h.len { return -1; }
+	for i in (h.len - n.len + 1) { if h[i..i + n.len] == n { return i; } }
+	-1
+}
+fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out byte[>..]&, schema const byte[:] = "", temp const byte[:] = "0.6") bool {
+	var body byte[>..] = [];
+	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\""); esc_json(sys, body);
+	body.append("\"},{\"role\":\"user\",\"content\":\""); esc_json(convo, body);
+	body.append("\"}],\"temperature\":"); body.append(temp);
+	body.append(",\"max_tokens\":900,\"cache_prompt\":true,\"chat_template_kwargs\":{\"enable_thinking\":false}");
+	if slots_of(llm_url) > 1 { body.append(",\"id_slot\":1"); }
+	if schema.len > 0 { body.append(",\"json_schema\":"); body.append(schema); }
+	body.push('}');
+	let resp = net::http_json("POST", llm_url, "", body, 127000);
+	if resp.status != 200 { return false; }
+	var d = json::Doc{};
+	let root, err = json::parse(resp.body, d);
+	if err.len != 0 || root < 0 { return false; }
+	let c0 = json::element(d, json::member(d, root, "choices"), 0);
+	let content, ok = json::as_string(d, json::member(d, json::member(d, c0, "message"), "content"));
+	if !ok || content.len == 0 { return false; }
+	out.append(cut(content, 1800));
+	true
+}
+struct Tex { base byte[..256], slot int, file byte[..128], pre byte[>..], open byte[..256], turn byte[..256], said byte[..256], stop byte[..64], p byte[>..], pn int, cn int, ms real, ready bool }
+fn tex_render(base const byte[:], msgs const byte[:], out byte[>..]&, tools const byte[:] = "") bool {
+	var q byte[>..] = []; format(q, "{\"messages\":[", msgs, "]"); if tools.len > 0 { format(q, ",\"tools\":", tools); } q.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+	let r = net::http_json("POST", str(base, "/apply-template"), "", q, 17000);
+	if r.status != 200 { return false; }
+	var d = json::Doc{}; let root, err = json::parse(r.body, d);
+	let p, ok = json::as_string(d, json::member(d, root, "prompt"));
+	if err.len != 0 || !ok { return false; }
+	out.append(p); true
+}
+fn tex_call(t Tex&, path const byte[:], body const byte[:], out byte[>..]&) bool {
+	let r = net::http_json("POST", str(t.base, path), "", body, 127000);
+	out.append(r.body); r.status == 200
+}
+fn tex_slot(t Tex&, act const byte[:]) bool {
+	var o byte[>..] = [];
+	tex_call(t, str("/slots/", t.slot, "?action=", act), str("{\"filename\":\"", t.file, "\"}"), o)
+}
+fn tex_open(t Tex&, base const byte[:], slot int, bot const byte[:], kind const byte[:], sys const byte[:], tools const byte[:] = "") bool {
+	t.base.clear(); t.base.append(base); t.slot = slot; t.ready = false;
+	var m byte[>..] = []; m.append("{\"role\":\"system\",\"content\":\""); esc_json(sys, m); m.append("\"},{\"role\":\"user\",\"content\":\"@@U7@@\"}");
+	var r1 byte[>..] = []; if !tex_render(base, m, r1, tools) { return false; }
+	var r2 byte[>..] = []; if !tex_render(base, "{\"role\":\"system\",\"content\":\"S\"},{\"role\":\"user\",\"content\":\"@@U7@@\"},{\"role\":\"assistant\",\"content\":\"@@A7@@\"},{\"role\":\"user\",\"content\":\"@@V7@@\"}", r2) { return false; }
+	let u = at_of(r1, "@@U7@@"); let a = at_of(r2, "@@A7@@"); let v = at_of(r2, "@@V7@@");
+	if u < 0 || a < 0 || v < a { return false; }
+	t.pre.clear(); t.pre.append(r1[..u]);
+	t.open.clear(); t.open.append(r1[u + 6..]);
+	t.turn.clear(); t.turn.append(r2[a + 6..v]);
+	t.said.clear(); t.said.append(r2[at_of(r2, "@@U7@@") + 6..a]);
+	t.stop.clear(); for c in t.turn { if c == '\n' { break; } t.stop.push(c); }
+	var h u64 = 1469598103934665603; for c in t.pre { h = (h ^ c) * 1099511628211; }
+	t.file.clear(); format(t.file, lower(bot), "-", kind, ".bin"); var tf byte[>..] = []; if env("AMI_TEX_FILE", tf) && tf.len > 0 { t.file.clear(); t.file.append(tf); }
+	var hp byte[>..] = []; env("HOME", hp); format(hp, "/.local/share/", lower(bot), "/tex-", kind, ".hash");
+	var hs byte[>..] = []; read_file(hp, hs);
+	let tag = str(h);
+	if trim(hs) != tag || !tex_slot(t, "restore") {
+		var b byte[>..] = []; b.append("{\"prompt\":\""); esc_json(t.pre, b); format(b, "\",\"n_predict\":0,\"cache_prompt\":true,\"id_slot\":", t.slot, "}");
+		var o byte[>..] = [];
+		if !tex_call(t, "/completion", b, o) || !tex_slot(t, "save") { return false; }
+		write_file(hp, tag);
+		print("tex: saved prefix ", t.file, " (", t.pre.len, " chars) to disk"); flush_stdout();
+	}
+	t.ready = true; true
+}
+fn tex_begin(t Tex&, user const byte[:]) { t.p.clear(); t.p.append(t.pre); t.p.append(user); t.p.append(t.open); }
+fn tex_user(t Tex&, user const byte[:]) { t.p.append(t.turn); t.p.append(user); t.p.append(t.open); }
+fn tex_gen(t Tex&, out byte[>..]&, gram const byte[:] = "", temp const byte[:] = "0.6") bool {
+	var b byte[>..] = []; b.append("{\"prompt\":\""); esc_json(t.p, b);
+	format(b, "\",\"n_predict\":900,\"cache_prompt\":true,\"temperature\":", temp, ",\"id_slot\":", t.slot, ",\"stop\":[\""); esc_json(t.stop, b); b.append("\"]");
+	if gram.len > 0 { b.append(",\"grammar\":\""); esc_json(gram, b); b.push('"'); }
+	b.push('}');
+	var o byte[>..] = [];
+	if !tex_call(t, "/completion", b, o) { return false; }
+	var d = json::Doc{}; let root, err = json::parse(o, d);
+	let c, ok = json::as_string(d, json::member(d, root, "content"));
+	if err.len != 0 || !ok { return false; }
+	let tm = json::member(d, root, "timings");
+	let pn, okp = json::as_i64(d, json::member(d, tm, "prompt_n")); let cn, okc = json::as_i64(d, json::member(d, tm, "cache_n")); let ms, okm = json::as_f64(d, json::member(d, tm, "prompt_ms"));
+	t.pn = if okp { pn } else { -1 }; t.cn = if okc { cn } else { -1 }; t.ms = if okm { ms } else { -1.0 };
+	t.p.append(c);
+	let tc = trim(c);
+	if tc.len == 0 { return false; }
+	out.append(cut(tc, 1800)); true
+}

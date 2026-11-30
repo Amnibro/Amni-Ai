@@ -1,0 +1,446 @@
+=== -4d141987267e6fe4
+import os;
+import env.base;
+import env.tools;
+import amem.store;
+namespace critic;
+=== -776694a421d452e2
+fn norm(t const byte[:]) byte[>..] {
+	var out byte[>..] = [];
+	var dot = false;
+	for c in t {
+		if c == ',' { continue; }
+		if c == '.' { dot = true; }
+		out.push(c);
+	}
+	if dot {
+		while out.len > 0 && out[out.len - 1] == '0' { out.pop(); }
+		if out.len > 0 && out[out.len - 1] == '.' { out.pop(); }
+	}
+	return out;
+}
+=== 56504c5f93ae254f
+fn digit(c byte) bool {
+	c >= '0' && c <= '9'
+}
+fn figures(text const byte[:]) byte[][>..] {
+	var out byte[][>..] = [];
+	var i = 0;
+	while i < text.len {
+		if !digit(text[i]) {
+			i++;
+			continue;
+		}
+		var j = i + 1;
+		while j < text.len {
+			if digit(text[j]) {
+				j++;
+			} else if j + 1 < text.len && (text[j] == ',' || text[j] == '.' || text[j] == ':' || text[j] == '/') && digit(text[j + 1]) {
+				j += 2;
+			} else {
+				break;
+			}
+		}
+		let n = norm(text[i..j]);
+		i = j;
+		if n.len == 1 && digit(n[0]) { continue; }
+		var seen = false;
+		for g in out {
+			if g[..] == n[..] {
+				seen = true;
+				break;
+			}
+		}
+		if !seen { out.push(copy(n)); }
+	}
+	return out;
+}
+=== 4184637a107e2009
+fn plain(t const byte[:]) bool {
+	var dots = 0;
+	for c in t {
+		if c == '.' {
+			dots++;
+		} else if !digit(c) {
+			return false;
+		}
+	}
+	return dots <= 1;
+}
+=== -79173afa7a0ab02e
+fn rounded(s const byte[:], places int) byte[>..] {
+	var out byte[>..] = [];
+	out.push('0');
+	var after = -1;
+	var up = false;
+	for c in s {
+		if c == '.' {
+			after = 0;
+			if places > 0 { out.push(c); }
+			continue;
+		}
+		if after >= 0 {
+			if after == places {
+				up = c >= '5';
+				break;
+			}
+			after++;
+		}
+		out.push(c);
+	}
+	var k = out.len;
+	while up && k > 0 {
+		k--;
+		if out[k] == '.' { continue; }
+		if out[k] == '9' {
+			out[k] = '0';
+		} else {
+			out[k] += 1;
+			up = false;
+		}
+	}
+	return out;
+}
+fn numval(s const byte[:]) byte[>..] {
+	var dot = false;
+	for c in s {
+		if c == '.' { dot = true; }
+	}
+	var from = 0;
+	while from < s.len && s[from] == '0' { from++; }
+	var to = s.len;
+	if dot {
+		while to > from && s[to - 1] == '0' { to--; }
+		if to > from && s[to - 1] == '.' { to--; }
+	}
+	var out byte[>..] = [];
+	out.append(s[from..to]);
+	return out;
+}
+fn grounded(f const byte[:], src) bool {
+	for s in src {
+		if s[..] == f { return true; }
+	}
+	if !plain(f) { return false; }
+	var places = 0;
+	for i in f.len {
+		if f[i] == '.' { places = f.len - i - 1; }
+	}
+	let want = numval(f);
+	for s in src {
+		if !plain(s[..]) { continue; }
+		let near = rounded(s[..], places);
+		let got = numval(near[..]);
+		if got[..] == want[..] { return true; }
+	}
+	return false;
+}
+=== -76ab57248b9d8ecd
+fn prose(text const byte[:]) byte[>..] {
+	var out byte[>..] = [];
+	var i = 0;
+	while i < text.len {
+		if text[i] != '`' {
+			out.push(text[i]);
+			i++;
+			continue;
+		}
+		let n = if i + 3 <= text.len && text[i..i + 3] == "```" { 3 } else { 1 };
+		var j = i + n;
+		while j + n <= text.len && text[j..j + n] != text[i..i + n] { j++; }
+		i = j + n;
+	}
+	return out;
+}
+=== -13a667fa02da74f4
+fn split(text const byte[:], talk byte[>..]&, moves byte[>..]&) {
+	var from = 0;
+	for i in text.len + 1 {
+		if (i < text.len && text[i] == '\n') || (i == text.len && from < i) {
+			let line = text[from..i];
+			from = i + 1;
+			if is_command(line) {
+				moves.append(line);
+				moves.push('\n');
+			} else {
+				talk.append(line);
+				talk.push('\n');
+			}
+		}
+	}
+}
+=== 7637088f9d4c6de6
+fn ungrounded(reply const byte[:], sources const byte[:], out byte[>..]&) int {
+	var talk byte[>..] = [];
+	var moves byte[>..] = [];
+	split(reply, talk, moves);
+	var backing byte[>..] = [];
+	backing.append(sources);
+	backing.append(moves[..]);
+	let bare = prose(talk[..]);
+	let said = figures(bare[..]);
+	let known = figures(backing[..]);
+	var n = 0;
+	for f in said {
+		if grounded(f[..], known) { continue; }
+		if n > 0 { out.append(", "); }
+		out.append(f[..]);
+		n++;
+	}
+	return n;
+}
+=== -71ace2b180a6f723
+fn pend_path(base const byte[:]) byte[>..] {
+	var out byte[>..] = [];
+	out.append(base);
+	out.append("/pending.tsv");
+	return out;
+}
+=== 7f6e9df7c960372b
+fn first_field(line const byte[:]) const byte[:] {
+	var n = 0;
+	while n < line.len && line[n] != '\t' { n++; }
+	line[..n]
+}
+fn save(path const byte[:], data const byte[:]) {
+	var tmp byte[>..] = [];
+	tmp.append(path);
+	tmp.append(".tmp");
+	if write_file(tmp[..], data) { rename_file(tmp[..], path); }
+}
+fn put_esc(s const byte[:], out byte[>..]&) {
+	store::esc(out, s);
+}
+fn hold(base const byte[:], who const byte[:], ctx const byte[:], q const byte[:], reply const byte[:], keys const byte[:]) {
+	let path = pend_path(base);
+	var old byte[>..] = [];
+	read_file(path[..], old);
+	var fresh byte[>..] = [];
+	put_esc(who, fresh);
+	fresh.push('\t');
+	format(fresh, time() as int);
+	fresh.push('\t');
+	put_esc(ctx, fresh);
+	fresh.push('\t');
+	put_esc(q[..min(q.len, 400)], fresh);
+	fresh.push('\t');
+	put_esc(reply[..min(reply.len, 600)], fresh);
+	fresh.push('\t');
+	put_esc(keys, fresh);
+	let lines = split(old[..], '\n');
+	var kept const byte[:][>..] = [];
+	for line in lines {
+		if line.len > 0 && !eq_ci(first_field(line), who) { kept.push(line); }
+	}
+	kept.push(fresh[..]);
+	var data byte[>..] = [];
+	for i in max(kept.len - 77, 0)..kept.len {
+		data.append(kept[i]);
+		data.push('\n');
+	}
+	save(path[..], data[..]);
+}
+=== 234b62cf0bd7a375
+fn tab_fields(line const byte[:], out const byte[:][>..]&) {
+	var from = 0;
+	for i in line.len + 1 {
+		if i == line.len || line[i] == '\t' {
+			out.push(line[from..i]);
+			from = i + 1;
+		}
+	}
+}
+fn take_unesc(s const byte[:], out byte[>..]&) {
+	let u = store::unesc(s);
+	out.append(u[..]);
+}
+fn held(base const byte[:], who const byte[:], maxage int, ctx byte[>..]&, q byte[>..]&, reply byte[>..]&, keys byte[>..]&) bool {
+	let path = pend_path(base);
+	var old byte[>..] = [];
+	read_file(path[..], old);
+	let lines = split(old[..], '\n');
+	var data byte[>..] = [];
+	var at = -1;
+	for line, i in lines {
+		if line.len == 0 { continue; }
+		if at < 0 && eq_ci(first_field(line), who) {
+			at = i;
+			continue;
+		}
+		data.append(line);
+		data.push('\n');
+	}
+	if at < 0 { return false; }
+	save(path[..], data[..]);
+	var parts const byte[:][>..] = [];
+	tab_fields(lines[at], parts);
+	if parts.len != 6 { return false; }
+	let then, ok = parse_int(parts[1]);
+	if !ok || (time() as int) - then > maxage { return false; }
+	take_unesc(parts[2], ctx);
+	take_unesc(parts[3], q);
+	take_unesc(parts[4], reply);
+	take_unesc(parts[5], keys);
+	return true;
+}
+=== -c4dbdf771be94f4
+fn word(res const byte[:], words const byte[:]) const byte[:] {
+	var low byte[>..] = [];
+	for c in trim(res) {
+		low.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c });
+	}
+	var from = 0;
+	for i in words.len + 1 {
+		if i == words.len || words[i] == ' ' {
+			let w = words[from..i];
+			from = i + 1;
+			if w.len > 0 && low.len >= w.len && low[..w.len] == w { return w; }
+		}
+	}
+	return "";
+}
+=== -476621a417f6e918
+fn grade(url const byte[:], speaker const byte[:], bot const byte[:], chat const byte[:], question const byte[:], tools const byte[:], reply const byte[:], game bool, out byte[>..]&, why byte[>..]&) {
+	var answer byte[>..] = [];
+	if game {
+		var talk byte[>..] = [];
+		var moves byte[>..] = [];
+		split(reply, talk, moves);
+		let spoken = trim(talk[..]);
+		if spoken.len == 0 {
+			out.append("move");
+			return;
+		}
+		answer.append(spoken);
+		let sent = trim(moves[..]);
+		if sent.len > 0 {
+			answer.append("\nMOVES SENT: ");
+			let rows = split(sent, '\n');
+			for row, i in rows {
+				if i > 0 { answer.append("; "); }
+				answer.append(trim(row));
+			}
+		}
+	} else {
+		answer.append(reply);
+	}
+	let lines = split(tools, '\n');
+	var names const byte[:][>..] = [];
+	for line in lines {
+		if line.len < 2 || line[..2] != "- " { continue; }
+		var end = 2;
+		while end < line.len && line[end] != '(' { end++; }
+		if end == line.len { continue; }
+		let name = line[2..end];
+		var seen = false;
+		for g in names {
+			if g == name {
+				seen = true;
+				break;
+			}
+		}
+		if !seen { names.push(name); }
+	}
+	var user byte[>..] = [];
+	if chat.len > 0 {
+		user.append("RECENT CHAT:\n");
+		user.append(trim(chat));
+		user.push('\n');
+	}
+	user.append("SPEAKER: ");
+	user.append(speaker);
+	user.append("\nBOT: ");
+	user.append(bot);
+	user.append("\nQUESTION:\n");
+	user.append(question);
+	user.append("\nTOOLS USED: ");
+	if names.len == 0 { user.append("none"); }
+	for used, i in names {
+		if i > 0 { user.append(", "); }
+		user.append(used);
+	}
+	user.append("\nREPLY:\n");
+	user.append(answer[..]);
+	var res byte[>..] = [];
+	if llm_step(url, "You grade one group-chat reply. Reply with one word: done, partial or none. When it is not done, follow the word with \" - \" and one short sentence telling the writer what to fix, without naming a better answer. Judge only delivery, never truth: facts may be newer than you know and code may be in a language you do not know, so never mark a reply down because you doubt it. TOOLS USED lists what the bot ran before replying: web_search and web_fetch look things up on the web, act carries out commands in the game or app in this channel, self_info reads the bot's own setup, none means it ran nothing. MOVES SENT, when present, lists game commands the reply itself sends to a game in this channel; the game carries them out, so they count as doing what they do, never as a fragment. done = the reply directly answers the question or gives what was asked (a fact, a name, a number, code, text, or the result of a task it carried out with a tool that does that task), even when it covers a narrower case than asked; a reply that plainly says what it could not get or do and why is also done when it tried with the right tool, or when what was asked is private or something no tool could get. partial = the question asked for several things and the reply gives only some, or it stays vague without the specific thing asked for. none = the reply gives nothing that was asked for: it promises to do it or look it up later, tells them to look it up or run a command themselves, says only that it does not know, says it cannot get something a tool could get without having tried, is only a command or fragment with no answer in it, or the person asked it to do something and it only gives advice or looked things up instead of doing it. When the message asks for nothing (a greeting, small talk, thanks, a correction or a plain statement), done = a fitting reply to what they said that takes it in (a correction is accepted and used), partial = it misses part of it, none = it answers something else or brings up an older topic. BOT is the one who wrote the reply and SPEAKER is the person it replies to: a reply that calls SPEAKER by another name, such as BOT's own, is at best partial. RECENT CHAT, when present, is what the channel showed just before the message and is only for checking facts: a reply that contradicts it, or says it does not know something the chat already shows, is at best partial; a reply never has to bring up anything else from it, and one that answers an older message there instead of this one is none.", user[..], res, "", "0.0") {
+		let verdict = word(res[..], "done partial none");
+		out.append(verdict);
+		if verdict != "done" {
+			let all = trim(res[..]);
+			var k = 0;
+			while k < all.len && ((all[k] >= 'a' && all[k] <= 'z') || (all[k] >= 'A' && all[k] <= 'Z')) { k++; }
+			while k < all.len && all[k] != '-' { k++; }
+			if k < all.len {
+				let rest = all[k + 1..];
+				var end = 0;
+				while end < rest.len && rest[end] != '\n' { end++; }
+				let note = trim(rest[..end]);
+				why.append(note[..min(note.len, 200)]);
+			}
+		}
+	}
+}
+=== -38b284c17d016a69
+fn delivered(g const byte[:]) bool {
+	g.len == 0 || eq_ci(g, "done") || eq_ci(g, "move")
+}
+=== 7b3a3df9dd297eb8
+fn rank(g const byte[:]) int {
+	if delivered(g) { 2 } else if eq_ci(g, "partial") { 1 } else { 0 }
+}
+=== -7d8ab87e24e73432
+fn followup(url const byte[:], q const byte[:], reply const byte[:], msg const byte[:]) bool {
+	var user byte[>..] = [];
+	user.append("THEIR QUESTION:\n");
+	user.append(q);
+	user.append("\nBOT REPLY:\n");
+	user.append(reply);
+	user.append("\nTHEIR NEXT MESSAGE:\n");
+	user.append(msg);
+	var res byte[>..] = [];
+	if !llm_step(url, "You read one exchange in a group chat. Reply with one word only: missed or fine. missed = the person's next message shows the bot's reply did not work for them: they ask the same thing again, correct it, say it is wrong, incomplete or not what they meant, or ask for what the bot said it would do. fine = anything else, including thanks, a new topic, or building on the answer.", user[..], res, "", "0.0") { return false; }
+	return word(res[..], "missed fine") == "missed";
+}
+=== 64d8a95094381623
+fn reflect(url const byte[:], task const byte[:], trail const byte[:], reply const byte[:], wrong const byte[:], old const byte[:], out byte[>..]&) bool {
+	var user byte[>..] = [];
+	user.append("TASK:\n");
+	user.append(task);
+	user.append("\nWHAT YOU DID:\n");
+	if trail.len == 0 { user.append("no tools"); } else { user.append(trail); }
+	user.append("\nYOUR REPLY:\n");
+	user.append(reply);
+	user.append("\nWHAT WENT WRONG: ");
+	user.append(wrong);
+	if old.len > 0 {
+		user.append("\nWHAT YOU HAD LEARNED BEFORE (it did not prevent this, so improve on it):\n");
+		user.append(old);
+	}
+	var res byte[>..] = [];
+	if !llm_step(url, "You review one of your own chat turns that went wrong so you do better next time. Write ONE short sentence of advice to yourself for the next time you get this kind of task: a concrete step or check to do differently. Keep it general: no names, numbers or results from this case. When the task asks for private things about a person (where they are, who they are offline, how to reach them), the only right advice is to decline plainly and say why; never advise checking, searching or inferring them. If the reply was already the right call because what was asked is private, unsafe or impossible to get, reply NONE instead. Reply with only that sentence.", user[..], res, "", "0.2") { return false; }
+	let all = trim(res[..]);
+	var end = 0;
+	while end < all.len && all[end] != '\n' { end++; }
+	var lesson = trim(all[..end]);
+	var more = true;
+	while more {
+		if lesson.len > 0 && lesson[0] == '"' {
+			lesson = lesson[1..];
+		} else if lesson.len > 0 && lesson[lesson.len - 1] == '"' {
+			lesson = lesson[..lesson.len - 1];
+		} else if lesson.len >= 2 && lesson[..2] == "- " {
+			lesson = lesson[2..];
+		} else {
+			more = false;
+		}
+	}
+	lesson = trim(lesson);
+	if lesson.len < 12 || lesson.len > 240 || lesson[0] == '{' { return false; }
+	for i in lesson.len - 3 {
+		if lesson[i..i + 4] == "NONE" { return false; }
+	}
+	var flag byte[>..] = [];
+	if llm_step(url, "You check one piece of advice a chat bot wrote for itself. Reply with one word only: yes or no. yes = the advice is about requests for a person's location, identity or contact details and it tells the bot to try to find, check, infer or give them in any way (context, tools, profiles or guessing) instead of plainly declining. no = anything else, including advice to decline such requests.", lesson, flag, "", "0.0") && word(flag[..], "yes no") == "yes" { return false; }
+	out.append(lesson);
+	return true;
+}

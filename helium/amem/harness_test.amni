@@ -1,7 +1,7 @@
 import os;
 import json;
-import check;
-import harness;
+import .check;
+import .harness;
 fn resp(content const byte[:]) byte[>..] { var o = str("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"); json::format_string(o, content); str(o, "}}]}") }
 fn main() {
 	var ps = harness::profiles("harness.tsv");

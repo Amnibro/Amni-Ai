@@ -1,6 +1,6 @@
 import os;
-import store;
-import dream;
+import .store;
+import .dream;
 namespace travel;
 fn rp(d const byte[:], ws const byte[:]) byte[>..] { dream::sh(d, str("realpath -- ", dream::q(ws))) }
 fn gd(d const byte[:], ws const byte[:]) byte[>..] { str(d, "/ws/", replace(rp(d, ws), "/", "_"), ".git") }

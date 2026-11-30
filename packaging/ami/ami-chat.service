@@ -1,0 +1,12 @@
+[Unit]
+Description=Ami desktop chat (Amni-AI persona and tool loop, 127.0.0.1 only)
+After=ami-llama.service network-online.target
+Wants=ami-llama.service
+[Service]
+WorkingDirectory=%h/ai/Amni-Ai-bonsai
+Environment=AMNI_GEN_BACKEND=gguf AMNI_GGUF_MODEL=bonsai-27b AMNI_GGUF_URL=http://127.0.0.1:8797 AMI_ENV=%h/.config/amni/ami.env AMNI_TOOLS_ALLOW=now,date_diff,calc,web_search,web_fetch,github_repo,recall_fetched,stock_quote,self_info,image_read,helium_docs,helium_run,remember_fact,forget_fact,haven_list_channels,haven_read_messages PATH=%h/.local/bin:/usr/bin PYTHONUNBUFFERED=1 PYTHONWARNINGS=ignore
+ExecStart=%h/ai/Amni-Ai-bonsai/.venv-ami/bin/python -m amni.serve.ami_chat
+Restart=on-failure
+RestartSec=7
+[Install]
+WantedBy=default.target

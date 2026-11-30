@@ -257,6 +257,7 @@ header{display:flex;align-items:center;gap:14px;font-size:13px}
 #status-panel .sp-row:hover{background:rgba(var(--c-rgb),.08)}
 #status-panel .sp-name{flex:1;color:var(--fg)}
 #status-panel .sp-val{color:var(--cyan2);font-size:10.5px;letter-spacing:.05em}
+.learned-chip{margin-top:6px;display:inline-block;font-size:10px;letter-spacing:.06em;color:var(--cyan);border:1px solid rgba(var(--c-rgb),.35);padding:3px 8px;border-radius:3px}
 #status-panel .sp-arrow{color:var(--mute);font-size:13px}
 #status-panel .sp-led-inline{width:6px;height:6px;border-radius:50%;background:var(--mute);box-shadow:0 0 4px transparent;transition:background .2s,box-shadow .2s}
 #bookmarks-panel{position:fixed;top:60px;right:24px;width:380px;z-index:12;background:rgba(var(--panel-rgb,8,14,28),.96);border:1px solid rgba(var(--g-rgb),.4);border-radius:4px;box-shadow:0 0 24px rgba(var(--g-rgb),.18);backdrop-filter:blur(8px);padding:12px;transform:translateY(-8px);opacity:0;pointer-events:none;transition:opacity .18s ease-out,transform .22s ease-out}
@@ -974,6 +975,7 @@ body.theme-min #adam-core{opacity:.6}
     <div id="status-panel" class="td-hidden">
       <div class="sp-head"><span>◆ SYSTEM STATUS</span><span class="sp-close" onclick="toggleStatusPanel()">CLOSE</span></div>
       <div class="sp-row" onclick="toggleStatusPanel();togglePersonaPanel()"><span class="sp-name">lessons</span><span class="sp-val" id="sp-lessons">—</span></div>
+      <div class="sp-row"><span class="sp-name">model</span><span class="sp-val" id="sp-model">bake</span></div>
       <div class="sp-row" id="sp-learn-row" onclick="toggleStatusPanel();toggleLearnPanel()"><span class="sp-led-inline" id="ld-led"></span><span class="sp-name" id="ld-text">learning —</span><span class="sp-arrow">›</span></div>
       <div class="sp-row" id="sp-tests-row" onclick="toggleStatusPanel();toggleTestsPanel()"><span class="sp-led-inline" id="tp-led"></span><span class="sp-name" id="tp-text">tests —</span><span class="sp-arrow">›</span></div>
       <div class="sp-row" id="sp-shell-row" onclick="toggleStatusPanel();toggleShellPanel()"><span class="sp-led-inline" id="sh-led"></span><span class="sp-name" id="sh-text">shell —</span><span class="sp-arrow">›</span></div>
@@ -1311,6 +1313,7 @@ body.theme-min #adam-core{opacity:.6}
 <script>
 (function(){
   try{var u=new URL(location.href);var qt=u.searchParams.get('token');if(qt){try{localStorage.setItem('amni_token',qt)}catch(_){}u.searchParams.delete('token');try{history.replaceState(null,'',u.pathname+(u.search||'')+u.hash)}catch(_){}}}catch(_){}
+  try{var _ct=localStorage.getItem('amni_token')||'';if(_ct)document.cookie='amni_token='+encodeURIComponent(_ct)+';path=/;SameSite=Strict'+(location.protocol==='https:'?';Secure':'')}catch(_){}
   var _F=window.fetch.bind(window);
   window.fetch=function(input,init){
     init=init||{};
@@ -2096,8 +2099,7 @@ function _delveRun(arg){
   tm?(target=tm[1].toLowerCase(),text=tm[2]):dm?(target='debate',rounds=parseInt(dm[1]||'3',10),text=dm[2]):null;
   bubble('user','/delve '+arg,'<span class="badge">delve</span>');
   if(_delveES){try{_delveES.close()}catch(_){}_delveES=null}
-  let tok='';try{tok=localStorage.getItem('amni_token')||''}catch(_){}
-  const es=new EventSource('/api/delve/stream'+(tok?('?token='+encodeURIComponent(tok)):''));_delveES=es;
+  const es=new EventSource('/api/delve/stream');_delveES=es;
   _delveThinking('delve roundtable engaging…');
   es.onmessage=e=>{
     let d={};try{d=JSON.parse(e.data)}catch(_){return}
@@ -2251,6 +2253,13 @@ async function send(){
             try{var _stg=JSON.parse(edata).stage;
               window._SF||(window._SF={understanding:["Rao! lemme get my head around this…","figuring out what you need…","okay, processing your ask…","reading between the lines…"],recall:["rummaging through my memory…","checking what I remember…","digging through my notes…"],web:["hitting the web for the latest…","looking that up online…","scouring the net for you…","chasing down sources…"],reasoning:["thinking it through, step by step…","working out the logic…","reasoning it out… almost there","turning it over in my head…"],writing:["okay, here it comes!","putting it together…","writing it up…"]});
               if(bot.bubble.classList.contains('thinking')){var _F=window._SF[_stg]||window._SF.understanding,_si=0;var _show=function(){if(bot.bubble.classList.contains('thinking'))bot.bubble.innerHTML='<span style="color:var(--mute);font-style:italic">'+_F[_si%_F.length]+'</span>';_si++};if(bot._st)clearInterval(bot._st);_show();bot._st=setInterval(_show,2600)}
+            }catch(_){}
+          }else if(etype==='learned'){
+            try{
+              const L=JSON.parse(edata);
+              const chip=document.createElement('div');chip.className='learned-chip';
+              chip.textContent='saved: '+(L.answer||'').slice(0,80);
+              bot.msg.appendChild(chip);
             }catch(_){}
           }else if(etype==='meta'){
             const m=JSON.parse(edata);
@@ -2616,7 +2625,7 @@ _initPersonaPill();
 let _ldStats=null,_ldPanelOpen=false,_ldPollTimer=null,_ldLastTopic=null,_ldErrCount=0;
 function _ldHumanDur(s){if(!s||s<60)return Math.round(s||0)+'s';if(s<3600)return Math.round(s/60)+'m';if(s<86400)return (s/3600).toFixed(1)+'h';return (s/86400).toFixed(1)+'d'}
 function _ldHumanRate(r){return (r||0).toFixed(r>=10?0:1)}
-async function _pollLearningDaemon(){
+async function _pollLearningAngel(){
   try{
     const r=await fetch('/memory/daemon');
     if(!r.ok){_ldErrCount++;_ldUpdatePill('error',null);return}
@@ -2635,7 +2644,7 @@ function _ldUpdatePill(state,j){
   else if(state==='paused')txt.textContent='learning paused • '+n+' facts'
   else txt.textContent='idle • '+n+' facts • '+_ldHumanRate(j.facts_per_hour||0)+'/h'
 }
-function toggleLearnPanel(){_ldPanelOpen=!_ldPanelOpen;const p=document.getElementById('learn-panel');p.classList.toggle('show',_ldPanelOpen);const pp=document.getElementById('persona-panel');if(_ldPanelOpen&&pp&&pp.classList.contains('show')){pp.classList.remove('show');_personaPanelOpen=false}if(_ldPanelOpen)_pollLearningDaemon()}
+function toggleLearnPanel(){_ldPanelOpen=!_ldPanelOpen;const p=document.getElementById('learn-panel');p.classList.toggle('show',_ldPanelOpen);const pp=document.getElementById('persona-panel');if(_ldPanelOpen&&pp&&pp.classList.contains('show')){pp.classList.remove('show');_personaPanelOpen=false}if(_ldPanelOpen)_pollLearningAngel()}
 function _renderLearnPanel(){
   const j=_ldStats;if(!j)return;
   const now=document.getElementById('lp-now');const active=!!j.current_topic;
@@ -2654,10 +2663,10 @@ function _renderLearnPanel(){
   if(rt.length===0){recent.innerHTML='<div style="font-size:10px;color:var(--mute);text-align:center;padding:8px;font-style:italic">no completed topics yet</div>'}
   else{recent.innerHTML=rt.slice(0,6).map(t=>'<div class="lp-recent"><div class="t">'+esc(t.topic||'')+'</div><div class="meta">+'+(t.new||0)+' new · '+(t.reinforced||0)+' reinforced · '+_ldHumanDur(t.duration_s||0)+'</div></div>').join('')}
 }
-async function _daemonToggle(){if(!_ldStats)return;const action=_ldStats.enabled?'pause':'resume';try{await fetch('/skills/learning_daemon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({args:{action}})});await _pollLearningDaemon()}catch{}}
-async function _daemonTick(){try{await fetch('/skills/learning_daemon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({args:{action:'curiosity_tick'}})});setTimeout(_pollLearningDaemon,500)}catch{}}
-async function _daemonQueue(){const inp=document.getElementById('lp-queue-topic');const t=(inp.value||'').trim();if(!t)return;try{const r=await fetch('/skills/learning_daemon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({args:{action:'queue_topic',topic:t}})});if(r.ok){inp.value='';bubble('bot','Queued **'+esc(t)+'** for autonomous learning','<span class="badge">learn</span>');setTimeout(_pollLearningDaemon,400)}}catch{}}
-function _startLearnPolling(){if(_ldPollTimer)return;_pollLearningDaemon();_ldPollTimer=setInterval(_pollLearningDaemon,8000)}
+async function _daemonToggle(){if(!_ldStats)return;const action=_ldStats.enabled?'pause':'resume';try{await fetch('/skills/learning_daemon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({args:{action}})});await _pollLearningAngel()}catch{}}
+async function _daemonTick(){try{await fetch('/skills/learning_daemon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({args:{action:'curiosity_tick'}})});setTimeout(_pollLearningAngel,500)}catch{}}
+async function _daemonQueue(){const inp=document.getElementById('lp-queue-topic');const t=(inp.value||'').trim();if(!t)return;try{const r=await fetch('/skills/learning_daemon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({args:{action:'queue_topic',topic:t}})});if(r.ok){inp.value='';bubble('bot','Queued **'+esc(t)+'** for autonomous learning','<span class="badge">learn</span>');setTimeout(_pollLearningAngel,400)}}catch{}}
+function _startLearnPolling(){if(_ldPollTimer)return;_pollLearningAngel();_ldPollTimer=setInterval(_pollLearningAngel,8000)}
 _startLearnPolling();
 let _tpItems=[],_tpPanelOpen=false,_tpPollTimer=null,_tpIncludeDone=false;
 function _tpHumanAge(s){if(!s||s<60)return Math.round(s||0)+'s ago';if(s<3600)return Math.round(s/60)+'m ago';if(s<86400)return (s/3600).toFixed(1)+'h ago';return (s/86400).toFixed(1)+'d ago'}
@@ -3450,7 +3459,7 @@ document.addEventListener('keydown',e=>{
   if(key==='e'&&sh){e.preventDefault();toggleShellPanel();return}
 });
 input.addEventListener('input',()=>{input.style.height='auto';input.style.height=Math.min(160,input.scrollHeight)+'px'});
-async function refreshStats(){try{const r=await fetch('/stats');const j=await r.json();lessonPill.textContent='lessons '+(j.lessons_n||0);const lr=document.getElementById('sp-lessons');if(lr)lr.textContent=(j.lessons_n||0)+' indexed'}catch{}}
+async function refreshStats(){try{const r=await fetch('/stats');const j=await r.json();lessonPill.textContent='lessons '+(j.lessons_n||0);const lr=document.getElementById('sp-lessons');if(lr)lr.textContent=(j.lessons_n||0)+' indexed';const md=document.getElementById('sp-model');if(md){const b=(j.model&&j.model.backend)||'bake';const n=((j.model&&j.model.gguf&&j.model.gguf.recommended)||{}).quant||'';md.textContent=n?b+' · '+n:b}}catch{}}
 if(voiceOut)document.getElementById('voiceout-toggle').classList.add('on');
 refreshStats();setInterval(refreshStats,30000);
 const canvas=document.getElementById('netcanvas'),ctx=canvas.getContext('2d');

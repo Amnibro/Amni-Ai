@@ -1,0 +1,27 @@
+[Unit]
+Description=Adam Haven angel (Amni-AI Granite 3B, replies to replies and mentions only)
+After=adam-llama.service network-online.target
+Wants=adam-llama.service
+[Service]
+WorkingDirectory=%h/ai/Amni-Ai-bonsai
+Environment=AMNI_GEN_BACKEND=gguf
+Environment=AMNI_GGUF_MODEL=granite-3b
+Environment=AMNI_GGUF_URL=http://127.0.0.1:8807
+Environment=AMI_ENV=%h/.config/amni/adam.env
+Environment=AMI_NAME=Adam
+Environment=AMI_HOME=%h/.local/share/adam
+Environment=AMI_OWNER_ID=10
+Environment="AMI_MODEL_NAME=IBM Granite 4.2 3B (Q8_0, Amni-AI)"
+Environment="AMI_ENGINE=llama.cpp (Vulkan)"
+Environment=AMI_VISION_URL=http://127.0.0.1:8798
+Environment=AMI_GPU_CARD=card1
+Environment="AMI_DECODE_TPS=about 69"
+Environment=AMI_PEERS=Ami,Adam
+Environment=PATH=%h/.local/bin:/usr/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONWARNINGS=ignore
+ExecStart=%h/ai/Amni-Ai-bonsai/.venv-ami/bin/python -m amni.serve.haven_ami
+Restart=always
+RestartSec=77
+[Install]
+WantedBy=default.target

@@ -1,8 +1,8 @@
 import os;
-import check;
-import cred;
-import store;
-import dream;
+import .check;
+import .cred;
+import .store;
+import .dream;
 fn rd(p const byte[:]) byte[>..] { var o byte[>..] = []; read_file(p, o); o }
 fn main() {
 	let d = check::fresh("cred");

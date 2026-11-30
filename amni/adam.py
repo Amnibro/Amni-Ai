@@ -29,17 +29,25 @@ class Adam:
             except Exception:_man={}
             _isnv=str(_man.get('format','')).startswith('nvfp4')
             try:
+                from amni.inference.gf17_fpa import is_fpa_manifest as _is_fpa_man
+                _isfpa=_is_fpa_man(_man)
+            except Exception:_isfpa=str(_man.get('format','')).startswith('gf17_fpa') or _man.get('packing')=='factor_product_atlas_v1'
+            try:
                 import torch as _t;_freeg=(_t.cuda.mem_get_info()[0]/1e9) if _t.cuda.is_available() else 0.0
             except Exception:_freeg=0.0
             _atexdir=Path('bakes/granite41_3b_gf17_atex')
-            if (not _isnv) and ('gs' not in _man) and _atexdir.exists() and (_atexdir/'bake_manifest.json').exists() and _freeg>=5.0:
+            if (not _isnv) and (not _isfpa) and ('gs' not in _man) and _atexdir.exists() and (_atexdir/'bake_manifest.json').exists() and _freeg>=5.0:
                 bake=str(_atexdir);model=str(_atexdir)
                 try:_man=json.load(open(_atexdir/'bake_manifest.json'))
                 except Exception:_man={}
-            _isatex=('gs' in _man) and any((t or {}).get('q')==1 for t in (_man.get('tensors',{}) or {}).values())
+            _isatex=(not _isfpa) and ('gs' in _man) and any((t or {}).get('q')==1 for t in (_man.get('tensors',{}) or {}).values())
             if _isnv:
                 from amni.inference.nvfp4_atex_svc import Nvfp4AtexChatService
                 self.svc=Nvfp4AtexChatService(bake=bake,tok_src=model);print(f'[Adam] NVFP4-ATEX server model loaded: {bake}',flush=True)
+            elif _isfpa:
+                self.svc=None
+                self.runtime_error='gf17_fpa bake — Lane A compressed-domain train/serve via amni.inference.fpa_linear (not Gf17Atex .codes/.scale; freeze-quantize REFUTED; not a chat svc yet)'
+                print(f'[Adam] gf17_fpa / factor_product_atlas_v1 detected ({bake}) — use FpaBake/FpaLinear. Not routed through AtexLin.',flush=True)
             elif _isatex:
                 from amni.inference.granite_atex_svc import GraniteAtexChatService
                 self.svc=GraniteAtexChatService(bake=bake,tok_src=model);print(f'[Adam] int4-group ATEX GPU-resident model loaded ({_freeg:.1f}GB free): {bake}',flush=True)
@@ -48,6 +56,8 @@ class Adam:
         except Exception as e:
             self.runtime_error=str(e)
             print(f'[Adam] WARNING: StreamingChatService unavailable — chat generation will return runtime-error messages. Cached lesson-bank LUT hits, /healthz, /stats still work.\n  Reason: {e}',flush=True)
+        from amni.serve.gguf_runtime import svc as _rt_svc
+        self.svc=self.svc or _rt_svc()
         self.crawler_plugin=None
         if enable_crawler:
             try:
@@ -133,6 +143,11 @@ class Adam:
         for f in (facts or []):h.update(f.encode('utf-8','ignore'));h.update(b'\x1d')
         return f'PERSONA::{system[:80]}::{h.hexdigest()}::{message}'
     def chat_persona_stream(self,message:str,system:str,max_new_tokens:int=120,do_sample:bool=True,history:Optional[List[Tuple[str,str]]]=None,facts:Optional[List[str]]=None,is_private:bool=False):
+        from amni.serve.emergency import respond as _em_respond
+        em=_em_respond(message)
+        if em:
+            for chunk in [em[i:i+24] for i in range(0,len(em),24)]:yield chunk
+            return
         bus=getattr(self,'bus',None)
         if bus is not None and not is_private:
             try:v,home,c=bus.recall(message)
@@ -153,6 +168,16 @@ class Adam:
             if hit and not (bus is not None and bus.is_suppressed(hit)):
                 for chunk in [hit[i:i+24] for i in range(0,len(hit),24)]:yield chunk
                 return
+        try:
+            from amni.serve.gguf_runtime import enabled as _gguf_on,chat_stream as _gguf_stream
+        except Exception:
+            _gguf_on=lambda:False;_gguf_stream=None
+        if _gguf_on():
+            try:
+                for chunk in _gguf_stream(message,system=system,history=history,facts=facts,max_new_tokens=max_new_tokens,do_sample=do_sample):yield chunk
+                return
+            except Exception as _ge:
+                yield f'[gguf stream: {_ge}]';return
         if self.svc is None:
             why=(self.runtime_error or 'StreamingChatService was None at server boot — check the server logs for the underlying exception')[:400]
             msg=f'[Adam streaming chat unavailable — the GF(17) backend failed to initialize at boot. Reason: {why}. Diagnostic: `python -c "from amni.runtime import fetch; fetch()"`. Most common cause: prebuilt amni_kernels .pyd is Python-version-specific (cp313 currently). Rebuild via `cd amni_kernels && pip install maturin && maturin develop --release`, then restart the server.]'
@@ -163,6 +188,9 @@ class Adam:
         except Exception as e:yield f'[stream error: {e}]'
     def chat_persona(self,message:str,system:str,max_new_tokens:int=120,do_sample:bool=True,history:Optional[List[Tuple[str,str]]]=None,facts:Optional[List[str]]=None,is_private:bool=False)->Dict[str,Any]:
         t0=time.time()
+        from amni.serve.emergency import respond as _em_respond
+        em=_em_respond(message)
+        if em:return {'answer':em,'tier':'tier_emergency','tokens':0,'wall_s':round(time.time()-t0,3)}
         bus=getattr(self,'bus',None)
         if bus is not None and not is_private:
             try:
@@ -178,6 +206,17 @@ class Adam:
                 hit=sl.lookup_soft(message,k=1,cos_gate=float(os.environ.get('AMNI_RECALL_DIRECT_GATE','0.90')),margin=0.04)
                 if hit and not (bus is not None and bus.is_suppressed(hit)):return {'answer':hit,'tier':'tier1_sem_lut','tokens':0,'wall_s':round(time.time()-t0,3)}
             except Exception:pass
+        try:
+            from amni.serve.gguf_runtime import enabled as _gguf_on,chat as _gguf_chat
+        except Exception:
+            _gguf_on=lambda:False;_gguf_chat=None
+        if _gguf_on():
+            try:
+                r=_gguf_chat(message,system=system,history=history,facts=facts,max_new_tokens=max_new_tokens,do_sample=do_sample)
+                r['wall_s']=round(time.time()-t0,3)
+                return r
+            except Exception as _ge:
+                return {'answer':None,'error':str(_ge),'tier':'gguf_error','tokens':0,'wall_s':round(time.time()-t0,3)}
         if self.svc is None:return {'answer':None,'error':f'runtime not installed: {self.runtime_error}','tier':'runtime_missing','tokens':0,'wall_s':round(time.time()-t0,3)}
         try:resp,n=self.svc.chat(message,system=system,history=history,facts=facts,max_new_tokens=max_new_tokens,do_sample=do_sample,kb_top_k=int(os.environ.get('AMNI_PERSONA_KB_TOPK','4')))
         except Exception as e:return {'answer':None,'error':str(e),'tier':'persona_error','tokens':0,'wall_s':round(time.time()-t0,3)}

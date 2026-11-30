@@ -35,8 +35,9 @@ _open_repos/
 _test_e2e_tri/
 _tri_e2e/
 
-# Backups
+# Backups & Archives
 backups/
+archive/
 
 # Learnings (runtime generated)
 learnings/
@@ -94,6 +95,10 @@ data/*.jsonl
 manifest.json
 # Rust build artifacts (218MB target dir; users compile locally if no prebuilt .pyd)
 amni_kernels/target/
+crates/target/
+/adam_ray*.so
+/adam_ks*.so
+crates/adam-ks/tmp/
 amni_kernels/__pycache__/
 # Lesson bank state (per-install)
 *.npz
@@ -223,6 +228,12 @@ _iftest/
 /MOBILE.md
 scripts/*
 !scripts/amni_serve.py
+!scripts/lane_a_fpa_distill_v0.py
+!scripts/v19_rust_eval.py
+!scripts/x0_code_eval.py
+!scripts/v20_presubmit.py
+!scripts/adam_nightly.py
+!scripts/__init__.py
 
 # Root-level run/diagnostic output + scratch/runtime dumps (local only, never ship)
 /*.log
@@ -234,3 +245,17 @@ scripts/*
 /src/
 exports/
 lessons/
+
+# Rust build artifacts (amni_ai_core)
+crates/amni_ai_core/target/
+.venv-linux/
+!crates/*/tests/
+!crates/*/examples/
+/adam_gf17*.so
+
+amni/serve/kb/src/
+amni/serve/kb/atex/update/
+
+
+# Local Ami/Adam ban evidence (never ship)
+ban-evidence/

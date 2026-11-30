@@ -1,7 +1,7 @@
 import os;
 import base64;
-import store;
-import dream;
+import .store;
+import .dream;
 namespace cred;
 struct Sec { handle byte[>..], host byte[>..], val byte[>..] }
 fn vd(d const byte[:]) byte[>..] { store::at(d, "vault") }
