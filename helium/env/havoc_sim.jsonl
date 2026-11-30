@@ -1,0 +1,42 @@
+{"cmd": "?help", "out": "Havoc commands\n## Fun\n`?cat` · a random cat picture\n`?dog` · a random dog picture\n`?funfact` · a random fun fact\n`?dadjoke` · a random dad joke\n <Economy> <Fun> <Games>", "after": ""}
+{"cmd": "<Fun>", "out": "Havoc commands\n## Fun\n`?cat` · a random cat picture\n`?dog` · a random dog picture\n`?funfact` · a random fun fact\n`?dadjoke` · a random dad joke\n <Economy> <Fun> <Games>", "after": ""}
+{"cmd": "<Economy>", "out": "Havoc commands\n## Economy\n`?fish` · cast your pole for a fish (1 energy)\n`?mine` · swing your pickaxe for ore (1 energy)\n`?hunt` · go hunting, needs a Gun License (2 energy)\n`?sell all` · sell everything in your backpack\n`?stats` · your money, energy and tools\n`?shop` · tools and upgrades\n`?daily` · claim your daily reward\n`?wheel` · spin the prize wheel\n <Economy> <Fun> <Games>", "after": ""}
+{"cmd": "<Games>", "out": "Havoc commands\n## Games\n`?hangman` · guess the word\n`?trivia` · answer a question\n`?bet wheel <amount>` · bet on the wheel\n <Economy> <Fun> <Games>", "after": ""}
+{"cmd": "?stats", "out": "Adam\nOverview\n💵 $603.09\nNet Worth: $603.09\n⚡ Energy: ■■■■■■■■■■ 60/60\nPrivileges: Gun License\n\nTools\n🎣 Walmart Fishing Pole (0 casts used) · ⛏️ Harbor Freight Pickaxe (2 swings used)\n\nAssets\n🎒 Backpack (0/100): empty\n🍀 Pocket (0): empty\n\nPro tip: ?value <item> an item's rarity and price\n?charm list what every charm does\n?stats extra more fun numbers", "after": ""}
+{"cmd": "?stats", "out": "Adam\nOverview\n💵 $603.09\nNet Worth: $688.34\n⚡ Energy: ■■■■■■■■□□ 52/60\nPrivileges: Gun License\n\nTools\n🎣 Walmart Fishing Pole (5 casts used) · ⛏️ Harbor Freight Pickaxe (5 swings used)\n\nAssets\n🎒 Backpack (7/100): 🐟 Minnow x3, 🐠 Bluegill x2, 🪨 Copper Ore x2\n🍀 Pocket (0): empty\n\nPro tip: ?value <item> an item's rarity and price\n?charm list what every charm does\n?stats extra more fun numbers", "after": "?fish|?mine|?hunt"}
+{"cmd": "?stats extra", "out": "Adam\nAfter November 19, 2026\n🎣 Fishing: $870.25 earned · $4.74 lost\n⛏️ Mining: $3.00 earned · $7.92 lost\n💵 Daily: $225.00 earned\n🏅 Milestones: $250.00 earned\n🛒 Shop: $740.00 spent\n\nTotal earned: $1,348.25 · Total lost: $752.66\nNext milestone: 50 commands (4 to go)", "after": ""}
+{"cmd": "?sell all", "out": "🎒 Your backpack is empty. Go ?fish, ?mine or ?hunt first.", "after": ""}
+{"cmd": "?sell all", "out": "💰 You sold 7 items for $412.50. You now have $1,015.59.", "after": "?fish|?mine|?hunt"}
+{"cmd": "?sell", "out": "Usage: ?sell all or ?sell <item>", "after": ""}
+{"cmd": "?daily", "out": "💵 You claimed your daily $75.00. You now have $678.09. Come back tomorrow!", "after": ""}
+{"cmd": "?charm", "out": "Usage: ?charm <name> or ?charm list", "after": ""}
+{"cmd": "?charm list", "out": "🍀 Lucky charms (🟢 Mild · 🔵 Strong · 🟣 Insane)\n🔋 Second Wind: Your next 3 actions cost no energy\n🧲 Magnet: Double catch on your next ?fish\n🪙 Midas: Your next ?sell all pays 25% more\nOnly one fires per command. Buy them in ?shop.", "after": ""}
+{"cmd": "?shop", "out": "Adam\n## Fishing & Mining\n1. Dollar General Fishing Pole · $25.00\n2. Walmart Fishing Pole · $50.00\n3. Dick's Sporting Goods Fishing Pole · $100.00\n4. Harbor Freight Pickaxe · $40.00\nBuy with ?shop <number> or its name\n <Fishing & Mining> <Hunting> <Next ▶>", "after": ""}
+{"cmd": "?shop 1", "out": "You already have a better fishing pole: Walmart Fishing Pole.", "after": ""}
+{"cmd": "?shop 2", "out": "You already have a Walmart Fishing Pole (0 casts used).", "after": ""}
+{"cmd": "?shop 3", "out": "🛒 You traded in your Walmart Fishing Pole for $25.00 and bought a Dick's Sporting Goods Fishing Pole for $100.00. You now have $528.09.", "after": ""}
+{"cmd": "?wheel", "out": "🎡 Wheels\nYou've got 2 free spins waiting: ?wheel free\nPaid spins: ?bet wheel <amount>\nReady when you are", "after": ""}
+{"cmd": "?wheel free", "out": "/uploads/1796066335622-0c52a4fecb9b48fb.gif\n(the message changed:)\n🎡 The wheel stops on 💰 JACKPOT! You won $10,000.00. You now have $10,528.09. Free spins left: 1", "after": ""}
+{"cmd": "?value", "out": "Usage: ?value <item>", "after": ""}
+{"cmd": "?hangman", "out": "🎯 Hangman! Category: Clothing\n_ _ _ _ _\nGuess with ?guess <letter>", "after": ""}
+{"cmd": "?trivia", "out": "🧠 Trivia: Which planet is known as the Red Planet? Answer with ?answer <text>", "after": ""}
+{"cmd": "?guess", "out": "🎯 No such letter. _ _ _ _ _  Wrong guesses: 1/6", "after": ""}
+{"cmd": "?answer", "out": "🧠 Correct! You won $5.00. You now have $608.09.", "after": ""}
+{"cmd": "?fish", "out": "🎣 **Adam** caught 🐟 **Minnow** (common)! It went into your backpack.", "after": ""}
+{"cmd": "?fish", "out": "🎣 **Adam** caught 🐠 **Bluegill** (uncommon)! It went into your backpack.", "after": ""}
+{"cmd": "?fish", "out": "🎣 **Adam** caught 🐡 **Pufferfish** (rare)! It went into your backpack.", "after": ""}
+{"cmd": "?fish", "out": "🎣 **Adam** caught 🐟 **Perch** (common)! It went into your backpack.", "after": ""}
+{"cmd": "?fish", "out": "🎣 **Adam** caught 🦈 **Dogfish** (rare)! It went into your backpack.", "after": ""}
+{"cmd": "?fish", "out": "🎣 **Adam** caught 🐟 **Shad** (common)! It went into your backpack.", "after": ""}
+{"cmd": "?fish", "out": "🎣 **Adam** caught 🦞 **Crayfish** (uncommon)! It went into your backpack.", "after": ""}
+{"cmd": "?fish", "out": "🎣 **Adam** reeled in an old boot. Nothing to keep.", "after": ""}
+{"cmd": "?mine", "out": "⛏️ **Adam** dug up 🪨 **Copper Ore** (common)! It went into your backpack.", "after": ""}
+{"cmd": "?mine", "out": "⛏️ **Adam** dug up 💎 **Quartz** (uncommon)! It went into your backpack.", "after": ""}
+{"cmd": "?mine", "out": "⛏️ **Adam** dug up 🪨 **Iron Ore** (common)! It went into your backpack.", "after": ""}
+{"cmd": "?mine", "out": "⛏️ **Adam** dug up 🥇 **Gold Nugget** (rare)! It went into your backpack.", "after": ""}
+{"cmd": "?mine", "out": "⛏️ **Adam** hit solid rock and found nothing.", "after": ""}
+{"cmd": "?hunt", "out": "🏹 **Adam** bagged a 🐇 **Rabbit** (common)! It went into your backpack.", "after": ""}
+{"cmd": "?hunt", "out": "🏹 **Adam** bagged a 🦆 **Duck** (common)! It went into your backpack.", "after": ""}
+{"cmd": "?hunt", "out": "🏹 **Adam** bagged a 🦌 **Deer** (rare)! It went into your backpack.", "after": ""}
+{"cmd": "?hunt", "out": "🏹 **Adam** tracked a boar but it got away.", "after": ""}
+{"cmd": "?wheel free", "out": "🎡 The wheel stops on 🪙 $50.00. You won $50.00. Free spins left: 0", "after": "?wheel free"}
