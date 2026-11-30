@@ -1,0 +1,34 @@
+import os;
+import store;
+import check;
+fn main() {
+	let d = check::fresh("store");
+	let bare = check::fresh("bare");
+	var pol byte[>..] = [];
+	read_file("policy.tsv", pol);
+	write_file(store::at(d, "policy.tsv"), pol);
+	check::ok("no policy fails closed", store::trust_of(bare, "user:Anthony") == "untrusted" && store::put(bare, "k", "v", "user:Anthony").state == "quarantine");
+	check::ok("longest prefix wins", store::trust_of(d, "game:havoc") == "observed" && store::trust_of(d, "user:Anthony") == "trusted");
+	check::ok("unknown source is untrusted", store::trust_of(d, "stranger") == "untrusted");
+	let a = store::put(d, "havoc.cmd.fish", "?fish", "self:adam");
+	let b = store::put(d, "havoc.cmd.havoc", "?havoc", "self:adam");
+	let u = store::put(d, "pref.lang", "US English\twith a tab\nand a newline \\ slash", "user:Anthony");
+	check::ok("self writes are quarantined", a.state == "quarantine" && b.state == "quarantine");
+	check::ok("user writes are live", u.state == "live" && u.id == 3);
+	let fs = store::load(d);
+	check::ok("escape round trip", fs.len == 3 && fs[2].val == "US English\twith a tab\nand a newline \\ slash");
+	check::ok("quarantine stays out of context", find(store::context(d, ""), "?fish", 0) < 0 && find(store::context(d, ""), "pref.lang", 0) >= 0);
+	check::ok("untrusted source cannot verify", store::verify(d, "self:ami", "?fish ?havoc") == -1);
+	check::ok("whole token match only", !store::shown("?fish", "try ?fishing now") && store::shown("?fish", "Commands: ?fish, ?hunt") && store::shown("buy license", "You must BUY LICENSE first."));
+	check::ok("game output verifies only what it showed", store::verify(d, "game:havoc", "Havoc help: ?fish ?hunt ?mp rps") == 1);
+	let ctx = store::context(d, "havoc.");
+	check::ok("verified enters context", find(ctx, "?fish", 0) >= 0 && find(ctx, "?havoc", 0) < 0);
+	check::ok("observed source cannot hand-promote", !store::mark(d, b.id, "live", "game:havoc"));
+	check::ok("trusted source can hand-promote", store::mark(d, b.id, "live", "user:Anthony") && find(store::context(d, "havoc."), "?havoc", 0) >= 0);
+	check::ok("reject keeps the record", store::mark(d, b.id, "rejected", "") && store::load(d).len == 3 && find(store::context(d, ""), "?havoc", 0) < 0);
+	store::put(d, "pref.lang", "American English", "user:Anthony");
+	let c2 = store::context(d, "pref.");
+	check::ok("newest live value per key", find(c2, "American English", 0) >= 0 && find(c2, "with a tab", 0) < 0);
+	check::ok("quarantine listing", find(store::listing(d, "quarantine"), "#", 0) < 0 && find(store::listing(d, ""), "rejected", 0) >= 0);
+	check::done("store");
+}
