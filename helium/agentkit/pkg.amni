@@ -1,0 +1,17 @@
+import os;
+import agentkit.sys;
+import agentkit.terminal;
+fn pkg_dockerfile() byte[>..] { str("FROM debian:stable-slim\nCOPY hc /usr/local/bin/hc\nCOPY lib /opt/agentkit/lib\nCOPY agentkit /opt/agentkit/agentkit\nCOPY agentkit.amni /opt/agentkit/agentkit.amni\nENV HC_LIB=/opt/agentkit/lib\nWORKDIR /opt/agentkit\nENTRYPOINT [\"/usr/local/bin/hc\", \"agentkit.amni\", \"--\"]\n") }
+fn pkg_launcher() byte[>..] { str("#!/bin/sh\nset -e\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexport HC_LIB=\"${HC_LIB:-$DIR/lib}\"\nexec \"$DIR/hc\" \"$DIR/agentkit.amni\" -- \"$@\"\n") }
+fn pkg_launcher_win() byte[>..] { str("@echo off\r\nsetlocal\r\nset DIR=%~dp0\r\nif \"%HC_LIB%\"==\"\" set HC_LIB=%DIR%lib\r\n\"%DIR%hc.exe\" \"%DIR%agentkit.amni\" -- %*\r\n") }
+fn pkg_signing() byte[>..] { str("# Signing\nmacOS: codesign --sign \"Developer ID Application: NAME\" --options runtime amni && xcrun notarytool submit ...\nWindows: signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 amni.cmd\nSigning requires your Apple Developer ID and Authenticode certificates; this host has none, so run these on a machine that holds them.\n") }
+fn pkg_emit(dir const byte[:], out byte[>..]&) bool {
+	if dir.len == 0 { out.append("output dir required"); return false; }
+	make_dirs(dir);
+	if !write_file(str(dir, "/Dockerfile"), pkg_dockerfile()) { out.append("write Dockerfile failed"); return false; }
+	if !write_file(str(dir, "/amni"), pkg_launcher()) { out.append("write launcher failed"); return false; }
+	run_command(str("chmod +x ", shq(str(dir, "/amni"))));
+	if !write_file(str(dir, "/amni.cmd"), pkg_launcher_win()) { out.append("write windows launcher failed"); return false; }
+	if !write_file(str(dir, "/SIGNING.md"), pkg_signing()) { out.append("write signing notes failed"); return false; }
+	out.append(str("wrote Dockerfile, amni, amni.cmd and SIGNING.md to ", dir)); true
+}
