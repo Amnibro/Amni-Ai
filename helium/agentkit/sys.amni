@@ -1,29 +1,45 @@
 import os;
 import ffi;
 import json;
-extern "libc.so.6" {
+import net.sock;
+extern "libc.so.6?" {
 	fn c_pipe(p uint) i32 = "pipe";
-	fn c_fork() i32 = "fork";
-	fn c_dup2(a i32, b i32) i32 = "dup2";
 	fn c_close(fd i32) i32 = "close";
-	fn c_execvpe(f uint, a uint, e uint) i32 = "execvpe";
 	fn c_write(fd i32, b uint, n uint) int = "write";
 	fn c_read(fd i32, b uint, n uint) int = "read";
 	fn c_exit(c i32) = "_exit";
 	fn c_waitpid(p i32, s uint, o i32) i32 = "waitpid";
 	fn c_kill(p i32, s i32) i32 = "kill";
 	fn c_poll(p uint, n uint, ms i32) i32 = "poll";
-	fn c_open(p uint, f i32, m i32) i32 = "open";
-	fn c_socket(dom i32, typ i32, proto i32) i32 = "socket";
-	fn c_bind(fd i32, addr uint, len i32) i32 = "bind";
-	fn c_listen(fd i32, backlog i32) i32 = "listen";
-	fn c_accept(fd i32, addr uint, len uint) i32 = "accept";
-	fn c_setsockopt(fd i32, lvl i32, opt i32, val uint, len i32) i32 = "setsockopt";
-	fn c_getsockname(fd i32, addr uint, len uint) i32 = "getsockname";
+	fn c_fcntl(fd i32, c i32, a i32) i32 = "fcntl";
+	fn c_spawnp(pid uint, f uint, fa uint, at uint, a uint, e uint) i32 = "posix_spawnp";
+	fn c_fa_init(fa uint) i32 = "posix_spawn_file_actions_init";
+	fn c_fa_dup2(fa uint, a i32, b i32) i32 = "posix_spawn_file_actions_adddup2";
+	fn c_fa_open(fa uint, fd i32, p uint, f i32, m i32) i32 = "posix_spawn_file_actions_addopen";
+	fn c_fa_closefrom(fa uint, fd i32) i32 = "posix_spawn_file_actions_addclosefrom_np";
+	fn c_fa_free(fa uint) i32 = "posix_spawn_file_actions_destroy";
+	fn c_at_init(at uint) i32 = "posix_spawnattr_init";
+	fn c_at_flags(at uint, f i16) i32 = "posix_spawnattr_setflags";
+	fn c_at_free(at uint) i32 = "posix_spawnattr_destroy";
+}
+extern "kernel32.dll?" {
+	fn w_pipe(r uint, w uint, sa uint, n u32) i32 = "CreatePipe";
+	fn w_hinfo(h int, m u32, f u32) i32 = "SetHandleInformation";
+	fn w_create(app uint, cmd uint, pa uint, ta uint, inh i32, fl u32, env uint, cwd uint, si uint, pi uint) i32 = "CreateProcessA";
+	fn w_file(p uint, acc u32, sh u32, sa uint, disp u32, fl u32, t int) int = "CreateFileA";
+	fn w_close(h int) i32 = "CloseHandle";
+	fn w_write(h int, b uint, n u32, done uint, ov uint) i32 = "WriteFile";
+	fn w_read(h int, b uint, n u32, done uint, ov uint) i32 = "ReadFile";
+	fn w_peek(h int, b uint, n u32, rd uint, avail uint, left uint) i32 = "PeekNamedPipe";
+	fn w_wait(h int, ms u32) u32 = "WaitForSingleObject";
+	fn w_kill(h int, c u32) i32 = "TerminateProcess";
 }
 struct Proc { pid int = -1, wfd int = -1, rfd int = -1, buf byte[>..] = [] }
 fn le32(b const byte[:], o int) int { (b[o] as int) | (b[o + 1] as int) << 8 | (b[o + 2] as int) << 16 | (b[o + 3] as int) << 24 }
 fn put64(o byte[>..]&, v uint) { for i in 0..8 { o.push(((v >> (8 * i)) & 255) as! byte); } }
+fn le64(b const byte[:], o int) int { var v = 0; for i in 0..8 { v = v | (b[o + i] as int) << (8 * i); } v }
+fn set64(b byte[>..]&, o int, v int) { for i in 0..8 { b[o + i] = ((v >> (8 * i)) & 255) as! byte; } }
+fn zeros(n int) byte[>..] { var o byte[>..] = []; o.resize(n, 0); o }
 fn cz(s const byte[:]) byte[>..] { var o byte[>..] = []; o.append(s); o.push(0); o }
 var CFG_LOADED bool;
 var CFG_K byte[>..][>..];
@@ -55,37 +71,69 @@ fn expand_vars(s const byte[:]) byte[>..] {
 	}
 	o
 }
+fn win_quote(o byte[>..]&, s const byte[:]) {
+	var plain = s.len > 0; for c in s { if c == ' ' || c == '\t' || c == '"' { plain = false; } }
+	if plain { o.append(s); return; }
+	o.push('"'); var bs = 0;
+	for c in s { if c == '\\' { bs++; } else if c == '"' { for i in 0..2 * bs + 1 { o.push('\\'); } o.push('"'); bs = 0; } else { for i in 0..bs { o.push('\\'); } o.push(c); bs = 0; } }
+	for i in 0..2 * bs { o.push('\\'); } o.push('"');
+}
+fn win_spawn(argv byte[>..][>..]&, envv byte[>..][>..]&, p Proc&) bool {
+	var sa = zeros(24); sa[0] = 24; sa[16] = 1;
+	var r1 = zeros(8); var w1 = zeros(8); var r2 = zeros(8); var w2 = zeros(8);
+	if w_pipe(ffi::ptr(r1[..]), ffi::ptr(w1[..]), ffi::ptr(sa[..]), 0) == 0 { return false; }
+	if w_pipe(ffi::ptr(r2[..]), ffi::ptr(w2[..]), ffi::ptr(sa[..]), 0) == 0 { w_close(le64(r1, 0)); w_close(le64(w1, 0)); return false; }
+	w_hinfo(le64(w1, 0), 1, 0); w_hinfo(le64(r2, 0), 1, 0);
+	var nul = cz("NUL"); let nh = w_file(ffi::ptr(nul[..]), 0x40000000, 3, ffi::ptr(sa[..]), 3, 0, 0);
+	var si = zeros(104); si[0] = 104; si[61] = 1; set64(si, 80, le64(r1, 0)); set64(si, 88, le64(w2, 0)); set64(si, 96, nh);
+	var pi = zeros(24); var cmd byte[>..] = [];
+	for i in 0..argv.len { if i > 0 { cmd.push(' '); } win_quote(cmd, argv[i]); } cmd.push(0);
+	var eb byte[>..] = []; for s in envv { eb.append(s); eb.push(0); } eb.push(0); eb.push(0);
+	let ok = w_create(0 as uint, ffi::ptr(cmd[..]), 0 as uint, 0 as uint, 1, 0x08000000, if envv.len > 0 { ffi::ptr(eb[..]) } else { 0 as uint }, 0 as uint, ffi::ptr(si[..]), ffi::ptr(pi[..]));
+	w_close(le64(r1, 0)); w_close(le64(w2, 0)); if nh > 0 { w_close(nh); }
+	if ok == 0 { w_close(le64(w1, 0)); w_close(le64(r2, 0)); return false; }
+	w_close(le64(pi, 8));
+	p.pid = le64(pi, 0); p.wfd = le64(w1, 0); p.rfd = le64(r2, 0); p.buf.clear(); true
+}
 fn proc_spawn(argv byte[>..][>..]&, envv byte[>..][>..]&, p Proc&) bool {
 	if argv.len == 0 { return false; }
-	var a byte[>..] = []; a.resize(8, 0);
-	var b byte[>..] = []; b.resize(8, 0);
-	if c_pipe(ffi::ptr(a[..])) != 0 || c_pipe(ffi::ptr(b[..])) != 0 { return false; }
+	let os = os_kind();
+	if os == 2 { return win_spawn(argv, envv, p); }
+	var a = zeros(8); var b = zeros(8);
+	if c_pipe(ffi::ptr(a[..])) != 0 { return false; }
+	if c_pipe(ffi::ptr(b[..])) != 0 { c_close(le32(a, 0) as i32); c_close(le32(a, 4) as i32); return false; }
+	for k in 0..2 { c_fcntl(le32(a, 4 * k) as i32, 2, 1); c_fcntl(le32(b, 4 * k) as i32, 2, 1); }
 	var hold byte[>..][>..] = [];
 	for s in argv { hold.push(cz(s)); }
 	for s in envv { hold.push(cz(s)); }
 	var av byte[>..] = []; var ev byte[>..] = [];
 	for i in 0..hold.len { if i < argv.len { put64(av, ffi::ptr(hold[i][..])); } else { put64(ev, ffi::ptr(hold[i][..])); } }
 	put64(av, 0); put64(ev, 0);
-	var dn = cz("/dev/null");
-	let pid = c_fork() as int;
-	if pid == 0 {
-		c_dup2(le32(a, 0) as i32, 0); c_dup2(le32(b, 4) as i32, 1);
-		let nul = c_open(ffi::ptr(dn[..]), 1, 0); if nul >= 0 { c_dup2(nul, 2); }
-		for fd in 3..256 { c_close(fd as i32); }
-		c_execvpe(ffi::ptr(hold[0][..]), ffi::ptr(av[..]), ffi::ptr(ev[..])); c_exit(127);
-	}
+	var dn = cz("/dev/null"); var fa = zeros(256); var at = zeros(512); var pid = zeros(8); let mac = os == 1;
+	c_fa_init(ffi::ptr(fa[..])); c_fa_dup2(ffi::ptr(fa[..]), le32(a, 0) as i32, 0); c_fa_dup2(ffi::ptr(fa[..]), le32(b, 4) as i32, 1); c_fa_open(ffi::ptr(fa[..]), 2, ffi::ptr(dn[..]), 1, 0);
+	if mac { c_at_init(ffi::ptr(at[..])); c_at_flags(ffi::ptr(at[..]), 0x4000 as i16); } else { c_fa_closefrom(ffi::ptr(fa[..]), 3); }
+	let rc = c_spawnp(ffi::ptr(pid[..]), ffi::ptr(hold[0][..]), ffi::ptr(fa[..]), if mac { ffi::ptr(at[..]) } else { 0 as uint }, ffi::ptr(av[..]), ffi::ptr(ev[..]));
+	c_fa_free(ffi::ptr(fa[..])); if mac { c_at_free(ffi::ptr(at[..])); }
 	c_close(le32(a, 0) as i32); c_close(le32(b, 4) as i32);
-	if pid < 0 { c_close(le32(a, 4) as i32); c_close(le32(b, 0) as i32); return false; }
-	p.pid = pid; p.wfd = le32(a, 4); p.rfd = le32(b, 0); p.buf.clear(); true
+	if rc != 0 { c_close(le32(a, 4) as i32); c_close(le32(b, 0) as i32); return false; }
+	p.pid = le32(pid, 0); p.wfd = le32(a, 4); p.rfd = le32(b, 0); p.buf.clear(); true
 }
 fn proc_write(p Proc&, s const byte[:]) bool {
-	var buf byte[>..] = []; buf.append(s); var off = 0;
-	while off < buf.len { let n = c_write(p.wfd as i32, ffi::ptr(buf[off..]), (buf.len - off) as uint); if n <= 0 { return false; } off += n; }
+	var buf byte[>..] = []; buf.append(s); var off = 0; let w = os_kind() == 2; var done = zeros(8);
+	while off < buf.len { let n = if w { if w_write(p.wfd, ffi::ptr(buf[off..]), (buf.len - off) as u32, ffi::ptr(done[..]), 0 as uint) == 0 { -1 } else { le32(done, 0) } } else { c_write(p.wfd as i32, ffi::ptr(buf[off..]), (buf.len - off) as uint) }; if n <= 0 { return false; } off += n; }
 	true
 }
 fn fd_ready(fd int, ms int) bool {
+	if os_kind() == 2 {
+		let end = clock_ns() + ms * 1000000; var av = zeros(8);
+		loop { if w_peek(fd, 0 as uint, 0, 0 as uint, ffi::ptr(av[..]), 0 as uint) == 0 || le32(av, 0) > 0 { return true; } if clock_ns() >= end { return false; } sleep_ms(5); }
+	}
 	var pf byte[>..] = []; for i in 0..4 { pf.push(((fd >> (8 * i)) & 255) as! byte); } pf.push(1); pf.push(0); pf.push(0); pf.push(0);
 	c_poll(ffi::ptr(pf[..]), 1 as uint, ms as i32) > 0
+}
+fn proc_read(fd int, chunk byte[>..]&) int {
+	if os_kind() == 2 { var got = zeros(8); return if w_read(fd, ffi::ptr(chunk[..]), chunk.len as u32, ffi::ptr(got[..]), 0 as uint) == 0 { -1 } else { le32(got, 0) }; }
+	c_read(fd as i32, ffi::ptr(chunk[..]), chunk.len as uint)
 }
 fn proc_line(p Proc&, ms int, out byte[>..]&) bool {
 	out.clear();
@@ -96,7 +144,7 @@ fn proc_line(p Proc&, ms int, out byte[>..]&) bool {
 		let left = (end - clock_ns()) / 1000000;
 		if left <= 0 || !fd_ready(p.rfd, left) { return false; }
 		var chunk byte[>..] = []; chunk.resize(65536, 0);
-		let n = c_read(p.rfd as i32, ffi::ptr(chunk[..]), 65536 as uint);
+		let n = proc_read(p.rfd, chunk);
 		if n <= 0 { return false; }
 		p.buf.append(chunk[..n]);
 	}
@@ -104,6 +152,7 @@ fn proc_line(p Proc&, ms int, out byte[>..]&) bool {
 }
 fn proc_stop(p Proc&) {
 	if p.pid <= 0 { return; }
+	if os_kind() == 2 { w_close(p.wfd); w_close(p.rfd); if w_wait(p.pid, 1000) != 0 { w_kill(p.pid, 1); w_wait(p.pid, 0xFFFFFFFF as u32); } w_close(p.pid); p.pid = -1; return; }
 	c_close(p.wfd as i32); c_close(p.rfd as i32);
 	var st byte[>..] = []; st.resize(8, 0);
 	var waited = false;
@@ -127,34 +176,24 @@ fn words_of(s const byte[:]) byte[>..][>..] {
 fn now_s() int { time_ns() / 1000000000 }
 fn cut_utf8(s const byte[:], n int) const byte[:] { if s.len <= n { return s; } var k = n; while k > 0 && (s[k] & 0xC0) == 0x80 { k--; } s[..k] }
 fn loopback_listen() int, int {
-	let fd = c_socket(2, 1, 0);
-	if fd < 0 { return -1, 0; }
-	var one byte[>..] = []; for i in 0..4 { one.push(1); }
-	c_setsockopt(fd, 1, 2, ffi::ptr(one[..]), 4);
-	var a byte[>..] = []; a.push(2); a.push(0); a.push(0); a.push(0); a.push(127); a.push(0); a.push(0); a.push(1); for i in 0..8 { a.push(0); }
-	if c_bind(fd, ffi::ptr(a[..]), 16) != 0 { c_close(fd); return -1, 0; }
-	if c_listen(fd, 1) != 0 { c_close(fd); return -1, 0; }
-	var n byte[>..] = []; for i in 0..16 { n.push(0); } var l byte[>..] = []; l.push(16); l.push(0); l.push(0); l.push(0);
-	c_getsockname(fd, ffi::ptr(n[..]), ffi::ptr(l[..]));
-	let port = (n[2] as int) << 8 | (n[3] as int);
-	return fd, port;
+	let h = net::listen(net::addr("127.0.0.1", 0), 1);
+	if h < 0 { return -1, 0; }
+	return h, net::local_port(h);
 }
+fn loopback_close(fd int) { if fd >= 0 { net::close(fd); } }
 fn loopback_accept(fd int, ms int, query byte[>..]&) bool {
 	query.clear();
-	if !fd_ready(fd, ms) { return false; }
-	var aa byte[>..] = []; for i in 0..16 { aa.push(0); } var al byte[>..] = []; al.push(16); al.push(0); al.push(0); al.push(0);
-	let cfd = c_accept(fd as i32, ffi::ptr(aa[..]), ffi::ptr(al[..]));
+	if net::wait_one(fd, net::READ, ms) <= 0 { return false; }
+	let cfd = net::accept(fd);
 	if cfd < 0 { return false; }
-	var buf byte[>..] = []; for i in 0..4096 { buf.push(0); }
-	let got = c_read(cfd, ffi::ptr(buf[..]), 4096);
-	var line byte[>..] = []; if got > 0 { line.append(buf[..got]); }
+	net::blocking(cfd, true);
+	var line byte[>..] = []; net::recv(cfd, line, 4096);
 	let sp = find(line, " ", 0); let sp2 = find(line, " ", sp + 1);
 	let path = if sp >= 0 && sp2 > sp { line[sp + 1..sp2] } else { "" };
 	let q = find(path, "?", 0); if q >= 0 { query.append(path[q + 1..]); }
 	let body = "<html><body>You can close this tab and return to the terminal.</body></html>";
 	var resp byte[>..] = []; resp.append("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "); resp.append(str(body.len)); resp.append("\r\nConnection: close\r\n\r\n"); resp.append(body);
-	c_write(cfd, ffi::ptr(resp[..]), resp.len as uint);
-	c_close(cfd);
+	net::send_all(cfd, resp); net::close(cfd);
 	query.len > 0
 }
 fn url_decode(s const byte[:]) byte[>..] {
