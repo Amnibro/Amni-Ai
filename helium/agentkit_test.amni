@@ -6,6 +6,7 @@ import agentkit.cron;
 import agentkit.tools;
 import agentkit.context;
 import agentkit.terminal;
+import agentkit.subagents;
 var PASS = 0;
 var FAILS = 0;
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
@@ -261,8 +262,23 @@ fn test_terminal() {
 	tk.clear(); read_file(pending_path(), tk); var ts = json::Doc{}; let r4, e4 = json::parse(split(tk, '\n')[0], ts); var t4 byte[>..] = []; t4.append(jstr(ts, json::member(ts, r4, "token")));
 	check("term session covers", term_confirm(t4, "session", o) && grant_match(session_path(), "mv", "") && !grant_match(grants_path(), "mv", ""));
 }
+fn test_subagents() {
+	var ts byte[>..][>..] = []; ts.push(str("first task")); ts.push(str("second's task")); ts.push(str("third task"));
+	var o byte[>..] = [];
+	check("sub run ok", sub_run(ts, o));
+	var d = json::Doc{}; let r, e = json::parse(o, d);
+	check("sub returns array", e.len == 0 && json::count(d, r) == 3);
+	check("sub task 0", jstr(d, json::member(d, json::element(d, r, 0), "task")) == "first task" && contains(jstr(d, json::member(d, json::element(d, r, 0), "answer")), "task=first task"));
+	check("sub quotes task safely", contains(jstr(d, json::member(d, json::element(d, r, 1), "answer")), "second's task"));
+	let id0 = jstr(d, json::member(d, json::element(d, r, 0), "id")); let id2 = jstr(d, json::member(d, json::element(d, r, 2), "id"));
+	check("sub isolated context ids", id0 != id2 && contains(jstr(d, json::member(d, json::element(d, r, 0), "answer")), str("ctx=", id0)) && contains(jstr(d, json::member(d, json::element(d, r, 2), "answer")), str("ctx=", id2)));
+	check("sub small budget passed", contains(jstr(d, json::member(d, json::element(d, r, 0), "answer")), "tokens=1777") && contains(jstr(d, json::member(d, json::element(d, r, 0), "answer")), "steps=7"));
+	check("sub clears nested parallelism", contains(jstr(d, json::member(d, json::element(d, r, 0), "answer")), "par=[]"));
+	check("sub parallel env capped by max and request", sub_parallel("http://127.0.0.1:1/v1/x", 9) == 3 && sub_parallel("http://127.0.0.1:1/v1/x", 2) == 2 && sub_parallel("http://127.0.0.1:1/v1/x", 0) == 1);
+	var empty byte[>..][>..] = []; check("sub empty", sub_run(empty, o) && o == "[]");
+}
 fn main() {
-	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" || getenv_or("AMNI_SUB_DIR", "") != "/tmp/agentkit-test-sub" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -271,6 +287,7 @@ fn main() {
 	test_context();
 	test_control();
 	test_terminal();
+	test_subagents();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }

@@ -1,0 +1,61 @@
+import os;
+import json;
+import net.http;
+import agentkit.sys;
+import agentkit.llm;
+import agentkit.context;
+fn sub_dir() byte[>..] { let d = getenv_or("AMNI_SUB_DIR", str(ctx_root(), "/sub")); make_dirs(d); d }
+fn sub_bin() byte[>..] { var o byte[>..] = []; if env("AMNI_AGENTKIT", o) && o.len > 0 { return o; } o.clear(); o.append(args()[0]); o }
+fn sub_slots(url const byte[:]) int {
+	let v = find(url, "/v1/", 0);
+	if v < 0 { return 1; }
+	let r = net::http_fetch("GET", str(url[..v], "/props"), "", "", 5000);
+	if r.status != 200 { return 1; }
+	var d = json::Doc{}; let root, e = json::parse(r.body, d);
+	let n = jint(d, json::member(d, root, "total_slots"), 1); if n > 0 { n } else { 1 }
+}
+fn sub_parallel(url const byte[:], want int) int {
+	let env, ok = parse_int(getenv_or("AMNI_SUB_PARALLEL", ""));
+	let cap, cok = parse_int(getenv_or("AMNI_SUB_MAX", "7"));
+	var p = if ok && env > 0 { env } else { sub_slots(url) };
+	let m = if cok && cap > 0 { cap } else { 7 };
+	if p > m { p = m; } if p > want { p = want; } if p < 1 { 1 } else { p }
+}
+fn sub_run(tasks byte[>..][>..]&, out byte[>..]&) bool {
+	out.clear();
+	let n = tasks.len;
+	if n == 0 { out.append("[]"); return true; }
+	let dir = sub_dir();
+	let run = str("r", time_ns());
+	let bin = sub_bin();
+	var ids byte[>..][>..] = [];
+	var jobs byte[>..] = [];
+	for i in 0..n {
+		let id = str(run, "-", i);
+		ids.push(str(id));
+		write_file(str(dir, "/", id, ".task"), tasks[i]);
+		jobs.append(id); jobs.push('\n');
+	}
+	write_file(str(dir, "/", run, ".jobs"), jobs);
+	let par = sub_parallel(llm_url(), n);
+	let tok = getenv_or("AMNI_SUB_TOKENS", "1777");
+	let steps = getenv_or("AMNI_SUB_STEPS", "7");
+	var sh byte[>..] = [];
+	sh.append("cat "); sh.append(str(dir, "/", run, ".jobs")); sh.append(" | xargs -P "); sh.append(str(par)); sh.append(" -I{} sh -c 'AMNI_CTX_ID=\"$1\" AMNI_CTX_TOKENS=");
+	sh.append(tok); sh.append(" AMNI_TOOL_STEPS="); sh.append(steps); sh.append(" AMNI_SUB_PARALLEL= ");
+	sh.append(shq_sub(bin)); sh.append(" chat \"$(cat "); sh.append(shq_sub(str(dir, "/"))); sh.append("$1.task)\" > "); sh.append(shq_sub(str(dir, "/"))); sh.append("$1.out 2> "); sh.append(shq_sub(str(dir, "/"))); sh.append("$1.err' _ {}");
+	let rc = run_command(sh);
+	out.push('[');
+	for i in 0..n {
+		var ans byte[>..] = []; read_file(str(dir, "/", ids[i], ".out"), ans);
+		var err byte[>..] = []; read_file(str(dir, "/", ids[i], ".err"), err);
+		let failed = ans.len == 0;
+		if i > 0 { out.push(','); }
+		out.append("{\"id\":"); jq(out, ids[i]); out.append(",\"task\":"); jq(out, cut_utf8(tasks[i], 300)); out.append(",\"ok\":"); out.append(if failed { "false" } else { "true" }); out.append(",\"answer\":"); jq(out, trim(if failed { err } else { ans })); out.push('}');
+		delete_file(str(dir, "/", ids[i], ".task")); delete_file(str(dir, "/", ids[i], ".out")); delete_file(str(dir, "/", ids[i], ".err"));
+	}
+	out.push(']');
+	delete_file(str(dir, "/", run, ".jobs"));
+	rc == 0
+}
+fn shq_sub(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for c in s { if c == '\'' { o.append("'\\''"); } else { o.push(c); } } o.push('\''); o }
