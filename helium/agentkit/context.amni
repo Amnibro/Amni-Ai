@@ -3,6 +3,7 @@ import json;
 import agentkit.sys;
 import net.http;
 import agentkit.sessions;
+import agentkit.screen;
 struct Ctx { id byte[>..] = [], dir byte[>..] = [], sys byte[>..] = [], sum byte[>..] = [], upto int = 1, offs int[>..] = [], lens int[>..] = [], toks int[>..] = [], kinds int[>..] = [], keys byte[>..][>..] = [], hashes uint[>..] = [], at int[>..] = [], spills int = 0 }
 fn ctx_root() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
 fn tok_est(n int) int { (n + 3) / 4 }
@@ -163,7 +164,7 @@ fn ref_resolve(kind const byte[:], arg const byte[:], out byte[>..]&) bool {
 	let cap, cok = parse_int(getenv_or("AMNI_REF_BYTES", "20000")); let lim = if cok { cap } else { 20000 };
 	if kind == "file" { if !read_file_range(arg, 0, lim, out) || out.len == 0 { out.clear(); out.append("[@file not found: "); out.append(arg); out.push(']'); return false; } }
 	else if kind == "dir" { var ls byte[>..] = []; if !list_dir(arg, ls) { out.append("[@dir not found: "); out.append(arg); out.push(']'); return false; } for e in split(ls, '\n') { if e.len > 0 { out.append(e); out.append(if is_dir(str(arg, "/", e)) { "/\n" } else { "\n" }); } } }
-	else if kind == "url" { let r = net::http_fetch("GET", arg, "", "", 20000); if r.status < 200 || r.status >= 300 { out.append("[@url HTTP "); out.append(str(r.status)); out.push(']'); return false; } out.append(cut_utf8(r.body, lim)); }
+	else if kind == "url" { let r = net::http_fetch("GET", arg, "", "", 20000); if r.status < 200 || r.status >= 300 { out.append("[@url HTTP "); out.append(str(r.status)); out.push(']'); return false; } var rb byte[>..] = []; rb.append(cut_utf8(r.body, lim)); screen_output(str("url:", arg), rb, out); }
 	else if kind == "session" { var raw byte[>..] = []; var found = false; for d in session_dirs() { if find_session(d, arg, 0, raw) { found = true; break; } } if !found { out.append("[@session not found: "); out.append(arg); out.push(']'); return false; } ref_render_session(raw, out); }
 	else { return false; }
 	write_file(cp, out); true

@@ -9,6 +9,7 @@ import agentkit.context;
 import agentkit.terminal;
 import agentkit.subagents;
 import agentkit.hooks;
+import agentkit.screen;
 import agentkit.checkpoints;
 import net.http;
 struct Call { id byte[>..] = [], name byte[>..] = [], args byte[>..] = [] }
@@ -184,8 +185,9 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 			if !cut { let cs2 = ctl_poll(c.id, rd); if cs2 > 0 { cut = true; ctl_send(c.id, if cs2 == 1 { str("stop") } else { str("redirect ", rd) }); } }
 			let ok = if cut { res.append("[skipped: the owner interrupted]"); false } else { tool_run(ms, calls[k].name, calls[k].args, res) };
 			trace.append(str(if via_native { "native " } else { "fenced " }, calls[k].name, " ", cut_utf8(calls[k].args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
+			var scr byte[>..] = []; screen_ext(calls[k].name, res, scr);
 			let prior = ctx_seen(c, str(calls[k].name, " ", calls[k].args), res, c.offs.len);
-			let body = if prior >= 0 { str("[unchanged: identical to the earlier result of this same call, still in context above]") } else { ctx_spill(c, res, spill) };
+			let body = if prior >= 0 { str("[unchanged: identical to the earlier result of this same call, still in context above]") } else { ctx_spill(c, scr, spill) };
 			if prior >= 0 { trace.append("deduped repeat result\n"); }
 			if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, calls[k].id); t.append(",\"content\":"); jq(t, body); t.push('}'); ctx_add(c, t); }
 			else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(calls[k], body)); }
