@@ -1,0 +1,39 @@
+import os;
+import store;
+import durable;
+import check;
+fn rd(p const byte[:]) byte[>..] { var o byte[>..] = []; read_file(p, o); o }
+fn main() {
+	let d = check::fresh("durable");
+	let c = str(d, "/count");
+	let flag = str(d, "/flag");
+	check::ok("run ids are checked", durable::good("r1.a-b_c") && !durable::good("../x") && !durable::good("") && !durable::good("a/b"));
+	check::ok("nothing checkpointed yet", durable::next(d, "r0") == 1 && durable::step(d, "r0", 1).len == 0);
+	let msg = "line one\n\"quoted\"\ttab \\ slash caf\xc3\xa9";
+	check::ok("checkpoint round trip", durable::ckpt(d, "r0", 1, "ok", msg) && durable::step(d, "r0", 1) == str("ok\n", msg));
+	check::ok("state advances on ok", durable::next(d, "r0") == 2);
+	check::ok("checkpoints live on disk in amnitex", is_dir(str(d, "/atex/pages")) && file_exists(str(d, "/atex/index.json")));
+	write_file(str(d, "/p1"), str("echo a >> ", c, "\necho b >> ", c, "\n\necho c >> ", c, "\n"));
+	let rc1, o1 = durable::exec(d, "r1", str(d, "/p1"));
+	check::ok("run completes", rc1 == 0 && find(o1, "done 3 steps", 0) >= 0 && rd(c) == "a\nb\nc\n");
+	let rc2, o2 = durable::exec(d, "r1", str(d, "/p1"));
+	check::ok("finished run never repeats a step", rc2 == 0 && count(o2, "skip") == 3 && rd(c) == "a\nb\nc\n");
+	write_file(c, "");
+	write_file(str(d, "/p2"), str("echo 1 >> ", c, "\ntest -f ", flag, " && echo 2 >> ", c, "\necho 3 >> ", c, "\n"));
+	let rc3, o3 = durable::exec(d, "r2", str(d, "/p2"));
+	check::ok("failure stops the run", rc3 == 1 && find(o3, "stopped at step 2", 0) >= 0 && rd(c) == "1\n" && durable::next(d, "r2") == 2);
+	write_file(flag, "");
+	let rc4, o4 = durable::exec(d, "r2", str(d, "/p2"));
+	check::ok("resume starts at the failed step", rc4 == 0 && find(o4, "skip 1", 0) >= 0 && rd(c) == "1\n2\n3\n");
+	write_file(c, "");
+	durable::ckpt(d, "r3", 1, "ok", "a");
+	durable::ckpt(d, "r3", 2, "running", "crashed here");
+	write_file(str(d, "/p3"), str("echo 1 >> ", c, "\necho 2 >> ", c, "\necho 3 >> ", c, "\n"));
+	check::ok("crash leaves the step marked running", find(durable::status(d, "r3", 3), "step 2: running", 0) >= 0);
+	let rc5, o5 = durable::exec(d, "r3", str(d, "/p3"));
+	check::ok("crashed step reruns, finished ones do not", rc5 == 0 && rd(c) == "2\n3\n" && find(o5, "skip 1", 0) >= 0);
+	check::ok("step output is kept", durable::step(d, "r3", 3) == "ok\n");
+	let rc6, o6 = durable::exec(d, "../bad", str(d, "/p3"));
+	check::ok("bad run refused", rc6 == 2 && find(o6, "refused", 0) == 0);
+	check::done("durable");
+}

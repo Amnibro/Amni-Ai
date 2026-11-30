@@ -2,6 +2,7 @@ import os;
 import store;
 import dream;
 import travel;
+import durable;
 fn av(i int) byte[>..] { var o byte[>..] = []; if i < arg_count() { arg(i, o); } o }
 fn slurp(p const byte[:]) byte[>..] { var o byte[>..] = []; if p == "-" { read_stdin(o); } else { read_file(p, o); } o }
 fn say(s const byte[:]) { write_stdout(s); }
@@ -21,8 +22,12 @@ fn main() {
 	if c == "snapdiff" { say(travel::diff(d, av(3), av(4), av(5))); return; }
 	if c == "fork" { if !travel::fork(d, av(3), to_int(av(4)), av(5)) { say("refused: source missing or destination exists\n"); exit(2); } say(str("forked ", av(3), " at line ", av(4), " into ", av(5), "\n")); return; }
 	if c == "lineage" { say(travel::lineage(d, av(3))); return; }
+	if c == "exec" { let rc, out = durable::exec(d, av(3), av(4)); say(out); if rc != 0 { exit(rc); } return; }
+	if c == "ckpt" { if !durable::good(av(3)) || !durable::ckpt(d, av(3), to_int(av(4)), av(5), slurp(av(6))) { say("refused\n"); exit(2); } say(str("checkpointed ", av(3), " step ", av(4), " ", av(5), "\n")); return; }
+	if c == "step" { say(str(durable::step(d, av(3), to_int(av(4))), "\n")); return; }
+	if c == "runstatus" { say(durable::status(d, av(3), to_int(av(4)))); return; }
 	if c == "context" { say(store::context(d, av(3))); return; }
 	if c == "quarantine" || c == "list" { say(store::listing(d, if c == "list" { "" } else { "quarantine" })); return; }
-	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert|snap|snaps|snapdiff|rollback|fork|lineage <dir> ...\n");
+	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert|snap|snaps|snapdiff|rollback|fork|lineage|exec|ckpt|step|runstatus <dir> ...\n");
 	exit(1);
 }
