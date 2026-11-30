@@ -52,7 +52,7 @@ fn cmd_sessions() int {
 	if arg_or(5, "") == "summary" { var sm byte[>..] = []; if session_summary(llm_url(), arg_or(3, ""), o, sm) { print(sm); return 0; } return fail(sm); }
 	print(o); 0
 }
-fn worker(task const byte[:], tr byte[>..]&) byte[>..] { var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); let st, sok = parse_int(getenv_or("AMNI_TOOL_STEPS", "7")); var o byte[>..] = []; let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously. Use tools when they help, do the task completely and give the result."), task, ms, if sok && st > 0 { st } else { 7 }, getenv_or("AMNI_CTX_ID", ""), tr, o); mcp_close_all(ms); if ok { o } else { str("error: ", o) } }
+fn worker(task const byte[:], tr byte[>..]&) byte[>..] { let cid = getenv_or("AMNI_CTX_ID", str("c", time_ns() / 1000)); write_stderr(str("context ", cid, "\n")); var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); let st, sok = parse_int(getenv_or("AMNI_TOOL_STEPS", "7")); var o byte[>..] = []; let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously. Use tools when they help, do the task completely and give the result."), task, ms, if sok && st > 0 { st } else { 7 }, cid, tr, o); mcp_close_all(ms); if ok { o } else { str("error: ", o) } }
 fn run_job(prompt const byte[:], goal bool, rounds int) byte[>..] { var tr byte[>..] = []; if !goal { return worker(prompt, tr); } var o byte[>..] = []; goal_run(llm_url(), prompt, rounds, o) { t, ev => worker(t, ev) }; o }
 fn cmd_cron() int {
 	let sub = arg_or(2, "list");
@@ -75,6 +75,7 @@ fn cmd_goal() int {
 	let done = goal_run(llm_url(), arg_or(2, ""), if rok && r > 0 { r } else { 7 }, o) { t, ev => worker(t, ev) };
 	print(o); if done { 0 } else { 2 }
 }
+fn cmd_ctl() int { let id = arg_or(2, ""); let what = arg_or(3, ""); let line = if what == "redirect" { str("redirect ", arg_or(4, "")) } else { str(what) }; if (what != "stop" && what != "redirect") || !ctl_send(id, line) { return fail("ctl: <context-id> stop | redirect <text>"); } print("sent"); 0 }
 fn cmd_chat() int {
 	var tr byte[>..] = []; let o = worker(arg_or(2, ""), tr);
 	if arg_or(3, "") == "trace" { write_stderr(tr); }
@@ -82,7 +83,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }

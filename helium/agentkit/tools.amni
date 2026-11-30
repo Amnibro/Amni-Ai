@@ -121,6 +121,7 @@ fn summarize(url const byte[:], prev const byte[:], txt const byte[:]) byte[>..]
 	if ok { o } else { str("") }
 }
 fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>..]&, max_steps int, cid const byte[:], trace byte[>..]&, out byte[>..]&) bool {
+	var b = Budget{ steps: max_steps, tokens: env_int("AMNI_TOOL_TOKENS", 0), secs: env_int("AMNI_TOOL_SECONDS", 0), t0: time_ns() };
 	out.clear();
 	let tools = tool_spec(ms);
 	var native = getenv_or("AMNI_TOOL_MODE", "native") != "fenced";
@@ -131,31 +132,42 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 	let spill = env_int("AMNI_SPILL_BYTES", 2777);
 	var msgs byte[>..][>..] = [];
 	var step = 0;
-	while step < max_steps {
+	var last = false;
+	var rd byte[>..] = [];
+	var note byte[>..] = [];
+	while !last {
 		step++;
+		let cs = ctl_poll(c.id, rd);
+		if cs == 1 { trace.append("stopped by the owner\n"); ctx_add(c, msg("user", "[the owner stopped this run]")); out.append(str("stopped by the owner after ", step - 1, " steps")); return false; }
+		if cs == 2 { trace.append(str("redirected: ", rd, "\n")); ctx_add(c, msg("user", str("[the owner redirects you] ", rd))); }
+		last = budget_check(b, step, note);
+		if note.len > 0 { trace.append(str(note, "\n")); ctx_add(c, msg("user", note)); }
 		let fp = fence_prompt(tools);
 		let folded = ctx_compress(c, ctx_budget(url, tok_est(if native { tools.len } else { fp.len })), 4) { p, t => summarize(url, p, t) };
 		if folded > 0 { trace.append(str("compressed ", folded, " messages into the summary; ", ctx_tokens(c), " tokens in context\n")); }
 		ctx_window(c, msgs);
-		if !native { var s byte[>..] = []; s.append("{\"role\":\"system\",\"content\":"); jq(s, str(ctx_sys_text(c), "\n\n", fp)); s.push('}'); msgs[0] = copy(s); }
+		if !native && !last { var s byte[>..] = []; s.append("{\"role\":\"system\",\"content\":"); jq(s, str(ctx_sys_text(c), "\n\n", fp)); s.push('}'); msgs[0] = copy(s); }
 		var d = json::Doc{}; var m = -1; var err byte[>..] = [];
-		if !llm_post(url, chat_body(msgs, tools, native), d, m, err) {
+		if !llm_post(url, chat_body(msgs, tools, native && !last), d, m, err) {
 			if !native || !(starts_with(err, "model server HTTP 4") || starts_with(err, "model server HTTP 5")) { out.append(err); return false; }
-			native = false; trace.append("native tools rejected, using fenced format\n"); step--; continue;
+			native = false; trace.append("native tools rejected, using fenced format\n"); step--; last = false; b.warned = false; continue;
 		}
+		b.used += jint(d, json::member(d, json::member(d, 0, "usage"), "completion_tokens"), 0);
 		let content = jstr(d, json::member(d, m, "content"));
 		let tc = json::member(d, m, "tool_calls");
 		var calls Call[>..] = [];
 		json::each(d, tc) { t => let f = json::member(d, t, "function"); add_call(d, f, calls.len, calls); let id = jstr(d, json::member(d, t, "id")); if id.len > 0 { calls[calls.len - 1].id.clear(); calls[calls.len - 1].id.append(id); } };
 		let via_native = calls.len > 0;
 		if !via_native { fenced_calls(content, calls); }
-		if calls.len == 0 { ctx_add(c, msg("assistant", content)); out.append(content); return true; }
+		if calls.len == 0 || last { ctx_add(c, msg("assistant", content)); out.append(if content.len > 0 { content } else { str("stopped at the budget without a final answer") }); return content.len > 0; }
 		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); ctx_add(c, a); }
 		else { ctx_add(c, msg("assistant", content)); }
 		var obs byte[>..] = [];
+		var cut = false;
 		for k in 0..calls.len {
 			var res byte[>..] = [];
-			let ok = tool_run(ms, calls[k].name, calls[k].args, res);
+			if !cut { let cs2 = ctl_poll(c.id, rd); if cs2 > 0 { cut = true; ctl_send(c.id, if cs2 == 1 { str("stop") } else { str("redirect ", rd) }); } }
+			let ok = if cut { res.append("[skipped: the owner interrupted]"); false } else { tool_run(ms, calls[k].name, calls[k].args, res) };
 			trace.append(str(if via_native { "native " } else { "fenced " }, calls[k].name, " ", cut_utf8(calls[k].args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
 			let prior = ctx_seen(c, str(calls[k].name, " ", calls[k].args), res, c.offs.len);
 			let body = if prior >= 0 { str("[unchanged: identical to the earlier result of this same call, still in context above]") } else { ctx_spill(c, res, spill) };
@@ -165,6 +177,5 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		}
 		if obs.len > 0 { ctx_add(c, msg("user", obs)); }
 	}
-	out.append("stopped after "); out.append(str(max_steps)); out.append(" steps without a final answer");
 	false
 }

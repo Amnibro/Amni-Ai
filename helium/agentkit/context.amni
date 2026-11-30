@@ -74,7 +74,7 @@ fn any_of(line const byte[:], alts byte[>..][>..]&) bool { let l = lc(line); for
 fn alts_of(q const byte[:]) byte[>..][>..] { var o byte[>..][>..] = []; let lq = lc(q); for a in split(lq, '|') { let t = trim(a); if t.len > 0 { o.push(str(t)); } } o }
 fn context_read(ref const byte[:], lines const byte[:], query const byte[:], exclude const byte[:], out byte[>..]&) bool {
 	out.clear();
-	if !safe_id(ref) { out.append("bad ref"); return false; }
+	if !safe_id(ref) { out.append("bad ref: refs look like <id>-<n> and come from a stored tool output; read files with a file tool instead"); return false; }
 	var t byte[>..] = [];
 	if !read_file(str(ctx_root(), "/spill/", ref, ".txt"), t) { out.append("no such ref"); return false; }
 	let ls = split(t, '\n');
@@ -100,4 +100,25 @@ fn project_notes(start const byte[:]) byte[>..] {
 	var k = dirs.len;
 	while k > 0 { k--; for n in names { var t byte[>..] = []; let p = str(dirs[k], if dirs[k] == "/" { "" } else { "/" }, n); if read_file(p, t) && t.len > 0 && o.len < (if cok { cap } else { 7000 }) { o.append("\n\n# "); o.append(p); o.push('\n'); o.append(cut_utf8(t, (if cok { cap } else { 7000 }) - o.len)); } } }
 	o
+}
+fn ctl_path(id const byte[:]) byte[>..] { str(ctx_root(), "/", id, ".ctl") }
+fn ctl_send(id const byte[:], line const byte[:]) bool { safe_id(id) && append_file(ctl_path(id), str(trim(line), "\n")) }
+fn ctl_poll(id const byte[:], redirect byte[>..]&) int {
+	redirect.clear();
+	var t byte[>..] = [];
+	if !read_file(ctl_path(id), t) || t.len == 0 { return 0; }
+	delete_file(ctl_path(id));
+	var stop = false;
+	for ln in split(t, '\n') { let l = trim(ln); if l == "stop" { stop = true; } else if starts_with(l, "redirect ") { if redirect.len > 0 { redirect.push('\n'); } redirect.append(trim(l[9..])); } }
+	if stop { 1 } else if redirect.len > 0 { 2 } else { 0 }
+}
+struct Budget { steps int = 7, tokens int = 0, secs int = 0, used int = 0, t0 int = 0, warned bool = false }
+fn budget_check(b Budget&, step int, note byte[>..]&) bool {
+	note.clear();
+	let el = (time_ns() - b.t0) / 1000000000;
+	let last = step >= b.steps || (b.tokens > 0 && b.used >= b.tokens) || (b.secs > 0 && el >= b.secs);
+	let warn = !b.warned && (step * 10 >= b.steps * 7 || (b.tokens > 0 && b.used * 10 >= b.tokens * 7) || (b.secs > 0 && el * 10 >= b.secs * 7));
+	if last { note.append(str("[budget] This is your final step (step ", step, " of ", b.steps, ", ", b.used, " tokens, ", el, "s). Tools are off: answer now with what you have and say what is left.")); }
+	else if warn { b.warned = true; note.append(str("[budget] Step ", step, " of ", b.steps, " (", b.used, if b.tokens > 0 { str(" of ", b.tokens) } else { str("") }, " tokens, ", el, if b.secs > 0 { str(" of ", b.secs) } else { str("") }, "s). Start wrapping up.")); }
+	last
 }
