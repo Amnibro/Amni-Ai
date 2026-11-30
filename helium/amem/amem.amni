@@ -5,6 +5,7 @@ import travel;
 import durable;
 import harness;
 import cred;
+import trig;
 fn av(i int) byte[>..] { var o byte[>..] = []; if i < arg_count() { arg(i, o); } o }
 fn slurp(p const byte[:]) byte[>..] { var o byte[>..] = []; if p == "-" { read_stdin(o); } else { read_file(p, o); } o }
 fn say(s const byte[:]) { write_stdout(s); }
@@ -32,8 +33,10 @@ fn main() {
 	if c == "secret" { let sub = av(3); if sub == "list" { say(cred::listing(d)); return; } let ok = if sub == "add" { cred::add(d, av(4), av(5), slurp("-")) } else { sub == "rm" && cred::drop(d, av(4)) }; say(str(if ok { str(sub, " ", av(4), "\n") } else { str("refused\n") })); if !ok { exit(2); } return; }
 	if c == "egress" { let rc, out = cred::egress(d, slurp(av(3)), durable::cfg("AMEM_CURL", "curl")); say(out); if rc != 0 { exit(rc); } return; }
 	if c == "redact" { say(cred::redact(d, slurp(av(3)))); return; }
+	if c == "tick" { say(trig::tick(d, trig::local())); return; }
+	if c == "watch" { let ev = to_int(av(4)); trig::watch(d, to_int(av(3)), if ev > 0 { ev } else { 60 }, to_int(av(5))); return; }
 	if c == "context" { say(store::context(d, av(3))); return; }
 	if c == "quarantine" || c == "list" { say(store::listing(d, if c == "list" { "" } else { "quarantine" })); return; }
-	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert|snap|snaps|snapdiff|rollback|fork|lineage|exec|ckpt|step|runstatus|harness|secret|egress|redact <dir> ...\n");
+	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert|snap|snaps|snapdiff|rollback|fork|lineage|exec|ckpt|step|runstatus|harness|secret|egress|redact|tick|watch <dir> ...\n");
 	exit(1);
 }

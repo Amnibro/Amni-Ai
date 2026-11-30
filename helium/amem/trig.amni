@@ -1,0 +1,103 @@
+import os;
+import net.sock;
+import store;
+import dream;
+import harness;
+namespace trig;
+struct Trig { name byte[>..], kind byte[>..], spec byte[>..], gate byte[>..], action byte[>..] }
+fn load(d const byte[:]) Trig[>..] { var o Trig[>..] = []; for r in harness::rows(store::at(d, "triggers.tsv")) { if r.len >= 5 { o.push(Trig { name: str(r[0]), kind: str(r[1]), spec: str(r[2]), gate: str(r[3]), action: str(r[4]) }); } } o }
+fn getst(d const byte[:], n const byte[:]) byte[>..] { for r in harness::rows(store::at(d, "trigger.state")) { if r[0] == n { return str(r[1]); } } str("") }
+fn setst(d const byte[:], n const byte[:], v const byte[:]) { var o byte[>..] = []; for r in harness::rows(store::at(d, "trigger.state")) { if r[0] != n { o.append(str(r[0], "\t", r[1], "\n")); } } o.append(str(n, "\t", v, "\n")); write_file_atomic(store::at(d, "trigger.state"), o); }
+fn field(f const byte[:], v int, lo int) bool {
+	for part in split(f, ',') {
+		let sl = find(part, "/", 0);
+		let base = if sl < 0 { part } else { part[..sl] };
+		let step = if sl < 0 { 1 } else { to_int(part[sl + 1..]) };
+		let dash = find(base, "-", 0);
+		let a = if base == "*" { lo } else if dash < 0 { to_int(base) } else { to_int(base[..dash]) };
+		let b = if base == "*" { 1000 } else if dash < 0 { if sl < 0 { a } else { 1000 } } else { to_int(base[dash + 1..]) };
+		if step > 0 && v >= a && v <= b && (v - a) % step == 0 { return true; }
+	}
+	false
+}
+fn civil(days int) int, int { let z = days + 719468; let era = z / 146097; let doe = z - era * 146097; let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); let mp = (5 * doy + 2) / 153; return doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 }; }
+fn due(spec const byte[:], t int) bool {
+	let f = split(spec, ' ');
+	if f.len != 5 { return false; }
+	let dom, mon = civil(t / 86400);
+	field(f[0], (t / 60) % 60, 0) && field(f[1], (t / 3600) % 24, 0) && field(f[2], dom, 1) && field(f[3], mon, 1) && field(f[4], (t / 86400 + 4) % 7, 0)
+}
+fn local() int { let t = store::now(); t + utc_offset(t) }
+fn stamp(p const byte[:]) byte[>..] {
+	if !is_dir(p) { return str(if file_exists(p) { str(file_mtime(p)) } else { str("missing") }); }
+	var ls byte[>..] = [];
+	list_dir(p, ls);
+	var o = str("dir:");
+	for n in split(ls, '\n') { if n.len > 0 { o.append(str(n, ":", file_mtime(str(p, "/", n)), ";")); } }
+	o
+}
+fn fire(d const byte[:], t Trig&, payload const byte[:]) byte[>..] {
+	let ev = store::at(d, str(".amem.event.", t.name));
+	write_file(ev, payload);
+	let envs = str("AMEM_EVENT=", dream::q(ev), " AMEM_TRIGGER=", dream::q(t.name), " ");
+	let lg = store::at(d, "triggers.log");
+	let gr = if t.gate.len == 0 { 0 } else { run_command(str(envs, "sh -c ", dream::q(t.gate), " >> ", dream::q(lg), " 2>&1")) };
+	let ar = if gr == 0 { run_command(str(envs, "sh -c ", dream::q(t.action), " >> ", dream::q(lg), " 2>&1")) } else { 0 };
+	delete_file(ev);
+	let r = str(t.name, " ", t.kind, if gr != 0 { " gated: no work, model not woken" } else { str(" fired: action exit ", ar) });
+	append_file(lg, str(store::now(), " ", r, "\n"));
+	str(r, "\n")
+}
+fn haven(d const byte[:], t Trig&) byte[>..] {
+	let c = find(t.spec, "::", 0);
+	let path = if c < 0 { t.spec } else { t.spec[..c] };
+	let pat = harness::low(if c < 0 { "" } else { t.spec[c + 2..] });
+	var tx byte[>..] = [];
+	read_file(path, tx);
+	let seen = getst(d, t.name);
+	let from = if seen.len == 0 { tx.len } else { to_int(seen) };
+	var o byte[>..] = [];
+	if from <= tx.len { for ln in split(tx[from..], '\n') { if ln.len > 0 && find(harness::low(ln), pat, 0) >= 0 { o.append(fire(d, t, ln)); } } }
+	setst(d, t.name, str(tx.len));
+	o
+}
+fn tick(d const byte[:], now int) byte[>..] {
+	var o byte[>..] = [];
+	for t in load(d) {
+		if t.kind == "cron" { let m = str(now / 60); if due(t.spec, now) && getst(d, t.name) != m { setst(d, t.name, m); o.append(fire(d, t, str("cron ", t.spec, " at minute ", m))); } }
+		if t.kind == "file" { let fp = stamp(t.spec); let was = getst(d, t.name); if was != fp { setst(d, t.name, fp); if was.len > 0 { o.append(fire(d, t, str(t.spec, "\n"))); } } }
+		if t.kind == "haven" { o.append(haven(d, t)); }
+	}
+	o
+}
+fn reply(c int, code const byte[:]) { net::send_all(c, str("HTTP/1.1 ", code, "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")); net::close(c); }
+fn hook(d const byte[:], c int) byte[>..] {
+	var b byte[>..] = [];
+	net::blocking(c, true);
+	var hl = -1;
+	while hl < 0 && b.len < 1048576 { if net::recv(c, b) <= 0 { break; } hl = find(b, "\r\n\r\n", 0); }
+	if hl < 0 { reply(c, "400 Bad Request"); return str(""); }
+	let first = split(b[..find(b, "\r\n", 0)], ' ');
+	var want = 0;
+	for ln in split(harness::low(b[..hl]), '\n') { if ln.len > 15 && ln[..15] == "content-length:" { want = to_int(trim_end(ln[15..])); } }
+	while b.len < hl + 4 + want && b.len < 1048576 { if net::recv(c, b) <= 0 { break; } }
+	let path = if first.len > 1 { str(first[1]) } else { str("") };
+	for t in load(d) { if t.kind == "webhook" && t.spec == path && first[0] == "POST" { reply(c, "202 Accepted"); return fire(d, t, b[hl + 4..]); } }
+	reply(c, "404 Not Found");
+	str(path, " no webhook trigger\n")
+}
+fn watch(d const byte[:], port int, every int, max int) byte[>..] {
+	let h = if port > 0 { net::listen(net::addr("127.0.0.1", port)) } else { -1 };
+	if port > 0 && h < 0 { return str("refused: cannot listen on 127.0.0.1:", port, "\n"); }
+	var o byte[>..] = [];
+	var last = 0;
+	var n = 0;
+	while max == 0 || n < max {
+		let c = if h >= 0 { net::accept(h) } else { -1 };
+		if c >= 0 { let r = hook(d, c); o.append(r); write_stdout(r); flush_stdout(); n++; continue; }
+		if store::now() - last >= every { last = store::now(); let r = tick(d, local()); o.append(r); write_stdout(r); flush_stdout(); n += if port > 0 { 0 } else { 1 }; }
+		sleep_ms(50);
+	}
+	if h >= 0 { net::close(h); }
+	o
+}

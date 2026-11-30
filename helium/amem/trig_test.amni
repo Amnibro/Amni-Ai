@@ -1,0 +1,51 @@
+import os;
+import check;
+import trig;
+fn rows(d const byte[:], tsv const byte[:]) { write_file(str(d, "/triggers.tsv"), tsv); }
+fn has(p const byte[:]) bool { file_exists(p) }
+fn main() {
+	let d = check::fresh("trig");
+	let t = 1795962600;
+	check::ok("cron fields", trig::due("30 14 29 11 0", t) && trig::due("*/15 9-17 * * 0,6", t) && !trig::due("31 14 * * *", t) && !trig::due("30 14 * * 1-5", t) && !trig::due("bad", t));
+	check::ok("cron month and day roll", trig::due("0 0 1 1 *", 1798761600) && trig::due("0 0 29 2 *", 1709164800));
+	rows(d, str("tick\tcron\t30 14 * * *\t\ttouch ", d, "/cron.ran\n"));
+	check::ok("cron fires on a due minute", find(trig::tick(d, t), "tick cron fired", 0) >= 0 && has(str(d, "/cron.ran")));
+	check::ok("cron fires once per minute", trig::tick(d, t + 20).len == 0 && trig::tick(d, t + 60).len == 0);
+	let w = str(d, "/inbox");
+	make_dir(w);
+	rows(d, str("todo\tfile\t", w, "\tgrep -rqs TODO ", w, "\techo woke >> ", d, "/wakes\n"));
+	check::ok("file trigger records a baseline first", trig::tick(d, t).len == 0);
+	write_file(str(w, "/a.txt"), "nothing to do");
+	check::ok("gate with no work keeps the model asleep", find(trig::tick(d, t), "todo file gated: no work, model not woken", 0) >= 0 && !has(str(d, "/wakes")));
+	sleep_ms(1100);
+	write_file(str(w, "/b.txt"), "TODO ship it");
+	check::ok("gate with work wakes once", find(trig::tick(d, t), "todo file fired: action exit 0", 0) >= 0 && has(str(d, "/wakes")) && trig::tick(d, t).len == 0);
+	let hv = str(d, "/haven.jsonl");
+	write_file(hv, "{\"from\":\"sn0wdrift\",\"text\":\"old ami ping\"}\n");
+	rows(d, str("ami\thaven\t", hv, "::ami\tgrep -q Anthony \"$AMEM_EVENT\"\tcat \"$AMEM_EVENT\" >> ", d, "/ami.got\n"));
+	check::ok("haven trigger skips history on first sight", trig::tick(d, t).len == 0);
+	append_file(hv, "{\"from\":\"sn0wdrift\",\"text\":\"Ami play rps\"}\n{\"from\":\"Anthony\",\"text\":\"hey there\"}\n{\"from\":\"Anthony\",\"text\":\"AMI fish now\"}\n");
+	let h = trig::tick(d, t);
+	var got byte[>..] = [];
+	read_file(str(d, "/ami.got"), got);
+	check::ok("haven matches the pattern and the gate reads the event", find(h, "ami haven gated", 0) >= 0 && find(h, "ami haven fired", 0) >= 0 && find(got, "AMI fish now", 0) >= 0 && find(got, "rps", 0) < 0 && find(got, "hey there", 0) < 0);
+	check::ok("haven offset persists", trig::tick(d, t).len == 0);
+	rows(d, str("build\twebhook\t/hooks/build\tgrep -q '\"status\":\"failed\"' \"$AMEM_EVENT\"\tcat \"$AMEM_EVENT\" > ", d, "/hook.got\n"));
+	let port = 18000 + (time_ns() / 1000) % 1777;
+	let cl = str("curl -s -o /dev/null -w '%{http_code}' -d '{\"status\":\"failed\",\"id\":7}' http://127.0.0.1:", port);
+	run_command(str("(sleep 0.3; ", cl, "/hooks/build > ", d, "/c1; ", cl, "/nope > ", d, "/c2; curl -s -o /dev/null -d '{\"status\":\"ok\"}' http://127.0.0.1:", port, "/hooks/build) >/dev/null 2>&1 &"));
+	let wr = trig::watch(d, port, 3600, 3);
+	var c1 byte[>..] = [];
+	var c2 byte[>..] = [];
+	var hg byte[>..] = [];
+	read_file(str(d, "/c1"), c1);
+	read_file(str(d, "/c2"), c2);
+	read_file(str(d, "/hook.got"), hg);
+	check::ok("webhook delivers the body to the gate and action", c1 == "202" && find(wr, "build webhook fired", 0) >= 0 && find(hg, "\"id\":7", 0) >= 0);
+	check::ok("unknown webhook path is 404", c2 == "404" && find(wr, "/nope no webhook trigger", 0) >= 0);
+	check::ok("webhook with no work is gated", find(wr, "build webhook gated", 0) >= 0);
+	var lg byte[>..] = [];
+	read_file(str(d, "/triggers.log"), lg);
+	check::ok("every decision is logged", find(lg, "gated: no work", 0) >= 0 && find(lg, "fired: action exit 0", 0) >= 0);
+	check::done("trig");
+}
