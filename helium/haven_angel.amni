@@ -9,6 +9,7 @@ import env.tools;
 import amem.store;
 import amem.dream;
 import amem.skills;
+import env.critic;
 fn read_env_key(env_buf const byte[:], key const byte[:], out byte[>..]&) bool {
 	out.clear();
 	if env(key, out) && out.len > 0 { return true; }
@@ -512,9 +513,15 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	}
 	var md byte[>..] = []; mem_dir(bot_name, md);
 	var sctx byte[>..] = []; if game { sctx.append("game:"); env_game(a, sctx); } else { sctx.append("chat"); }
-	var skl byte[>..] = [];
-	if skills::recall(md, sctx, q, skl) > 0 { convo.append("SKILLS YOU LEARNED ON SIMILAR TASKS (the steps that worked before; run them again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
-	var did byte[>..] = []; var dsrc byte[>..] = [];
+	var pq byte[>..] = []; var pa byte[>..] = []; var pk byte[>..] = []; var pc byte[>..] = [];
+	if critic::held(md, speaker, 1777, pc, pq, pa, pk) && critic::followup(env_url, pq, pa, msg) {
+		print(bot_name, " [critic: ", speaker, " followed up, the last reply missed]"); flush_stdout();
+		var fl byte[>..] = []; var fk byte[>..] = [];
+		if critic::reflect(env_url, pq, "", pa, str("the person had to follow up: ", cut(skills::tidy(msg), 200)), "", fl) { let _ = skills::credit(md, pk, false); if semantic_guard(llm_url, fl) { let _ = skills::learn(md, pc, pq, fl, "the person had to ask again or correct the reply", "env:critic", "pitfall", fk); } } else { print(bot_name, " [critic: review found the last reply was the right call]"); flush_stdout(); }
+	}
+	var skl byte[>..] = []; var rkeys byte[>..] = [];
+	if skills::recall(md, sctx, q, skl, rkeys) > 0 { convo.append("WHAT YOU LEARNED ON SIMILAR TASKS (steps that worked and mistakes to avoid; run the steps again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
+	var did byte[>..] = []; var dsrc byte[>..] = []; var aend byte[>..] = []; var alog byte[>..] = [];
 	var lurl byte[>..] = [];
 	if extract_url(msg, lurl) || extract_url(reply_ctx, lurl) {
 		var lres byte[>..] = [];
@@ -528,7 +535,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var last_arg byte[>..] = [];
 	var last_res byte[>..] = [];
 	var same_streak = 0;
-	var judged = false; var acted = false; var force = false; var reviews = 0;
+	var judged = false; var acted = false; var force = false; var reviews = 0; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = [];
 	print(bot_name, " [prompt sys=", sys.len, " convo=", convo.len, " chars]"); flush_stdout();
 	let t0 = clock();
 	var tx = Tex { base: "", slot: 0, file: "", pre: [], open: "", turn: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
@@ -543,7 +550,15 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var late byte[>..] = []; answer_now(tx, llm_url, sys, convo, convo[sent..], speaker, late); sent = convo.len;
 			var seen0 byte[>..] = []; seen0.append(sys); seen0.append(convo);
 			keep_links(late, seen0, out);
-			return trim(out).len > 0;
+			if trim(out).len == 0 { return false; }
+			grade.clear(); critic::grade(env_url, speaker, q, tools_log, out, grade); print(bot_name, " [grade=", grade, "]"); flush_stdout();
+			if grade.len > 0 && !eq_ci(grade, "done") {
+				convo.append(str("\n\n[HARNESS]: That reply does not yet give ", speaker, " what they asked for. The time is up, so call no tools and promise nothing: say in plain sentences what you did, what you found and what is left."));
+				var late2 byte[>..] = []; answer_now(tx, llm_url, sys, convo, convo[sent..], speaker, late2); sent = convo.len;
+				var o2 byte[>..] = []; keep_links(late2, seen0, o2);
+				if trim(o2).len > 0 { out.clear(); out.append(o2); grade.clear(); critic::grade(env_url, speaker, q, tools_log, out, grade); print(bot_name, " [regrade=", grade, "]"); flush_stdout(); }
+			}
+			fin = true; break;
 		}
 		var draft byte[>..] = [];
 		if !force {
@@ -562,8 +577,9 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [] };
 			var goal byte[>..] = []; goal.append(msg);
 			if !eq_ci(trim(targ), trim(msg)) { goal.append(" (your plan: "); goal.append(targ); goal.push(')'); }
-			if skl.len > 0 { goal.append(" (what worked before: "); goal.append(cut(skl, 400)); goal.push(')'); }
+			if skl.len > 0 { goal.append(" (from past tries: "); goal.append(cut(skl, 400)); goal.push(')'); }
 			env_run(a, goal, speaker, chan_hist, corpus, bot_name, owner, env_url, r);
+			aend.clear(); aend.append(r.end); alog.clear(); alog.append(tail(r.log, 600));
 			if eq_ci(r.end, "done") && r.sent > 0 { var nc = 0; did.append("act: "); gm_lines(r.log) { l => { if starts_with(l, "> ") && nc < 7 { if nc > 0 { did.append("; "); } did.append(trim(l[2..])); nc++; } } }; did.append("; "); dsrc.clear(); dsrc.append("game:"); env_game(a, dsrc); }
 			var ev byte[>..] = []; gm_lines(r.log) { l => { if !starts_with(l, "> ") { ev.append(l); ev.push('\n'); } } };
 			var gby byte[>..] = []; gby.append("game:"); env_game(a, gby); if gby.len > 5 { mem_verify(bot_name, gby, ev); }
@@ -644,7 +660,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\nQuote only these live facts for your model and hardware. Reply in plain sentences, with no JSON, and do not tell the user to call a tool.");
 			continue;
 		}
-		if miss == 1 || miss == 2 || contains_ci(why, "tool") || (ncalls == 0 && !acted && !judged && step < 10 && skills::failed(clean)) {
+		if miss == 1 || miss == 2 || contains_ci(why, "tool") {
 			judged = true;
 			convo.append("\n\n[HARNESS]: That reply needs a live lookup you have not done, tells the user to call a tool, or claims a tool is missing. Call the tool now"); convo.append(if game { " (act for anything in this channel)" } else { "" }); convo.append(", then answer from its result. Do not tell the user to call a tool.");
 			continue;
@@ -664,26 +680,55 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\n[HARNESS]: Do not repeat your earlier message. Answer this question using the people and history already provided. If someone is listed in PEOPLE IN THIS HISTORY, they are in the chat.");
 			continue;
 		}
+		var bad byte[>..] = []; var sc byte[>..] = []; sc.append(sys); sc.append(convo[..gp]); sc.append(convo[ge..]);
+		if gn < 2 && step < 10 && critic::ungrounded(clean, sc, bad) > 0 {
+			gn++;
+			print(bot_name, " [step=", step, " critic: figures not in any source: ", bad, "]"); flush_stdout();
+			if gn > 1 { convo.append("\n\n[HARNESS]: Your reply still has figures that no result or message above gives. Leave out every figure that is not written above, and say plainly what the results do not give."); continue; }
+			gp = convo.len; convo.append(if tools_log.len > 0 { "\n\n[HARNESS]: These figures in your reply are not in any tool result or message above: " } else { "\n\n[HARNESS]: These figures in your reply are not in any message above, so they come from memory: " }); convo.append(bad); convo.append(if tools_log.len > 0 { ". Use each figure exactly as a result gives it, or leave it out. Reply in plain sentences." } else { ". Look them up before you state them, or leave them out." }); ge = convo.len;
+			continue;
+		}
+		grade.clear(); critic::grade(env_url, speaker, q, tools_log, clean, grade); print(bot_name, " [grade=", grade, "]"); flush_stdout();
+		if grades == 0 && grade.len > 0 && !eq_ci(grade, "done") && !acted && step < 10 {
+			grades = 1;
+			convo.append("\n\n[HARNESS]: That reply does not yet give "); convo.append(speaker); convo.append(" what they asked for. ");
+			convo.append(if ncalls >= 3 && !game { "The tool budget is used, so give your most complete answer from the results above, and do not promise to check anything later." } else if game { "If a tool can get it, call it now (act for anything in this channel); otherwise give your most complete answer from what you already have, in plain sentences." } else { "If a tool can get it, call it now; otherwise give your most complete answer from what you already have, in plain sentences." });
+			continue;
+		}
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
 		keep_links(clean, seen, out);
 		if trim(out).len == 0 { return false; }
-		if did.len > 0 && dsrc.len > 0 && !contains_ci(tools_log, "self_info") { let _ = skills::learn(md, sctx, q, trim(did), out, dsrc); }
-		if !env_live(a) { return true; }
-		var dconvo byte[>..] = [];
-		dconvo.append("USER MESSAGE: "); dconvo.append(msg);
-		if reply_ctx.len > 0 { dconvo.append("\nIN REPLY TO: "); dconvo.append(reply_ctx); }
-		if tools_log.len > 0 { dconvo.append("\nTOOLS EXECUTED:\n"); dconvo.append(tools_log); }
-		dconvo.append("\nBOT FINAL REPLY: "); dconvo.append(out);
-		var lesson byte[>..] = [];
-		if tools_log.len > 0 && llm_step(llm_url, "Extract ONE concise, reusable operational lesson from this exchange (a working command syntax, a free resource, a user correction, or verified tool behavior) that will help in future sessions. Reply with ONLY that 1 short sentence, or reply exactly NONE if nothing reusable happened.", dconvo, lesson) {
-			let lt = trim_val(lesson);
-			if lt.len >= 12 && lt.len <= 240 && !contains_ci(cut(lt, 5), "NONE") && lt[0] != '{' {
-				if transient_commit(llm_url, pdir, bot_name, lt) { print(bot_name, " [PTEX learned]: ", lt); flush_stdout(); }
-			}
-		}
-		return true;
+		fin = true; break;
 	}
-	false
+	if !fin { return false; }
+	var wrong byte[>..] = []; var bad2 byte[>..] = []; var srcs byte[>..] = []; srcs.append(sys); srcs.append(convo[..gp]); srcs.append(convo[ge..]);
+	if critic::ungrounded(out, srcs, bad2) > 0 { wrong.append("used figures that were not in any result"); }
+	if grade.len > 0 && !eq_ci(grade, "done") { format(wrong, if wrong.len > 0 { "; " } else { "" }, if eq_ci(grade, "partial") { "gave only part of what was asked" } else { "did not give what was asked" }); }
+	if aend.len > 0 && !eq_ci(aend, "done") { format(wrong, if wrong.len > 0 { "; " } else { "" }, "the game run ended with ", aend); }
+	let won = wrong.len == 0;
+	var trail byte[>..] = []; trail.append(tools_log); if alog.len > 0 { format(trail, "game log tail:\n", alog); }
+	var les byte[>..] = [];
+	let felt = won || critic::reflect(env_url, q, trail, out, wrong, skl, les);
+	print(bot_name, " [critic verdict=", if won { "win" } else if felt { "loss: " } else { "excused by review: " }, wrong, "]"); flush_stdout();
+	if rkeys.len > 0 && felt { let _ = skills::credit(md, rkeys, won); }
+	var lk byte[>..] = [];
+	if won && did.len > 0 && dsrc.len > 0 && !contains_ci(tools_log, "self_info") { let _ = skills::learn(md, sctx, q, trim(did), out, dsrc, "how", lk); }
+	if les.len > 0 && semantic_guard(llm_url, les) { let _ = skills::learn(md, sctx, q, les, wrong, "env:critic", "pitfall", lk); }
+	var hk byte[>..] = []; hk.append(rkeys); hk.append(lk); critic::hold(md, speaker, sctx, q, out, hk);
+	if !env_live(a) { return true; }
+	var dconvo byte[>..] = [];
+	dconvo.append("USER MESSAGE: "); dconvo.append(msg);
+	if reply_ctx.len > 0 { dconvo.append("\nIN REPLY TO: "); dconvo.append(reply_ctx); }
+	if tools_log.len > 0 { dconvo.append("\nTOOLS EXECUTED:\n"); dconvo.append(tools_log); }
+	dconvo.append("\nBOT FINAL REPLY: "); dconvo.append(out);
+	var lesson byte[>..] = [];
+	if tools_log.len > 0 && llm_step(llm_url, "Extract ONE concise, reusable operational lesson from this exchange (a working command syntax, a free resource, a user correction, or verified tool behavior) that will help in future sessions. Reply with ONLY that 1 short sentence, or reply exactly NONE if nothing reusable happened.", dconvo, lesson) {
+		let lt = trim_val(lesson);
+		if lt.len >= 12 && lt.len <= 240 && !contains_ci(cut(lt, 5), "NONE") && lt[0] != '{' {
+			if transient_commit(llm_url, pdir, bot_name, lt) { print(bot_name, " [PTEX learned]: ", lt); flush_stdout(); }
+		}
+	}
+	return true;
 }
 fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_url const byte[:], env_url const byte[:], llm_base const byte[:]) {
 	var sbuf byte[>..] = [];
@@ -730,6 +775,9 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			let t0 = clock();
 			let game = env_session(gus, recs, goal) || bot_in_game(bot_name, gus, recs);
 			var hsel byte[>..] = []; var qh byte[>..] = []; resolve_q(goal, rctx, qh); if game { game_hist(bot_name, recs, hsel); } else { pick_hist(recs, asker, qh, bot_name, hsel); }
+			var pm byte[>..] = []; mem_dir(bot_name, pm); pm.append("/pending.tsv"); write_file(pm, "");
+			let pvq, okpq = json::as_string(d, json::member(d, root, "prev_q")); let pvr, okpr = json::as_string(d, json::member(d, root, "prev_reply"));
+			if okpq && okpr { var pmd byte[>..] = []; mem_dir(bot_name, pmd); critic::hold(pmd, asker, "chat", pvq, pvr, ""); }
 			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, rctx, hsel, corpus, oko && owner, game, "/mnt/data/prismtex-corpus/ptex", out);
 			let selfref = contains_ci(out, str("@", bot_name)) || contains_ci(out, "next step") || contains_ci(out, "[HARNESS") || contains_ci(out, "\"tool\"");
 			var offt = false; let ft = json::member(d, root, "forbid_text"); for fi in json::count(d, ft) { let fs, okfs = json::as_string(d, json::element(d, ft, fi)); if okfs && contains_ci(out, fs) { offt = true; } }
