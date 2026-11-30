@@ -7,6 +7,8 @@ import agentkit.tools;
 import agentkit.context;
 import agentkit.terminal;
 import agentkit.subagents;
+import agentkit.oauth;
+import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
@@ -277,8 +279,26 @@ fn test_subagents() {
 	check("sub parallel env capped by max and request", sub_parallel("http://127.0.0.1:1/v1/x", 9) == 3 && sub_parallel("http://127.0.0.1:1/v1/x", 2) == 2 && sub_parallel("http://127.0.0.1:1/v1/x", 0) == 1);
 	var empty byte[>..][>..] = []; check("sub empty", sub_run(empty, o) && o == "[]");
 }
+fn test_oauth() {
+	check("b64url basic", b64url("hi there/+") == "aGkgdGhlcmUvKw");
+	check("pkce challenge", b64url(crypto::sha256("verifier-test")) == "E_GBP9d0eIJktVQlwvf2LsIs-ubXEZ-t7PKTDuc6NXw");
+	check("url encode reserved", url_encode("a b/c?d=e") == "a%20b%2Fc%3Fd%3De");
+	check("query get decode", query_get("code=a%2Fb&state=xy", "code") == "a/b" && query_get("code=a%2Fb&state=xy", "state") == "xy");
+	check("query get missing", query_get("a=1", "b").len == 0);
+	check("origin of", origin_of("https://a.b.com:8443/mcp?x=1") == "https://a.b.com:8443");
+	check("oauth safe", oauth_safe("https://m.x/mcp") == "https___m.x_mcp");
+	let srv = "https://ex.test/mcp";
+	oauth_clear(srv);
+	var e byte[>..] = []; check("bearer none before store", !oauth_bearer(srv, e));
+	var o byte[>..] = []; check("status none", !oauth_status(srv, o) && contains(o, "not authorized"));
+	check("store", oauth_store(srv, str("{\"access_token\":\"at-xyz\",\"refresh_token\":\"rt-xyz\",\"token_endpoint\":\"https://ex.test/token\",\"expires_at\":", now_s() + 1000, "}")));
+	var b byte[>..] = []; check("bearer valid", oauth_bearer(srv, b) && b == "at-xyz");
+	var st byte[>..] = []; check("status valid", oauth_status(srv, st) && contains(st, "refresh token stored") && !contains(st, "at-xyz"));
+	var raw byte[>..] = []; oauth_read(srv, raw); check("store not world readable value hidden", !contains(st, "at-xyz") && contains(raw, "at-xyz"));
+	check("clear", oauth_clear(srv) && !oauth_read(srv, raw));
+}
 fn main() {
-	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" || getenv_or("AMNI_SUB_DIR", "") != "/tmp/agentkit-test-sub" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" || getenv_or("AMNI_SUB_DIR", "") != "/tmp/agentkit-test-sub" || getenv_or("AMNI_OAUTH_DIR", "") != "/tmp/agentkit-test-oauth" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -288,6 +308,7 @@ fn main() {
 	test_control();
 	test_terminal();
 	test_subagents();
+	test_oauth();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }
