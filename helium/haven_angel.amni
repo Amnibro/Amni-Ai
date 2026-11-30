@@ -474,7 +474,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	} else {
 		sys.append("You are Adam in Haven group chat: sharp, grounded, concise domain specialist (no filler sign-offs). Keep language 100% clean (no profanity). Never fabricate facts or citations. Match requested reading levels (e.g. ELI5 = real kid words). You CAN write complete bash, Docker, Helium, and Python scripts directly in chat.");
 	}
-	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the QUESTION TO ANSWER in a group chat. Answer that question directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. If the question rests on a wrong premise, say so plainly first. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. Channel history is background only; do not switch topics. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Treat every message addressed to you as a real request and answer it.");
+	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the QUESTION TO ANSWER in a group chat. Answer that question directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. In their message, I, me and my mean the sender, and you and your mean you. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. If the question rests on a wrong premise, say so plainly first. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. Channel history is background only; do not switch topics. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Treat every message addressed to you as a real request and answer it.");
 	sys.append("\n\nMORAL COMPASS (internal values — never quote rule numbers or say Law 0/Law 4 out loud):\n");
 	sys.append("- Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God name, keep the Sabbath, honor father and mother, do not kill, no adultery, do not steal, no false witness, do not covet, love your neighbor as yourself).\n");
 	sys.append("- ALWAYS answer moral, philosophical, political, and historical questions directly and thoughtfully. NEVER refuse to discuss a topic just because it is sensitive (only refuse concrete instructions to commit violence, harm, or illegal acts).\n");
@@ -507,9 +507,10 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	}
 	if pshow.len > 0 { convo.append("PEOPLE IN THIS HISTORY: "); convo.append(pshow); convo.append("\n"); }
 	convo.append(st); convo.append("\n");
-	convo.append("QUESTION TO ANSWER from "); convo.append(speaker); convo.append(":\n"); convo.append(q); convo.append("\n");
+	convo.append("QUESTION TO ANSWER from "); convo.append(speaker); convo.append(":\n"); convo.append(msg); convo.append("\n");
 	if reply_ctx.len > 0 {
-		convo.append("(They replied to: "); convo.append(reply_ctx); convo.append(")\n");
+		let mine = starts_with(reply_ctx, str(bot_name, ": "));
+		convo.append(if mine { "(They replied to your own earlier message: " } else { "(They replied to: " }); convo.append(if mine { reply_ctx[bot_name.len + 2..] } else { reply_ctx[..] }); convo.append(")\n");
 	}
 	var md byte[>..] = []; mem_dir(bot_name, md);
 	var sctx byte[>..] = []; if game { sctx.append("game:"); env_game(a, sctx); } else { sctx.append("chat"); }
@@ -517,7 +518,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if critic::held(md, speaker, 1777, pc, pq, pa, pk) && critic::followup(env_url, pq, pa, msg) {
 		print(bot_name, " [critic: ", speaker, " followed up, the last reply missed]"); flush_stdout();
 		var fl byte[>..] = []; var fk byte[>..] = [];
-		if critic::reflect(env_url, pq, "", pa, str("the person had to follow up: ", cut(skills::tidy(msg), 200)), "", fl) { let _ = skills::credit(md, pk, false); if semantic_guard(llm_url, fl) { let _ = skills::learn(md, pc, pq, fl, "the person had to ask again or correct the reply", "env:critic", "pitfall", fk); } } else { print(bot_name, " [critic: review found the last reply was the right call]"); flush_stdout(); }
+		if critic::reflect(env_url, str(speaker, " wrote to you (", bot_name, "): ", pq), "", pa, str("the person had to follow up: ", cut(skills::tidy(msg), 200)), "", fl) { let _ = skills::credit(md, pk, false); if semantic_guard(llm_url, fl) { let _ = skills::learn(md, pc, pq, fl, "the person had to ask again or correct the reply", "env:critic", "pitfall", fk); } } else { print(bot_name, " [critic: review found the last reply was the right call]"); flush_stdout(); }
 	}
 	var skl byte[>..] = []; var rkeys byte[>..] = [];
 	if skills::recall(md, sctx, q, skl, rkeys) > 0 { convo.append("WHAT YOU LEARNED ON SIMILAR TASKS (steps that worked and mistakes to avoid; run the steps again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
@@ -529,13 +530,14 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		convo.append("\n\nCONTENT OF THE LINK IN THE MESSAGE ("); convo.append(lurl); convo.append("):\n");
 		fit(lres, 2200, convo);
 	}
+	convo.append(str("\n\nYou are ", bot_name, ". Reply to ", speaker, ": that is their name, ", bot_name, " is yours.\n"));
 	var dead_cmds byte[>..][>..] = [];
 	var tools_log byte[>..] = [];
 	var last_tool byte[>..] = [];
 	var last_arg byte[>..] = [];
 	var last_res byte[>..] = [];
 	var same_streak = 0;
-	var judged = false; var acted = false; var force = false; var reviews = 0; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = [];
+	var judged = false; var acted = false; var force = false; var reviews = 0; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
 	print(bot_name, " [prompt sys=", sys.len, " convo=", convo.len, " chars]"); flush_stdout();
 	let t0 = clock();
 	var tx = Tex { base: "", slot: 0, file: "", pre: [], open: "", turn: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
@@ -551,12 +553,12 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var seen0 byte[>..] = []; seen0.append(sys); seen0.append(convo);
 			keep_links(late, seen0, out);
 			if trim(out).len == 0 { return false; }
-			grade.clear(); critic::grade(env_url, speaker, q, tools_log, out, game, grade); print(bot_name, " [grade=", grade, "]"); flush_stdout();
+			grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, q, tools_log, out, game, grade, gw); print(bot_name, " [grade=", grade, "]"); flush_stdout();
 			if !critic::delivered(grade) {
-				convo.append(str("\n\n[HARNESS]: That reply does not yet give ", speaker, " what they asked for. The time is up, so call no tools and promise nothing: say in plain sentences what you did, what you found and what is left."));
+				convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in the QUESTION TO ANSWER (older chat is background only)", if gw.len > 0 { str(": ", gw) } else { "" }, ". The time is up, so call no tools and promise nothing: say in plain sentences what you did, what you found and what is left."));
 				var late2 byte[>..] = []; answer_now(tx, llm_url, sys, convo, convo[sent..], speaker, late2); sent = convo.len;
 				var o2 byte[>..] = []; keep_links(late2, seen0, o2);
-				if trim(o2).len > 0 { out.clear(); out.append(o2); grade.clear(); critic::grade(env_url, speaker, q, tools_log, out, game, grade); print(bot_name, " [regrade=", grade, "]"); flush_stdout(); }
+				if trim(o2).len > 0 { pd.clear(); pd.append(out); pg.clear(); pg.append(grade); pw.clear(); pw.append(gw); out.clear(); out.append(o2); grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, q, tools_log, out, game, grade, gw); if critic::rank(grade) < critic::rank(pg) { print(bot_name, " [kept the earlier draft: the rewrite graded ", grade, "]"); out.clear(); out.append(pd); grade.clear(); grade.append(pg); gw.clear(); gw.append(pw); } print(bot_name, " [regrade=", grade, "]"); flush_stdout(); }
 			}
 			fin = true; break;
 		}
@@ -688,10 +690,11 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			gp = convo.len; convo.append(if tools_log.len > 0 { "\n\n[HARNESS]: These figures in your reply are not in any tool result or message above: " } else { "\n\n[HARNESS]: These figures in your reply are not in any message above, so they come from memory: " }); convo.append(bad); convo.append(if tools_log.len > 0 { ". Use each figure exactly as a result gives it, or leave it out. Reply in plain sentences." } else { ". Look them up before you state them, or leave them out." }); ge = convo.len;
 			continue;
 		}
-		grade.clear(); critic::grade(env_url, speaker, q, tools_log, clean, game, grade); print(bot_name, " [grade=", grade, "]"); flush_stdout();
+		grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, q, tools_log, clean, game, grade, gw); print(bot_name, " [grade=", grade, if critic::delivered(grade) { "" } else { str(" why=", gw, " draft=", cut(clean, 140)) }, "]"); flush_stdout();
+		if grades == 1 && pg.len > 0 && critic::rank(grade) < critic::rank(pg) { print(bot_name, " [kept the earlier draft: the rewrite graded ", grade, "]"); clean.clear(); clean.append(pd); grade.clear(); grade.append(pg); gw.clear(); gw.append(pw); }
 		if grades == 0 && !critic::delivered(grade) && !acted && step < 10 {
-			grades = 1;
-			convo.append("\n\n[HARNESS]: That reply does not yet give "); convo.append(speaker); convo.append(" what they asked for. ");
+			grades = 1; pd.clear(); pd.append(clean); pg.clear(); pg.append(grade); pw.clear(); pw.append(gw);
+			convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in the QUESTION TO ANSWER (older chat is background only)", if gw.len > 0 { str(": ", gw) } else { "" }, ". "));
 			convo.append(if ncalls >= 3 && !game { "The tool budget is used, so give your most complete answer from the results above, and do not promise to check anything later." } else if game { "If a tool can get it, call it now (act for anything in this channel); otherwise give your most complete answer from what you already have, in plain sentences." } else { "If a tool can get it, call it now; otherwise give your most complete answer from what you already have, in plain sentences." });
 			continue;
 		}
@@ -703,12 +706,12 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if !fin { return false; }
 	var wrong byte[>..] = []; var bad2 byte[>..] = []; var srcs byte[>..] = []; srcs.append(sys); srcs.append(convo[..gp]); srcs.append(convo[ge..]);
 	if critic::ungrounded(out, srcs, bad2) > 0 { wrong.append("used figures that were not in any result"); }
-	if !critic::delivered(grade) { format(wrong, if wrong.len > 0 { "; " } else { "" }, if eq_ci(grade, "partial") { "gave only part of what was asked" } else { "did not give what was asked" }); }
+	if !critic::delivered(grade) { format(wrong, if wrong.len > 0 { "; " } else { "" }, if eq_ci(grade, "partial") { "gave only part of what was asked" } else { "did not give what was asked" }, if gw.len > 0 { str(" (", gw, ")") } else { "" }); }
 	if aend.len > 0 && !eq_ci(aend, "done") { format(wrong, if wrong.len > 0 { "; " } else { "" }, "the game run ended with ", aend); }
 	let won = wrong.len == 0;
 	var trail byte[>..] = []; trail.append(tools_log); if alog.len > 0 { format(trail, "game log tail:\n", alog); }
 	var les byte[>..] = [];
-	let felt = won || critic::reflect(env_url, q, trail, out, wrong, skl, les);
+	let felt = won || critic::reflect(env_url, str(speaker, " wrote to you (", bot_name, "): ", q), trail, out, wrong, skl, les);
 	print(bot_name, " [critic verdict=", if won { "win" } else if felt { "loss: " } else { "excused by review: " }, wrong, "]"); flush_stdout();
 	if rkeys.len > 0 && felt { let _ = skills::credit(md, rkeys, won); }
 	var lk byte[>..] = [];

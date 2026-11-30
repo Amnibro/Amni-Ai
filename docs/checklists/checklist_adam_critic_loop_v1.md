@@ -1,6 +1,8 @@
 # Haven angels: self-graded turns that learn from wins and losses (v1)
 - [x] `helium/env/critic.gold` -> `env/critic.amni`: figures and rounding-aware grounding (code spans skipped), last turn per person (`hold`/`held`), delivery grade, follow-up check, reflection with a veto.
 - [x] `helium/critic_test.gold` -> `critic_test.amni`: 18/18.
+- [x] Small talk, corrections and names: grade rubric for messages that ask for nothing, BOT name in the grade, judge note on what to fix fed to nudges and lessons, own-message reply context labeled. Replay cases `greet_name` and `name_correction` added (old CAD question in history as the off-topic trap). A rewrite that grades lower than the draft before it is dropped (`rank`). There is a pronoun rule and a closing "You are <bot>. Reply to <speaker>" line.
+- [ ] Open: the 9B still echoes the bot's own name back in about 1 of 4 greetings ("Hi Adam!"), and the judge sometimes misreads a fine reply to a name correction as partial (it only costs a nudge).
 - [x] Game commands stay playable: command lines in a game channel are moves (`split`, `delivered`). A move-only reply grades `move` with no judge call and no rewrite, and command figures are never checked as claims.
 - [x] `helium/amem/skills.gold` v2: pitfall kind, wins/losses, `credit`, retirement, recalled keys. `skills_test` 22/22.
 - [x] Grade prompt picked on an 18-case eval against the 27B judge (14/18), seeing tool names but not results. Honest "could not get it" replies pass after trying the right tool or for private things. Lazy no-lookup refusals, bare commands and advice-instead-of-doing fail.

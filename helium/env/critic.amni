@@ -287,7 +287,7 @@ fn word(res const byte[:], words const byte[:]) const byte[:] {
 	}
 	return "";
 }
-fn grade(url const byte[:], speaker const byte[:], question const byte[:], tools const byte[:], reply const byte[:], game bool, out byte[>..]&) {
+fn grade(url const byte[:], speaker const byte[:], bot const byte[:], question const byte[:], tools const byte[:], reply const byte[:], game bool, out byte[>..]&, why byte[>..]&) {
 	var answer byte[>..] = [];
 	if game {
 		var talk byte[>..] = [];
@@ -331,6 +331,8 @@ fn grade(url const byte[:], speaker const byte[:], question const byte[:], tools
 	var user byte[>..] = [];
 	user.append("SPEAKER: ");
 	user.append(speaker);
+	user.append("\nBOT: ");
+	user.append(bot);
 	user.append("\nQUESTION:\n");
 	user.append(question);
 	user.append("\nTOOLS USED: ");
@@ -342,12 +344,29 @@ fn grade(url const byte[:], speaker const byte[:], question const byte[:], tools
 	user.append("\nREPLY:\n");
 	user.append(answer[..]);
 	var res byte[>..] = [];
-	if llm_step(url, "You grade one group-chat reply. Reply with one word only: done, partial or none. Judge only delivery, never truth: facts may be newer than you know and code may be in a language you do not know, so never mark a reply down because you doubt it. TOOLS USED lists what the bot ran before replying: web_search and web_fetch look things up on the web, act carries out commands in the game or app in this channel, self_info reads the bot's own setup, none means it ran nothing. MOVES SENT, when present, lists game commands the reply itself sends to a game in this channel; the game carries them out, so they count as doing what they do, never as a fragment. done = the reply directly answers the question or gives what was asked (a fact, a name, a number, code, text, or the result of a task it carried out with a tool that does that task), even when it covers a narrower case than asked; a reply that plainly says what it could not get or do and why is also done when it tried with the right tool, or when what was asked is private or something no tool could get. partial = the question asked for several things and the reply gives only some, or it stays vague without the specific thing asked for. none = the reply gives nothing that was asked for: it promises to do it or look it up later, tells them to look it up or run a command themselves, says only that it does not know, says it cannot get something a tool could get without having tried, is only a command or fragment with no answer in it, or the person asked it to do something and it only gives advice or looked things up instead of doing it.", user[..], res, "", "0.0") {
-		out.append(word(res[..], "done partial none"));
+	if llm_step(url, "You grade one group-chat reply. Reply with one word: done, partial or none. When it is not done, follow the word with \" - \" and one short sentence telling the writer what to fix, without naming a better answer. Judge only delivery, never truth: facts may be newer than you know and code may be in a language you do not know, so never mark a reply down because you doubt it. TOOLS USED lists what the bot ran before replying: web_search and web_fetch look things up on the web, act carries out commands in the game or app in this channel, self_info reads the bot's own setup, none means it ran nothing. MOVES SENT, when present, lists game commands the reply itself sends to a game in this channel; the game carries them out, so they count as doing what they do, never as a fragment. done = the reply directly answers the question or gives what was asked (a fact, a name, a number, code, text, or the result of a task it carried out with a tool that does that task), even when it covers a narrower case than asked; a reply that plainly says what it could not get or do and why is also done when it tried with the right tool, or when what was asked is private or something no tool could get. partial = the question asked for several things and the reply gives only some, or it stays vague without the specific thing asked for. none = the reply gives nothing that was asked for: it promises to do it or look it up later, tells them to look it up or run a command themselves, says only that it does not know, says it cannot get something a tool could get without having tried, is only a command or fragment with no answer in it, or the person asked it to do something and it only gives advice or looked things up instead of doing it. When the message asks for nothing (a greeting, small talk, thanks, a correction or a plain statement), done = a fitting reply to what they said that takes it in (a correction is accepted and used), partial = it misses part of it, none = it answers something else or brings up an older topic. BOT is the one who wrote the reply and SPEAKER is the person it replies to: a reply that calls SPEAKER by another name, such as BOT's own, is at best partial.", user[..], res, "", "0.0") {
+		let verdict = word(res[..], "done partial none");
+		out.append(verdict);
+		if verdict != "done" {
+			let all = trim(res[..]);
+			var k = 0;
+			while k < all.len && ((all[k] >= 'a' && all[k] <= 'z') || (all[k] >= 'A' && all[k] <= 'Z')) { k++; }
+			while k < all.len && all[k] != '-' { k++; }
+			if k < all.len {
+				let rest = all[k + 1..];
+				var end = 0;
+				while end < rest.len && rest[end] != '\n' { end++; }
+				let note = trim(rest[..end]);
+				why.append(note[..min(note.len, 200)]);
+			}
+		}
 	}
 }
 fn delivered(g const byte[:]) bool {
 	g.len == 0 || eq_ci(g, "done") || eq_ci(g, "move")
+}
+fn rank(g const byte[:]) int {
+	if delivered(g) { 2 } else if eq_ci(g, "partial") { 1 } else { 0 }
 }
 fn followup(url const byte[:], q const byte[:], reply const byte[:], msg const byte[:]) bool {
 	var user byte[>..] = [];
