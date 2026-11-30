@@ -30,6 +30,7 @@ import agentkit.docs;
 import agentkit.cowork;
 import agentkit.node;
 import agentkit.repomap;
+import agentkit.patch;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -618,6 +619,18 @@ fn test_repomap() {
 	var o2 byte[>..] = []; check("repomap ranks referenced file first", rm_build(str(tb(), "/repo"), 1000, o2) && find(o2[..], "util.amni", 0) < find(o2[..], "main.amni", 0));
 	var o3 byte[>..] = []; check("repomap respects budget", rm_build(str(tb(), "/repo"), 1, o3) && !contains(o3[..], "main.amni"));
 }
+fn test_patch() {
+	write_file(str(tb(), "/code.txt"), "alpha\nbeta\ngamma\n");
+	var sp byte[>..] = []; sp.append(str(tb(), "/code.txt")); sp.append("\n<<<<<<< SEARCH\nbeta\n=======\nBETA\n>>>>>>> REPLACE\n");
+	var o byte[>..] = []; check("patch applies edit", pt_apply(sp[..], o) && contains(o[..], "applied 1"));
+	var rf byte[>..] = []; check("patch changed file", read_file(str(tb(), "/code.txt"), rf) && contains(rf[..], "BETA") && !contains(rf[..], "\nbeta\n"));
+	var sp2 byte[>..] = []; sp2.append(str(tb(), "/code.txt")); sp2.append("\n<<<<<<< SEARCH\nnotpresent\n=======\nX\n>>>>>>> REPLACE\n");
+	var o2 byte[>..] = []; check("patch rejects missing search", !pt_apply(sp2[..], o2) && contains(o2[..], "not found"));
+	var rf2 byte[>..] = []; check("patch left file intact on reject", read_file(str(tb(), "/code.txt"), rf2) && !contains(rf2[..], "X\n"));
+	var sp3 byte[>..] = []; sp3.append(str(tb(), "/newfile.txt")); sp3.append("\n<<<<<<< SEARCH\n=======\nfresh content\n>>>>>>> REPLACE\n");
+	var o3 byte[>..] = []; check("patch creates new file", pt_apply(sp3[..], o3));
+	var nf byte[>..] = []; check("patch new file content", read_file(str(tb(), "/newfile.txt"), nf) && contains(nf[..], "fresh content"));
+}
 fn main() {
 	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") || getenv_or("AMNI_GW_STATE", "") != str(tb(), "/gateway.tsv") || getenv_or("AMNI_GW_ALLOW", "") != str(tb(), "/gateway-allow.txt") || getenv_or("AMNI_HW_FILE", "") != str(tb(), "/peripherals.tsv") || getenv_or("AMNI_COWORK_FILE", "") != str(tb(), "/cowork") || getenv_or("AMNI_WAKE_FILE", "") != str(tb(), "/wake-word") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -652,6 +665,7 @@ fn main() {
 	test_cowork();
 	test_node();
 	test_repomap();
+	test_patch();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");

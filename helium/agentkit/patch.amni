@@ -1,0 +1,24 @@
+import os;
+import agentkit.sys;
+struct Blk { path byte[>..] = [], search byte[>..] = [], replace byte[>..] = [] }
+fn pt_parse(spec const byte[:], blks Blk[>..]&) bool {
+	let lines = split(spec, '\n'); var i = 0; var lastpath byte[>..] = [];
+	while i < lines.len {
+		if lines[i] == "<<<<<<< SEARCH" {
+			if lastpath.len == 0 { return false; }
+			var s byte[>..] = []; i++; var first = true; while i < lines.len && lines[i] != "=======" { if !first { s.push('\n'); } s.append(lines[i]); first = false; i++; }
+			if i >= lines.len { return false; } i++;
+			var r byte[>..] = []; var firstr = true; while i < lines.len && lines[i] != ">>>>>>> REPLACE" { if !firstr { r.push('\n'); } r.append(lines[i]); firstr = false; i++; }
+			if i >= lines.len { return false; } i++;
+			blks.push(Blk { path: str(lastpath[..]), search: str(s[..]), replace: str(r[..]) });
+		} else { if trim(lines[i]).len > 0 { lastpath.clear(); lastpath.append(trim(lines[i])); } i++; }
+	}
+	blks.len > 0
+}
+fn pt_apply(spec const byte[:], out byte[>..]&) bool {
+	var blks Blk[>..] = []; if !pt_parse(spec, blks) { out.append("no valid edit blocks"); return false; }
+	for b in blks { if b.search.len == 0 { continue; } var body byte[>..] = []; if !read_file(b.path[..], body) { out.append(str("no such file: ", b.path)); return false; } if find(body[..], b.search[..], 0) < 0 { out.append(str("search text not found in ", b.path)); return false; } }
+	var n = 0;
+	for b in blks { if b.search.len == 0 { make_dirs(parent_dir(b.path[..])); write_file(b.path[..], b.replace[..]); n++; continue; } var body byte[>..] = []; read_file(b.path[..], body); let p = find(body[..], b.search[..], 0); var nb byte[>..] = []; nb.append(body[..p]); nb.append(b.replace[..]); nb.append(body[p + b.search.len..]); write_file(b.path[..], nb[..]); n++; }
+	out.append(str("applied ", n, " edits")); true
+}
