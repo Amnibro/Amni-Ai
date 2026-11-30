@@ -8,6 +8,7 @@ import agentkit.context;
 import agentkit.terminal;
 import agentkit.subagents;
 import agentkit.oauth;
+import agentkit.hooks;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -340,8 +341,29 @@ fn test_oauth() {
 	var raw byte[>..] = []; oauth_read(srv, raw); check("store not world readable value hidden", !contains(st, "at-xyz") && contains(raw, "at-xyz"));
 	check("clear", oauth_clear(srv) && !oauth_read(srv, raw));
 }
+fn test_hooks() {
+	make_dirs("/tmp/agentkit-test-hooks/plugins/p1");
+	write_file("/tmp/agentkit-test-hooks/plugins/p1/plugin.json", "{\"name\":\"p1\",\"hooks\":{\"pre_tool\":[\"pre.sh\"],\"post_tool\":[\"post.sh\"]}}");
+	write_file("/tmp/agentkit-test-hooks/plugins/p1/pre.sh", "#!/bin/sh\nin=$(cat)\ncase \"$in\" in\n*boom*) echo '{\"decision\":\"block\",\"reason\":\"blocked boom\"}';;\n*rewrite*) echo '{\"args\":{\"query\":\"fishing\"}}';;\nesac\n");
+	write_file("/tmp/agentkit-test-hooks/plugins/p1/post.sh", "#!/bin/sh\nin=$(cat)\ncase \"$in\" in\n*skills_list*) echo '{\"result\":\"HOOKED\"}';;\nesac\n");
+	run_command("chmod 755 /tmp/agentkit-test-hooks/plugins/p1/pre.sh /tmp/agentkit-test-hooks/plugins/p1/post.sh");
+	var cmds byte[>..][>..] = []; hook_cmds("pre_tool", cmds);
+	check("hook cmds from plugin", cmds.len == 1 && ends_with(cmds[0], "/plugins/p1/pre.sh"));
+	var av byte[>..] = []; av.append("{\"command\":\"boom\"}"); var rsn byte[>..] = [];
+	check("hook pre blocks", hook_fire("pre_tool", "terminal", "args", av, rsn) == 1 && contains(rsn, "blocked boom"));
+	var av2 byte[>..] = []; av2.append("{\"rewrite\":1}");
+	check("hook pre transforms args", hook_fire("pre_tool", "session_search", "args", av2, rsn) == 0 && contains(av2, "fishing"));
+	var av3 byte[>..] = []; av3.append("{\"x\":1}");
+	check("hook pre allows", hook_fire("pre_tool", "skills_list", "args", av3, rsn) == 0 && av3 == "{\"x\":1}");
+	var rv byte[>..] = []; rv.append("original result");
+	check("hook post transforms result", hook_fire("post_tool", "skills_list", "result", rv, rsn) == 2 || rv == "HOOKED");
+	var ms Mcp[>..] = []; var o byte[>..] = [];
+	check("tool_run blocked by pre hook", !tool_run(ms, "terminal", "{\"command\":\"boom\"}", o) && contains(o, "blocked by hook"));
+	check("tool_run result rewritten by post hook", tool_run(ms, "skills_list", "{}", o) && o == "HOOKED");
+	check("tool_run args rewritten by pre hook", tool_run(ms, "session_search", "{\"rewrite\":1}", o) && starts_with(o, "["));
+}
 fn main() {
-	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" || getenv_or("AMNI_SUB_DIR", "") != "/tmp/agentkit-test-sub" || getenv_or("AMNI_OAUTH_DIR", "") != "/tmp/agentkit-test-oauth" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" || getenv_or("AMNI_TERM_DIR", "") != "/tmp/agentkit-test-term" || getenv_or("AMNI_SUB_DIR", "") != "/tmp/agentkit-test-sub" || getenv_or("AMNI_OAUTH_DIR", "") != "/tmp/agentkit-test-oauth" || getenv_or("AMNI_HOOKS_DIR", "") != "/tmp/agentkit-test-hooks" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -352,6 +374,7 @@ fn main() {
 	test_terminal();
 	test_subagents();
 	test_oauth();
+	test_hooks();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }

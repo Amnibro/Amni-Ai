@@ -1,0 +1,41 @@
+import os;
+import json;
+import agentkit.sys;
+fn hooks_root() byte[>..] { let d = getenv_or("AMNI_HOOKS_DIR", home_path(".local/share/ami-atex/hooks")); make_dirs(d); d }
+fn hq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for c in s { if c == '\'' { o.append("'\\''"); } else { o.push(c); } } o.push('\''); o }
+fn hook_cmds(event const byte[:], out byte[>..][>..]&) {
+	var cfg byte[>..] = [];
+	if read_file(str(hooks_root(), "/hooks.json"), cfg) && cfg.len > 0 { var d = json::Doc{}; let r, e = json::parse(cfg, d); if e.len == 0 { json::each(d, json::member(d, r, event)) { c => out.push(str("", jstr(d, c))); }; } }
+	for dir in split(getenv_or("AMNI_PLUGIN_DIRS", str(hooks_root(), "/plugins")), ':') {
+		if dir.len == 0 { continue; }
+		var ls byte[>..] = []; if !list_dir(dir, ls) { continue; }
+		for nm in split(ls, '\n') {
+			if nm.len == 0 || nm[0] == '.' { continue; }
+			var man byte[>..] = []; if !read_file(str(dir, "/", nm, "/plugin.json"), man) || man.len == 0 { continue; }
+			var pd = json::Doc{}; let pr, pe = json::parse(man, pd); if pe.len != 0 { continue; }
+			json::each(pd, json::member(pd, json::member(pd, pr, "hooks"), event)) { c => let raw = jstr(pd, c); out.push(if raw.len > 0 && raw[0] == '/' { str(raw) } else { str(dir, "/", nm, "/", raw) }); };
+		}
+	}
+}
+fn hook_fire(event const byte[:], tool const byte[:], field const byte[:], value byte[>..]&, reason byte[>..]&) int {
+	reason.clear();
+	var cmds byte[>..][>..] = []; hook_cmds(event, cmds);
+	if cmds.len == 0 { return 0; }
+	for cmd in cmds {
+		var payload byte[>..] = []; payload.append("{\"event\":"); jq(payload, event); payload.append(",\"tool\":"); jq(payload, tool); payload.append(",\""); payload.append(field); payload.append("\":");
+		if field == "args" { payload.append(if value.len > 0 { value } else { "{}" }); } else { jq(payload, value); }
+		payload.push('}');
+		let base = str(hooks_root(), "/.hook-", time_ns());
+		write_file(str(base, ".in"), payload);
+		let rc = run_command(str("sh -c ", hq(cmd), " < ", hq(str(base, ".in")), " > ", hq(str(base, ".out")), " 2>&1"));
+		var res byte[>..] = []; read_file_range(str(base, ".out"), 0, 200000, res);
+		delete_file(str(base, ".in")); delete_file(str(base, ".out"));
+		if rc != 0 { reason.clear(); reason.append(if trim(res).len > 0 { cut_utf8(trim(res), 500) } else { str("hook blocked ", tool) }); return 1; }
+		let t = trim(res); if t.len == 0 || t[0] != '{' { continue; }
+		var rd = json::Doc{}; let rr, re = json::parse(t, rd); if re.len != 0 { continue; }
+		if jstr(rd, json::member(rd, rr, "decision")) == "block" { reason.clear(); reason.append(jstr(rd, json::member(rd, rr, "reason"))); if reason.len == 0 { reason.append(str("hook blocked ", tool)); } return 1; }
+		let m = json::member(rd, rr, field);
+		if m >= 0 { value.clear(); value.append(if field == "args" { jtext(rd, m) } else { jstr(rd, m) }); }
+	}
+	if reason.len > 0 { 1 } else { 0 }
+}
