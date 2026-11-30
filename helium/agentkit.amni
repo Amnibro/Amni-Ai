@@ -7,6 +7,7 @@ import agentkit.tools;
 import agentkit.terminal;
 import agentkit.subagents;
 import agentkit.oauth;
+import agentkit.traj;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -102,6 +103,10 @@ fn cmd_term() int {
 	if sub == "jobs" { job_list(o); print(o); return 0; }
 	fail("term: run <backend> <command> | confirm <token> once|session|always | cancel <token> | pending | grants | start <backend> <command> | poll <id> | tail <id> [n] | kill <id> | jobs")
 }
+fn cmd_export() int {
+	let id = arg_or(2, ""); if id.len == 0 { return fail("export: <context-id>  (ShareGPT JSON on stdout)"); }
+	var o byte[>..] = []; if !traj_export(id, o) { return fail(o); } print(o); 0
+}
 fn cmd_refs() int {
 	var text byte[>..] = []; let a = arg_or(2, "-"); if a == "-" { read_stdin(text); } else { text.append(a); }
 	var c = Ctx{}; ctx_open(str("refs", time_ns() / 1000), "", c);
@@ -123,7 +128,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }

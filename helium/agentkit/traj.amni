@@ -1,0 +1,30 @@
+import os;
+import json;
+import agentkit.sys;
+import agentkit.context;
+fn traj_from(role const byte[:]) byte[>..] { if role == "user" { str("human") } else if role == "assistant" { str("gpt") } else if role == "tool" { str("tool") } else { str("system") } }
+fn traj_turn(line const byte[:], out byte[>..]&) {
+	var d = json::Doc{}; let r, e = json::parse(line, d); if e.len != 0 { return; }
+	let role = jstr(d, json::member(d, r, "role"));
+	var v byte[>..] = []; v.append(jstr(d, json::member(d, r, "content")));
+	json::each(d, json::member(d, r, "tool_calls")) { t => let f = json::member(d, t, "function"); if v.len > 0 { v.push('\n'); } v.append("<tool_call>"); v.append(jstr(d, json::member(d, f, "name"))); v.push(' '); v.append(jstr(d, json::member(d, f, "arguments"))); v.append("</tool_call>"); };
+	if out.len > 1 { out.push(','); }
+	out.append("{\"from\":"); jq(out, traj_from(role)); out.append(",\"value\":"); jq(out, v); out.push('}');
+}
+fn traj_export(id const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var c = Ctx{};
+	if !ctx_open(id, "", c) { out.append("bad context id"); return false; }
+	out.append("{\"conversations\":[");
+	out.append("{\"from\":\"system\",\"value\":"); jq(out, ctx_sys_text(c)); out.push('}');
+	for i in 0..c.offs.len { var ln byte[>..] = []; read_file_range(ctx_file(c, ".jsonl"), c.offs[i], c.lens[i], ln); traj_turn(ln, out); }
+	out.append("]}");
+	c.offs.len >= 0
+}
+fn traj_audit(path const byte[:], out byte[>..]&) int {
+	out.clear(); out.push('[');
+	var raw byte[>..] = []; if !read_file(path, raw) { out.push(']'); return 0; }
+	var n = 0;
+	for ln in split(raw, '\n') { if trim(ln).len > 0 && ln[0] == '{' { if n > 0 { out.push(','); } out.append(ln); n++; } }
+	out.push(']'); n
+}
