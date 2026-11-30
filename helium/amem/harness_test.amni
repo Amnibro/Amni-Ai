@@ -1,0 +1,44 @@
+import os;
+import json;
+import check;
+import harness;
+fn resp(content const byte[:]) byte[>..] { var o = str("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"); json::format_string(o, content); str(o, "}}]}") }
+fn main() {
+	var ps = harness::profiles("harness.tsv");
+	let tools = harness::rows("harness_tools.tsv");
+	check::ok("profiles load", ps.len >= 9 && harness::named(ps, "qwen-native") >= 0);
+	let b = harness::named(ps, "bonsai-json");
+	let q = harness::named(ps, "qwen-native");
+	let x = harness::named(ps, "bonsai-xml");
+	check::ok("family match ignores case", harness::fits(ps[b], "Ternary-BONSAI-2-9B") && !harness::fits(ps[b], "qwen2.5"));
+	let sf = harness::body(ps[b], "SYS", tools, "Go fishing");
+	check::ok("sys-first puts system then goal", find(sf, "\"role\":\"system\"", 0) >= 0 && find(sf, "\"content\":\"Go fishing\"", 0) > find(sf, "role\":\"system", 0));
+	let gl = harness::body(ps[x], "SYS", tools, "Go fishing");
+	check::ok("goal-last ends with the task", find(gl, "Task: Go fishing\"", 0) >= 0 && find(gl, "<tool name=", 0) >= 0 && find(gl, "\"tools\":", 0) < 0);
+	let nt = harness::body(ps[q], "SYS", tools, "Go fishing");
+	check::ok("native sends real tool schemas", find(nt, "\"tools\":[{\"type\":\"function\"", 0) >= 0 && find(nt, "\"qty\":{\"type\":\"string\"}", 0) >= 0 && find(nt, "Tools:", 0) < 0);
+	check::ok("json call parses", harness::call("json", resp("Sure: {\"tool\": \"Fish\", \"args\": {\"spot\": \"Lake\"}}")) == "fish spot=lake");
+	check::ok("xml call parses", harness::call("xml", resp("<tool name=\"buy\"><arg name=\"item\">bait</arg><arg name=\"qty\">2</arg></tool>")) == "buy item=bait qty=2");
+	check::ok("native tool_calls parse", harness::call("native", "{\"choices\":[{\"message\":{\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"fish\",\"arguments\":\"{\\\"spot\\\":\\\"river\\\"}\"}}]}}]}") == "fish spot=river");
+	check::ok("native tagged content parses", harness::call("native", resp("<tool_call>{\"name\":\"balance\",\"arguments\":{}}</tool_call>")) == "balance");
+	check::ok("wrong format scores nothing", harness::call("xml", resp("{\"tool\":\"fish\"}")).len == 0 && harness::call("json", "not json").len == 0);
+	check::ok("grade needs name and every arg", harness::grade("buy item=bait qty=2", "buy qty=2 item=bait") && !harness::grade("buy item=bait qty=2", "buy item=bait") && !harness::grade("fish", "buy"));
+	let d = check::fresh("harness");
+	write_file(str(d, "/s.tsv"), "m-bonsai\tbonsai-json\tc1\t1\t100\nm-bonsai\tbonsai-json\tc2\t0\t100\nm-bonsai\tbonsai-xml\tc1\t1\t900\nm-bonsai\tbonsai-xml\tc2\t1\t900\nm-bonsai\tbonsai-native\tc1\t1\t50\nm-bonsai\tbonsai-native\tc2\t1\t50\n");
+	let i1, w1 = harness::pick(ps, str(d, "/s.tsv"), "m-bonsai");
+	check::ok("best replay pass rate wins, then smaller step budget", ps[i1].name == "bonsai-xml" && find(w1, "2/2", 0) >= 0);
+	let i2, w2 = harness::pick(ps, str(d, "/none.tsv"), "adam-gf17");
+	check::ok("no scores falls back to the family default", ps[i2].name == "gf17-json" && find(w2, "no replay", 0) >= 0);
+	let i3, w3 = harness::pick(ps, str(d, "/none.tsv"), "mystery-7b");
+	check::ok("unknown model gets the default profile", ps[i3].name == "default");
+	make_dir(str(d, "/srv")); make_dir(str(d, "/srv/v1")); make_dir(str(d, "/srv/v1/chat"));
+	write_file(str(d, "/srv/v1/chat/completions"), resp("{\"tool\":\"fish\",\"args\":{\"spot\":\"lake\"}}"));
+	write_file(str(d, "/c.tsv"), "c1\tGo fishing at the lake.\tfish spot=lake\nc2\tBuy bait.\tbuy item=bait\n");
+	let sum = harness::record(ps, tools, str(d, "/c.tsv"), "m-gf17", str("file://", d, "/srv"), str(d, "/r.tsv"), "SYS");
+	var rec byte[>..] = [];
+	read_file(str(d, "/r.tsv"), rec);
+	check::ok("record replays every fitting profile and scores it", find(sum, "gf17-json: 1/2", 0) >= 0 && find(sum, "gf17-xml: 0/2", 0) >= 0 && split(rec, '\n').len >= 6);
+	let i4, w4 = harness::pick(ps, str(d, "/r.tsv"), "m-gf17");
+	check::ok("recorded scores drive the pick", ps[i4].name == "gf17-json" && find(w4, "1/2", 0) >= 0);
+	check::done("harness");
+}

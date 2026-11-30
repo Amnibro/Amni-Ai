@@ -1,0 +1,5 @@
+c1	Go fishing at the lake.	fish spot=lake
+c2	Buy 2 baits.	buy item=bait qty=2
+c3	How much money do I have?	balance
+c4	Cast your line at the river.	fish spot=river
+c5	Purchase one license.	buy item=license qty=1
