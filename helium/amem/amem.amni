@@ -1,5 +1,6 @@
 import os;
 import store;
+import dream;
 fn av(i int) byte[>..] { var o byte[>..] = []; if i < arg_count() { arg(i, o); } o }
 fn slurp(p const byte[:]) byte[>..] { var o byte[>..] = []; if p == "-" { read_stdin(o); } else { read_file(p, o); } o }
 fn say(s const byte[:]) { write_stdout(s); }
@@ -7,11 +8,15 @@ fn main() {
 	let c = av(1);
 	let d = av(2);
 	if c == "init" { make_dir(d); let p = slurp(av(3)); if p.len > 0 { write_file(store::at(d, "policy.tsv"), p); } say(str("init ", d, if p.len > 0 { " with policy\n" } else { " with no policy: every source is untrusted\n" })); return; }
-	if c == "put" { let f = store::put(d, av(3), av(4), av(5)); say(str("#", f.id, " ", f.state, " ", f.trust, "\n")); return; }
-	if c == "verify" { let n = store::verify(d, av(3), slurp(av(4))); if n < 0 { say(str("refused: ", av(3), " is not a source that can prove memory\n")); exit(2); } say(str("verified ", n, "\n")); return; }
-	if c == "promote" || c == "reject" { if !store::mark(d, to_int(av(3)), if c == "promote" { "live" } else { "rejected" }, if c == "promote" { av(4) } else { "" }) { say("refused\n"); exit(2); } say(str(c, "d #", av(3), "\n")); return; }
+	if c == "put" { let f = store::put(d, av(3), av(4), av(5)); say(str("#", f.id, " ", f.state, " ", f.trust, " ", dream::commit(d, str("put #", f.id, " ", f.key, " from ", f.src, " (", f.state, ")")), "\n")); return; }
+	if c == "verify" { let n = store::verify(d, av(3), slurp(av(4))); if n < 0 { say(str("refused: ", av(3), " is not a source that can prove memory\n")); exit(2); } say(str("verified ", n, " ", dream::commit(d, str("verify by ", av(3), ": ", n, " promoted")), "\n")); return; }
+	if c == "promote" || c == "reject" { if !store::mark(d, to_int(av(3)), if c == "promote" { "live" } else { "rejected" }, if c == "promote" { av(4) } else { "" }) { say("refused\n"); exit(2); } say(str(c, "d #", av(3), " ", dream::commit(d, str(c, " #", av(3), " ", av(4))), "\n")); return; }
+	if c == "dream" { let st = to_int(av(4)); say(dream::run(d, av(3) == "dry", if st > 0 { st * 86400 } else { 7 * 86400 })); return; }
+	if c == "history" { say(dream::history(d)); return; }
+	if c == "diff" { say(dream::show(d, av(3))); return; }
+	if c == "revert" { say(str("reverted ", av(3), " as ", dream::revert(d, av(3)), "\n")); return; }
 	if c == "context" { say(store::context(d, av(3))); return; }
 	if c == "quarantine" || c == "list" { say(store::listing(d, if c == "list" { "" } else { "quarantine" })); return; }
-	say("amem init|put|verify|promote|reject|context|quarantine|list <dir> ...\n");
+	say("amem init|put|verify|promote|reject|context|quarantine|list|dream|history|diff|revert <dir> ...\n");
 	exit(1);
 }

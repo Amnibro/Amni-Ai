@@ -1,0 +1,42 @@
+import os;
+import store;
+import dream;
+import check;
+fn states(d const byte[:]) byte[>..] { let fs = store::load(d); var o byte[>..] = []; for i in fs.len { o.append(str(fs[i].state, " ")); } o }
+fn main() {
+	let d = check::fresh("dream");
+	var pol byte[>..] = [];
+	read_file("policy.tsv", pol);
+	write_file(store::at(d, "policy.tsv"), pol);
+	let s0 = dream::commit(d, "policy");
+	check::ok("first commit makes a repo", s0.len >= 7 && is_dir(store::at(d, ".git")));
+	check::ok("no change makes no commit", dream::commit(d, "again") == s0);
+	store::put(d, "pref.units", "imperial", "user:Anthony");
+	store::put(d, "pref.units", "imperial", "user:Anthony");
+	store::put(d, "pref.units", "imperial first, then metric", "user:Anthony");
+	store::put(d, "game.goal", "win", "user:Anthony");
+	store::put(d, "game.goal", "lose", "game:havoc");
+	store::put(d, "havoc.cmd.havoc", "?havoc", "self:adam");
+	let s1 = dream::commit(d, "six writes");
+	let before = states(d);
+	let p = dream::run(d, true, 0);
+	check::ok("dry run proposes", find(p, "proposed", 0) >= 0 && find(p, "superseded #1", 0) >= 0);
+	check::ok("dry run changes no memory", states(d) == before);
+	var diary byte[>..] = [];
+	read_file(store::at(d, "DREAMS.md"), diary);
+	check::ok("diary records the proposal", find(diary, "changes, proposed", 0) >= 0);
+	let r = dream::run(d, false, 0);
+	check::ok("newer value supersedes", find(r, "superseded #1 pref.units = imperial by #3", 0) >= 0);
+	check::ok("duplicate merges", find(r, "merged #2 pref.units = imperial into #1", 0) >= 0);
+	check::ok("trusted beats newer observed", find(r, "superseded #5 game.goal = lose by #4", 0) >= 0);
+	check::ok("unverified quarantine goes stale", find(r, "stale #6", 0) >= 0);
+	check::ok("states applied", states(d) == "superseded merged live live superseded stale ");
+	let sha = dream::git(d, "rev-parse --short HEAD");
+	check::ok("apply is a commit", sha != s1 && find(r, sha, 0) >= 0);
+	check::ok("consolidation is a reviewable diff", find(dream::show(d, sha), "-1\t", 0) >= 0 && find(dream::show(d, sha), "superseded", 0) >= 0);
+	let rv = dream::revert(d, sha);
+	check::ok("revert restores memory", rv != sha && states(d) == before);
+	check::ok("history keeps every step", count(dream::history(d), "\n") >= 5);
+	check::ok("quoting survives apostrophes", dream::q("it's") == "'it'\\''s'");
+	check::done("dream");
+}
