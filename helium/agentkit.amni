@@ -14,6 +14,7 @@ import agentkit.recipes;
 import agentkit.inspect;
 import agentkit.acp;
 import agentkit.migrate;
+import agentkit.fleet;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -147,6 +148,13 @@ fn cmd_screen() int {
 	var out byte[>..] = []; let flagged = screen_output("cli", raw, out); print(out); if flagged == 1 { return 7; } 0
 }
 fn cmd_acp() int { acp_serve(); 0 }
+fn cmd_fleet() int {
+	let sub = arg_or(2, "list"); var o byte[>..] = [];
+	if sub == "list" { fleet_list(o); print(o); return 0; }
+	if sub == "register" { return if fleet_register(arg_or(3, ""), arg_or(4, "local"), arg_or(5, "")) { print(str("registered ", arg_or(3, ""))); 0 } else { fail("fleet register <name> <local|ssh|docker> [target]") }; }
+	if sub == "run" { let nm = arg_or(3, ""); if nm.len == 0 { return fail("fleet run <machine> <task>"); } return if fleet_run(nm, arg_or(4, ""), o) { print(o); 0 } else { fail(str(o)) }; }
+	fail("fleet: list | register <name> <transport> [target] | run <machine> <task>")
+}
 fn cmd_migrate() int { let src = arg_or(2, ""); if src.len == 0 { return fail("migrate <source-dir>"); } var o byte[>..] = []; let n = mig_import(src, o); print(o); print(str("imported ", n)); 0 }
 fn cmd_inspect() int {
 	let sub = arg_or(2, "context"); var o byte[>..] = [];
@@ -201,7 +209,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else if cmd == "recipe" { cmd_recipe() } else if cmd == "inspect" { cmd_inspect() } else if cmd == "acp" { cmd_acp() } else if cmd == "migrate" { cmd_migrate() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator | recipe | inspect | acp | migrate") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else if cmd == "recipe" { cmd_recipe() } else if cmd == "inspect" { cmd_inspect() } else if cmd == "acp" { cmd_acp() } else if cmd == "migrate" { cmd_migrate() } else if cmd == "fleet" { cmd_fleet() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator | recipe | inspect | acp | migrate | fleet") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
