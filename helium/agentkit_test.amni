@@ -1,6 +1,7 @@
 import os;
 import agentkit.mcp;
 import agentkit.skills;
+import agentkit.sessions;
 var PASS = 0;
 var FAILS = 0;
 fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
@@ -57,10 +58,38 @@ fn test_skills() {
 	check("delete archives", skill_propose("delete", "game-loop", "", "", o) && skill_approve("game-loop", o) && skill_find("game-loop").path.len == 0 && file_exists("/tmp/agentkit-test-skills/game-loop/SKILL.md.archived"));
 	check("reject clears", skill_propose("create", "temp-skill", "---\nname: temp-skill\ndescription: t\n---\na body that is long enough here\n", "", o) && skill_reject("temp-skill") && !skill_approve("temp-skill", o));
 }
+fn test_sessions() {
+	run_command("rm -rf /tmp/agentkit-test-sessions");
+	make_dirs("/tmp/agentkit-test-sessions/conv/bots");
+	let f = "/tmp/agentkit-test-sessions/conv/bots/ami.jsonl";
+	write_file(f, "{\"ts\":1.0,\"role\":\"user\",\"content\":\"Can Ami buy the fishing license first?\"}\n{\"ts\":2.0,\"role\":\"assistant\",\"content\":\"Yes. Buy the license before the gun, then fish.\"}\nnot json\n{\"ts\":3.0,\"role\":\"tool\"}\n");
+	var o byte[>..] = [];
+	check("index counts turns", session_index(o) && contains(o, "\"new_turns\":2"));
+	o.clear();
+	check("reindex is incremental", session_index(o) && contains(o, "\"new_turns\":0"));
+	append_file(f, "{\"ts\":4.0,\"role\":\"user\",\"content\":\"Ptex blocked the made up command\"}\n");
+	o.clear();
+	check("append indexes only new", session_index(o) && contains(o, "\"new_turns\":1"));
+	var s byte[>..] = [];
+	check("stemmed match", session_search("licenses", 7, s) == 2 && contains(s, "\"session\":\"ami\""));
+	s.clear();
+	check("and query narrows", session_search("license gun", 7, s) == 1 && contains(s, "before the gun"));
+	s.clear();
+	check("or fallback", session_search("gun ptex", 7, s) == 2);
+	s.clear();
+	check("no hit is empty", session_search("zebra", 7, s) == 0 && s == "[]");
+	write_file(f, "{\"ts\":9.0,\"role\":\"user\",\"content\":\"rotated file about zebra\"}\n");
+	o.clear(); s.clear();
+	check("rotation reindexes", session_index(o) && session_search("zebra", 7, s) == 1);
+	s.clear();
+	check("rotation drops stale rows", session_search("license", 7, s) == 0);
+	check("snippet centers term", contains(snippet("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa needle tail", "needle", 30), "needle"));
+}
 fn main() {
-	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
+	test_sessions();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }
