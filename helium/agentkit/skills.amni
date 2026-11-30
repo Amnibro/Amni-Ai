@@ -103,3 +103,5 @@ fn skill_approve(name const byte[:], out byte[>..]&) bool {
 	ok
 }
 fn skill_reject(name const byte[:]) bool { let pd = pending_dir(); let a = delete_file(join_path(pd, str(name, ".op"))); delete_file(join_path(pd, str(name, ".md"))); a }
+fn sk_lc(s const byte[:], o byte[>..]&) { for c in s { o.push(if c >= 'A' && c <= 'Z' { (c as int + 32) as! byte } else { c }); } }
+fn skill_match(msg const byte[:], out byte[>..]&) { var ml byte[>..] = []; sk_lc(msg, ml); var all Skill[>..] = []; skill_scan(all); for s in all { var raw byte[>..] = []; if !read_file(s.path[..], raw) { continue; } let tg = fm_get(raw[..], "triggers"); if tg.len == 0 { continue; } var hit = false; for kw in split(tg[..], ',') { let k = trim(kw); if k.len > 0 { var kl byte[>..] = []; sk_lc(k, kl); if contains(ml[..], kl[..]) { hit = true; } } } if hit { out.append("- "); out.append(s.name[..]); out.append(": "); out.append(cut_utf8(s.desc[..], 200)); out.push('\n'); } } }

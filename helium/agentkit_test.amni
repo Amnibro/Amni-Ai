@@ -75,6 +75,11 @@ fn test_skills() {
 	write_file(str(tb(), "/skills/devops/deploy-check/SKILL.md"), "---\nname: deploy-check\ndescription: \"Verify a deploy before reporting it live\"\n---\n1. Fetch the live URL and compare the build id.\n");
 	var ix byte[>..] = []; skill_index(ix);
 	check("skill nested scan", contains(ix, "- deploy-check: Verify a deploy before reporting it live"));
+	make_dirs(str(tb(), "/skills/kb/pg-tips"));
+	write_file(str(tb(), "/skills/kb/pg-tips/SKILL.md"), "---\nname: pg-tips\ndescription: \"Postgres tuning tips\"\ntriggers: postgres, psql, pg_dump\n---\nVacuum and analyze regularly.\n");
+	var mm byte[>..] = []; skill_match("how do I speed up POSTGRES vacuum", mm); check("skill trigger matches keyword", contains(mm[..], "- pg-tips: Postgres tuning tips"));
+	var mm2 byte[>..] = []; skill_match("an unrelated question about cats", mm2); check("skill trigger no false match", !contains(mm2[..], "pg-tips"));
+	check("untriggered skill not matched", !contains(mm[..], "deploy-check"));
 	var v byte[>..] = [];
 	check("skill view", skill_view("deploy-check", v) && contains(v, "build id"));
 	var errs byte[>..][>..] = [];

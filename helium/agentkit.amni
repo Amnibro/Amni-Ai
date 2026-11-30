@@ -65,11 +65,12 @@ fn cmd_skills() int {
 	else if sub == "create" { ok = skill_propose("create", nm, arg_file(4), "", o); }
 	else if sub == "patch" { let old = if arg_count() > 5 { arg_file(4) } else { [] }; ok = skill_propose("patch", nm, arg_file(if arg_count() > 5 { 5 } else { 4 }), old, o); }
 	else if sub == "delete" { ok = skill_propose("delete", nm, "", "", o); }
+	else if sub == "match" { skill_match(arg_text(3)[..], o); }
 	else if sub == "pending" { skill_pending(o); }
 	else if sub == "approve" { ok = skill_approve(nm, o); }
 	else if sub == "reject" { ok = skill_reject(nm); o.append(if ok { "rejected" } else { "nothing pending" }); }
 	else if sub == "lint" { var errs byte[>..][>..] = []; ok = skill_lint(arg_file(3), errs); for e in errs { o.append(e); o.push('\n'); } if ok { o.append("ok"); } }
-	else { ok = false; o.append("skills: list | view <name> | create <name> <file|-> | patch <name> [<old-file>] <new-file|-> | delete <name> | pending | approve <name> | reject <name> | lint <file>"); }
+	else { ok = false; o.append("skills: list | view <name> | create <name> <file|-> | patch <name> [<old-file>] <new-file|-> | delete <name> | match <message> | pending | approve <name> | reject <name> | lint <file>"); }
 	if ok { print(o); 0 } else { fail(o) }
 }
 fn cmd_sessions() int {
