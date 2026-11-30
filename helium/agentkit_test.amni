@@ -11,6 +11,7 @@ import agentkit.oauth;
 import agentkit.hooks;
 import agentkit.traj;
 import agentkit.browser;
+import agentkit.checkpoints;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -390,8 +391,24 @@ fn test_browser() {
 	check("page_ws none", !page_ws("[{\"type\":\"browser\",\"webSocketDebuggerUrl\":\"ws://x/b\"}]", o));
 	check("page_ws bad json", !page_ws("not json", o));
 }
+fn test_checkpoints() {
+	make_dirs(str(tb(), "/work"));
+	write_file(str(tb(), "/work/keep.txt"), "v1");
+	write_file(str(tb(), "/work/gone.txt"), "temp");
+	var ao byte[>..] = []; check("ckpt auto off by default", !ckpt_auto("x", ao));
+	var id byte[>..] = []; check("ckpt make", ckpt_make("before edit", id) && id.len > 0);
+	write_file(str(tb(), "/work/keep.txt"), "v2-modified");
+	delete_file(str(tb(), "/work/gone.txt"));
+	check("ckpt files changed", !file_exists(str(tb(), "/work/gone.txt")));
+	var lst byte[>..] = []; ckpt_list(lst); check("ckpt list shows it", contains(lst, id) && contains(lst, "before edit"));
+	var o byte[>..] = []; check("ckpt rollback", ckpt_rollback(id, o) && contains(o, "rolled back"));
+	var kv byte[>..] = []; read_file(str(tb(), "/work/keep.txt"), kv);
+	check("ckpt restores modified file", kv == "v1");
+	check("ckpt restores deleted file", file_exists(str(tb(), "/work/gone.txt")));
+	check("ckpt rollback unknown", !ckpt_rollback("nope", o) && contains(o, "no such checkpoint"));
+}
 fn main() {
-	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -403,6 +420,7 @@ fn main() {
 	test_subagents();
 	test_oauth();
 	test_hooks();
+	test_checkpoints();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
