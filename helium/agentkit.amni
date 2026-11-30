@@ -18,6 +18,7 @@ import agentkit.fleet;
 import agentkit.tui;
 import agentkit.widgets;
 import agentkit.voice;
+import agentkit.gateway;
 fn arg_or(i int, dflt const byte[:]) byte[>..] { var o byte[>..] = []; o.append(if i < arg_count() { args()[i] } else { dflt }); o }
 fn fail(msg const byte[:]) int { write_stderr(msg); write_stderr("\n"); 1 }
 fn cmd_mcp() int {
@@ -37,6 +38,7 @@ fn cmd_mcp() int {
 	mcp_close_all(ms);
 	rc
 }
+fn arg_text(i int) byte[>..] { let p = arg_or(i, ""); var o byte[>..] = []; if p[..] == "-" { read_stdin(o); } else { o.append(p); } o }
 fn arg_file(i int) byte[>..] { var o byte[>..] = []; let p = arg_or(i, "-"); if p == "-" { read_stdin(o); } else { read_file(p, o); } o }
 fn cmd_skills() int {
 	let sub = arg_or(2, "list");
@@ -152,10 +154,18 @@ fn cmd_screen() int {
 }
 fn cmd_acp() int { acp_serve(); 0 }
 fn cmd_tui() int { tui_run(); 0 }
+fn cmd_gateway() int {
+	let sub = arg_or(2, ""); var o byte[>..] = [];
+	if sub == "recv" { if !gw_handle(arg_or(3, ""), arg_or(4, ""), arg_or(5, ""), arg_text(6), o) { return fail(str(o)); } print(o); return 0; }
+	if sub == "pair" { if !gw_pair(arg_or(3, ""), arg_or(4, ""), o) { return fail(str(o)); } print(o); return 0; }
+	if sub == "allow" { if !gw_allow_add(arg_or(3, "")) { return fail("could not add"); } print("added"); return 0; }
+	if sub == "list" { gw_list(o); print(o); return 0; }
+	fail("gateway: recv <adapter> <chat> <user> <text|-> | pair <user> <code> | allow <id> | list")
+}
 fn cmd_voice() int {
 	let sub = arg_or(2, ""); var o byte[>..] = [];
 	if sub == "stt" { if !voice_stt(arg_or(3, ""), o) { return fail(str(o)); } print(o); return 0; }
-	if sub == "tts" { if !voice_tts(arg_file(3), arg_or(4, ""), o) { return fail(str(o)); } print(o); return 0; }
+	if sub == "tts" { if !voice_tts(arg_text(3), arg_or(4, ""), o) { return fail(str(o)); } print(o); return 0; }
 	if sub == "turn" { if !voice_turn(arg_or(3, ""), arg_or(4, ""), o) { return fail(str(o)); } print(o); return 0; }
 	fail("voice: stt <audio> | tts <text|-> <out> | turn <audio> <reply>")
 }
@@ -221,7 +231,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else if cmd == "recipe" { cmd_recipe() } else if cmd == "inspect" { cmd_inspect() } else if cmd == "acp" { cmd_acp() } else if cmd == "migrate" { cmd_migrate() } else if cmd == "fleet" { cmd_fleet() } else if cmd == "tui" { cmd_tui() } else if cmd == "widget" { cmd_widget() } else if cmd == "voice" { cmd_voice() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator | recipe | inspect | acp | migrate | fleet | tui | widget | voice") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else if cmd == "curator" { cmd_curator() } else if cmd == "recipe" { cmd_recipe() } else if cmd == "inspect" { cmd_inspect() } else if cmd == "acp" { cmd_acp() } else if cmd == "migrate" { cmd_migrate() } else if cmd == "fleet" { cmd_fleet() } else if cmd == "tui" { cmd_tui() } else if cmd == "widget" { cmd_widget() } else if cmd == "voice" { cmd_voice() } else if cmd == "gateway" { cmd_gateway() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers | curator | recipe | inspect | acp | migrate | fleet | tui | widget | voice | gateway") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }

@@ -23,6 +23,7 @@ import agentkit.fleet;
 import agentkit.tui;
 import agentkit.widgets;
 import agentkit.voice;
+import agentkit.gateway;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -542,8 +543,19 @@ fn test_voice() {
 	let url = getenv_or("AMNI_LLM_URL", ""); if url.len == 0 { return; }
 	var o byte[>..] = []; check("voice full turn", voice_turn(str(tb(), "/clip.wav"), str(tb(), "/turn.wav"), o) && contains(o[..], "heard: hello") && contains(o[..], "said: the answer is 4") && file_exists(str(tb(), "/turn.wav")));
 }
+fn test_gateway() {
+	var a byte[>..] = []; check("gateway rejects unpaired", !gw_handle("slack", "C1", "stranger", "hello", a) && contains(a[..], "not paired"));
+	var b byte[>..] = []; check("gateway wrong pair code", !gw_handle("slack", "C1", "stranger", "/pair nope", b) && contains(b[..], "refused"));
+	var c byte[>..] = []; check("gateway pairs on code", gw_handle("slack", "C1", "stranger", str("/pair ", getenv_or("AMNI_PAIR_CODE", "")), c) && contains(c[..], "paired"));
+	check("gateway allows paired user", gw_allowed("stranger"));
+	let url = getenv_or("AMNI_LLM_URL", ""); if url.len == 0 { return; }
+	var d byte[>..] = []; check("gateway routes to loop", gw_handle("slack", "C1", "stranger", "what is 2+2", d) && contains(d[..], "the answer is 4"));
+	var found = false; for ch in gw_load() { if ch.chat == "slack:C1" && starts_with(ch.cid[..], "gw-slack-C1") { found = true; } }
+	check("gateway persists session", found);
+	var e byte[>..] = []; gw_list(e); check("gateway lists channel", contains(e[..], "slack:C1"));
+}
 fn main() {
-	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
+	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") || getenv_or("AMNI_GW_STATE", "") != str(tb(), "/gateway.tsv") || getenv_or("AMNI_GW_ALLOW", "") != str(tb(), "/gateway-allow.txt") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
 	test_skills();
 	test_sessions();
@@ -569,6 +581,7 @@ fn main() {
 	test_tui();
 	test_widgets();
 	test_voice();
+	test_gateway();
 	test_traj();
 	test_browser();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
