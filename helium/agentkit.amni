@@ -130,6 +130,13 @@ fn cmd_browser() int {
 fn cmd_checkpoint() int { var o byte[>..] = []; if !ckpt_make(arg_or(2, "manual"), o) { return fail("checkpoint failed"); } print(str("checkpoint ", o)); 0 }
 fn cmd_checkpoints() int { var o byte[>..] = []; ckpt_list(o); print(o); 0 }
 fn cmd_rollback() int { let id = arg_or(2, ""); if id.len == 0 { return fail("rollback: <checkpoint-id>"); } var o byte[>..] = []; if !ckpt_rollback(id, o) { return fail(o); } print(o); 0 }
+fn cmd_secret() int {
+	let sub = arg_or(2, "list");
+	if sub == "list" { print(sec_list()); return 0; }
+	if sub == "set" { let h = arg_or(3, ""); let host = arg_or(4, ""); if h.len == 0 || host.len == 0 { return fail("secret set <handle> <host> (value on stdin)"); } var v byte[>..] = []; read_stdin(v); if sec_put(h, host, str(trim_end(v[..]))) { print(str("stored ", h)); return 0; } return fail("could not store secret"); }
+	fail("secret: list | set <handle> <host>")
+}
+fn cmd_providers() int { print(str("enabled=", if prov_enabled() { "yes" } else { "no" }, " file=", prov_file())); for p in prov_list() { print(str(p.name, "	", p.url, "	", p.model, "	handle=", p.handle)); } 0 }
 fn cmd_screen() int {
 	var raw byte[>..] = []; let a = arg_or(2, "");
 	if a.len > 0 { raw.append(a); } else { read_stdin(raw); }
@@ -167,7 +174,7 @@ fn cmd_chat() int {
 }
 fn main() {
 	let cmd = arg_or(1, "");
-	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen") };
+	let rc = if cmd == "mcp" { cmd_mcp() } else if cmd == "skills" { cmd_skills() } else if cmd == "sessions" { cmd_sessions() } else if cmd == "cron" { cmd_cron() } else if cmd == "goal" { cmd_goal() } else if cmd == "chat" { cmd_chat() } else if cmd == "ctl" { cmd_ctl() } else if cmd == "term" { cmd_term() } else if cmd == "subagents" { cmd_subagents() } else if cmd == "oauth" { cmd_oauth() } else if cmd == "refs" { cmd_refs() } else if cmd == "export" { cmd_export() } else if cmd == "browser" { cmd_browser() } else if cmd == "checkpoint" { cmd_checkpoint() } else if cmd == "checkpoints" { cmd_checkpoints() } else if cmd == "rollback" { cmd_rollback() } else if cmd == "config" { cmd_config() } else if cmd == "screen" { cmd_screen() } else if cmd == "secret" { cmd_secret() } else if cmd == "providers" { cmd_providers() } else { fail("agentkit: mcp | skills | sessions | cron | goal | chat | ctl | term | subagents | oauth | refs | export | browser | checkpoint | checkpoints | rollback | config | screen | secret | providers") };
 	flush_stdout();
 	if rc != 0 { c_exit(rc as i32); }
 }
