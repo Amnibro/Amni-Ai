@@ -212,6 +212,24 @@ fn test_context() {
 	let notes = project_notes("/tmp/agentkit-test-ctx/proj/a/b");
 	check("agents md loaded outer first", contains(notes, "outer rules") && contains(notes, "inner rules") && find(notes, "outer", 0) < find(notes, "inner", 0));
 }
+fn test_control() {
+	var rd byte[>..] = [];
+	check("ctl none", ctl_poll("t2", rd) == 0);
+	check("ctl bad id refused", !ctl_send("../x", "stop"));
+	check("ctl redirect", ctl_send("t2", "redirect look at the tests first") && ctl_send("t2", "redirect then fix them") && ctl_poll("t2", rd) == 2 && rd == "look at the tests first\nthen fix them");
+	check("ctl consumed", ctl_poll("t2", rd) == 0);
+	check("ctl stop wins", ctl_send("t2", "redirect x") && ctl_send("t2", "stop") && ctl_poll("t2", rd) == 1);
+	var b = Budget{ steps: 10, t0: time_ns() };
+	var note byte[>..] = [];
+	check("budget quiet early", !budget_check(b, 3, note) && note.len == 0);
+	check("budget warns at 70 percent", !budget_check(b, 7, note) && contains(note, "Start wrapping up"));
+	check("budget warns once", !budget_check(b, 8, note) && note.len == 0);
+	check("budget final step", budget_check(b, 10, note) && contains(note, "final step") && contains(note, "Tools are off"));
+	var t = Budget{ steps: 99, tokens: 100, used: 120, t0: time_ns() };
+	check("budget tokens", budget_check(t, 1, note));
+	var w = Budget{ steps: 99, secs: 1, t0: time_ns() - 2000000000 };
+	check("budget seconds", budget_check(w, 1, note));
+}
 fn main() {
 	if getenv_or("AMNI_SKILL_DIRS", "") != "/tmp/agentkit-test-skills" || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != "/tmp/agentkit-test-sessions/i.db" || getenv_or("AMNI_CRON_DIR", "") != "/tmp/agentkit-test-cron" || getenv_or("AMNI_MCP_CONFIG", "") != "/tmp/agentkit-test-mcp.json" || getenv_or("AMNI_CTX_DIR", "") != "/tmp/agentkit-test-ctx" { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -220,6 +238,7 @@ fn main() {
 	test_cron();
 	test_tools();
 	test_context();
+	test_control();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }

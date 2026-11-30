@@ -60,3 +60,9 @@ Every message of a tool-loop run is appended to `$AMNI_CTX_DIR/<id>.jsonl` (defa
 - Spill: a tool result over `AMNI_SPILL_BYTES` (default 2777) goes to `spill/<id>-<n>.txt`; the model sees the head and a ref, and reads more with `context_read` by line range, query, or exclude
 - Dedupe: a repeat call with an identical result is sent as a short pointer to the earlier one while that one is still in the window
 - Project notes: `AGENTS.md` from the working directory and every parent, outermost first, joins the system prompt (`AMNI_CONTEXT_FILES` to change the names, `AMNI_CONTEXT_FILES_BYTES` to cap)
+
+## Interrupt, redirect and budgets
+
+`agentkit chat` prints its context id on stderr. From any shell, `agentkit ctl <id> stop` ends the run and `agentkit ctl <id> redirect <text>` hands the model new instructions. Both are checked before every model call and between tool calls; the remaining calls of a cut turn are answered as skipped so the transcript stays valid.
+
+Budgets: `AMNI_TOOL_STEPS` (default 7), `AMNI_TOOL_TOKENS` (completion tokens) and `AMNI_TOOL_SECONDS`. At 70% of any of them the model is told to wrap up; at the limit it gets one last turn with tools off and must answer with what it has and what is left.
