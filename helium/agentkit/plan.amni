@@ -3,7 +3,7 @@ import agentkit.sys;
 import agentkit.mcp;
 import agentkit.llm;
 import agentkit.tools;
-fn pl_plan(task const byte[:], out byte[>..]&) bool { llm_chat(llm_url(), "You are a software architect. Given a task, output a short numbered plan of concrete file edits. Do not write code.", task, "", out) }
+fn pl_plan(task const byte[:], out byte[>..]&) bool { let sys = "You are a software architect. Given a task, output a short numbered plan of concrete file edits. Do not write code."; var pp byte[>..] = []; env("AMNI_PLAN_URL", pp); if pp.len > 0 { return llm_chat(pp[..], sys, task, "", out); } var pu byte[>..] = []; env("AMNI_LLM_URL", pu); if pu.len > 0 { return llm_chat(pu[..], sys, task, "", out); } llm_chat(llm_url(), sys, task, "", out) }
 fn pl_run(task const byte[:], out byte[>..]&) bool {
 	var plan byte[>..] = []; if !pl_plan(task, plan) { out.append("planning failed"); return false; }
 	out.append(str("Plan:\n", plan, "\n"));
