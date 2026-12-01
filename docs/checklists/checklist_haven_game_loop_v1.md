@@ -24,3 +24,10 @@ Goal: Adam and Ami play a channel game the way a person would: read help, open t
 - [x] Reasoning loop: testable claims from measured results, proven or retired by later runs (`env/claims.gold`, `claims_test.gold`, 32 checks).
 - [ ] Watch claims on live runs: ideas are general and checkable, proven ones change what the planner does.
 - [ ] Save each proven claim with its supporting run facts as a training row.
+- [x] Thought map store: stage tables with worked / did-not-work counts, table walk without a model call (`env/tmap.gold`, 27 checks).
+- [x] Game loop reads the table before each planner call and votes on every sent action.
+- [x] Replay: the same goal run three times, later runs use fewer planner calls for the same or better result (two goals, 77 commands each: planner calls 13 / 9 / 6, planner seconds 86 / 57 / 48, asker's path kept 6 of 6).
+- [x] Asker's words outrank the table: named commands listed each step until sent, no table path before them, goal kind written last.
+- [ ] Score a link by measured change toward the goal, not only by the environment accepting the command.
+- [ ] Watch the table on live runs: hits, wrong links voted down, planner still explores.
+- [ ] Tables for the other stages: expected result per action (surprise check), why a surprise happened, and the chat side.

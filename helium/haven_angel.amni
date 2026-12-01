@@ -746,6 +746,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var les byte[>..] = [];
 	let felt = won || critic::reflect(env_url, str(speaker, " wrote to you (", bot_name, "): ", q), trail, out, wrong, skl, les);
 	print(bot_name, " [critic verdict=", if won { "win" } else if felt { "loss: " } else { "excused by review: " }, wrong, "]"); flush_stdout();
+	env_judged(won, felt);
 	if rkeys.len > 0 && felt { let _ = skills::credit(md, rkeys, won); }
 	var lk byte[>..] = [];
 	if won && did.len > 0 && dsrc.len > 0 && !contains_ci(tools_log, "self_info") { let _ = skills::learn(md, sctx, q, trim(did), out, dsrc, "how", lk); }

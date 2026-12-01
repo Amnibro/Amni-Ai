@@ -1,0 +1,297 @@
+=== 664bc9332a05dfa7
+import os;
+import amem.store;
+namespace tmap;
+=== 4e5a3bd957a0c537
+fn path(dir const byte[:]) byte[>..] {
+	var p byte[>..] = [];
+	p.append(dir);
+	p.append("/tmap.tsv");
+	return p;
+}
+=== 488b90e612f92e13
+struct Row { sa int, sb int, ka int, kb int, va int, vb int, good int, bad int, t int }
+fn points(r Row) int { r.good - r.bad }
+fn load(dir const byte[:], pool byte[>..]&, rows Row[>..]&) {
+	let p = path(dir);
+	var text byte[>..] = [];
+	read_file(p[..], text);
+	let lines = split(text[..], '\n');
+	for line in lines {
+		let f = split(line, '\t');
+		if f.len != 6 { continue; }
+		let sa = pool.len;
+		pool.append(f[0]);
+		let ka = pool.len;
+		let k = store::unesc(f[1]);
+		pool.append(k[..]);
+		let va = pool.len;
+		let v = store::unesc(f[2]);
+		pool.append(v[..]);
+		let vb = pool.len;
+		let good, gok = parse_int(f[3]);
+		let bad, bok = parse_int(f[4]);
+		let t, tok = parse_int(f[5]);
+		rows.push(Row { sa, ka, ka, va, va, vb, good, bad, t });
+	}
+}
+fn put_row(pool const byte[:], r Row, data byte[>..]&) {
+	data.append(pool[r.sa..r.sb]);
+	data.push('\t');
+	store::esc(data, pool[r.ka..r.kb]);
+	data.push('\t');
+	store::esc(data, pool[r.va..r.vb]);
+	data.push('\t');
+	format(data, r.good);
+	data.push('\t');
+	format(data, r.bad);
+	data.push('\t');
+	format(data, r.t);
+	data.push('\n');
+}
+=== -70741ac12d85ea95
+fn low(c byte) byte {
+	if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+fn norm(text const byte[:], digits bool, out byte[>..]&) {
+	var s byte[>..] = [];
+	var gap = false;
+	var num = false;
+	for c in text {
+		if c <= ' ' {
+			gap = true;
+			num = false;
+			continue;
+		}
+		if gap && s.len > 0 { s.push(' '); }
+		gap = false;
+		if digits && c >= '0' && c <= '9' {
+			if !num { s.push('#'); }
+			num = true;
+		} else {
+			s.push(low(c));
+			num = false;
+		}
+	}
+	var n = min(s.len, 120);
+	if n > 0 && s[n - 1] == ' ' { n--; }
+	out.append(s[..n]);
+}
+=== -3f1d8d419a8f41cb
+fn like(a const byte[:], b const byte[:]) real {
+	let wa = words(a);
+	let wb = words(b);
+	var da const byte[:][>..] = [];
+	for w in wa {
+		var seen = false;
+		for d in da { if d == w { seen = true; } }
+		if !seen { da.push(w); }
+	}
+	var db const byte[:][>..] = [];
+	for w in wb {
+		var seen = false;
+		for d in db { if d == w { seen = true; } }
+		if !seen { db.push(w); }
+	}
+	if da.len == 0 || db.len == 0 { return 0.0; }
+	var both = 0;
+	for x in da {
+		for y in db { if x == y { both++; } }
+	}
+	let total = da.len + db.len - both;
+	return (both as real) / (total as real);
+}
+=== -e732a6c6b54933f
+fn edge(kind const byte[:], cmd const byte[:], oc const byte[:], out byte[>..]&) {
+	out.append(kind);
+	out.push('|');
+	for c in trim(cmd) { out.push(low(c)); }
+	out.push('|');
+	out.append(oc);
+}
+=== 2141c872c40548cb
+fn vote(dir const byte[:], stage const byte[:], key const byte[:], val const byte[:], good bool) {
+	if stage.len == 0 || key.len == 0 || val.len == 0 || key.len > 277 || val.len > 277 { return; }
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	let now = time() as int;
+	var hit = -1;
+	for i in rows.len {
+		let r = rows[i];
+		if pool[r.sa..r.sb] == stage && pool[r.ka..r.kb] == key && pool[r.va..r.vb] == val {
+			hit = i;
+			break;
+		}
+	}
+	if hit >= 0 {
+		if good { rows[hit].good += 1; } else { rows[hit].bad += 1; }
+		rows[hit].t = now;
+	} else {
+		let sa = pool.len;
+		pool.append(stage);
+		let ka = pool.len;
+		pool.append(key);
+		let va = pool.len;
+		pool.append(val);
+		let vb = pool.len;
+		let g = if good { 1 } else { 0 };
+		rows.push(Row { sa, ka, ka, va, va, vb, g, 1 - g, now });
+	}
+	let extra = max(rows.len - 777, 0);
+	var weak = 0;
+	for r in rows { if points(r) < 1 { weak++; } }
+	var lows = min(extra, weak);
+	var others = extra - lows;
+	var data byte[>..] = [];
+	for r in rows {
+		if points(r) < 1 {
+			if lows > 0 {
+				lows--;
+				continue;
+			}
+		} else if others > 0 {
+			others--;
+			continue;
+		}
+		put_row(pool[..], r, data);
+	}
+	let p = path(dir);
+	var tmp byte[>..] = [];
+	tmp.append(p[..]);
+	tmp.append(".tmp");
+	write_file(tmp[..], data[..]);
+	rename_file(tmp[..], p[..]);
+}
+=== -6e09f981ba629b58
+fn pick(pool const byte[:], rows Row[:], stage const byte[:], key const byte[:]) int {
+	var found = -1;
+	for i in rows.len {
+		let r = rows[i];
+		if pool[r.sa..r.sb] != stage || pool[r.ka..r.kb] != key { continue; }
+		if found < 0 || points(r) > points(rows[found]) || (points(r) == points(rows[found]) && r.good >= rows[found].good) { found = i; }
+	}
+	return found;
+}
+fn best(dir const byte[:], stage const byte[:], key const byte[:], out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	let i = pick(pool[..], rows[..], stage, key);
+	if i < 0 { return -1000; }
+	let r = rows[i];
+	out.append(pool[r.va..r.vb]);
+	return points(r);
+}
+=== 44bb7e25d6efecdd
+fn near(dir const byte[:], stage const byte[:], key const byte[:], least real, out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	var found = -1;
+	var top = 0.0;
+	for i in rows.len {
+		let r = rows[i];
+		if pool[r.sa..r.sb] != stage { continue; }
+		let l = like(pool[r.ka..r.kb], key);
+		if l < least { continue; }
+		if found < 0 || l > top || (l == top && points(r) >= points(rows[found])) {
+			found = i;
+			top = l;
+		}
+	}
+	if found < 0 { return -1000; }
+	let r = rows[found];
+	out.append(pool[r.va..r.vb]);
+	return points(r);
+}
+=== 1ef37dec31e849b6
+fn walk(dir const byte[:], kind const byte[:], cmd const byte[:], oc const byte[:], least int, most int, out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	var c byte[>..<] = [];
+	c.append(cmd);
+	var o byte[>..<] = [];
+	o.append(oc);
+	var n = 0;
+	for step in most {
+		var key byte[>..] = [];
+		edge(kind, c[..], o[..], key);
+		let i = pick(pool[..], rows[..], "next", key[..]);
+		if i < 0 { break; }
+		let r = rows[i];
+		if points(r) < least { break; }
+		let done = pool[r.va..r.vb] == "(done)";
+		if !done || n == 0 {
+			out.append(pool[r.va..r.vb]);
+			out.push('\n');
+			n++;
+		}
+		if done { break; }
+		c.clear();
+		c.append(pool[r.va..r.vb]);
+		o.clear();
+		o.append("ok");
+	}
+	return n;
+}
+=== -3aabd58aa5b14c17
+fn kinds(dir const byte[:], out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	var got const byte[:][>..] = [];
+	for r in rows {
+		if got.len >= 12 { break; }
+		if pool[r.sa..r.sb] != "goal" { continue; }
+		var seen = false;
+		for g in got { if g == pool[r.va..r.vb] { seen = true; } }
+		if seen { continue; }
+		if got.len > 0 { out.append("; "); }
+		out.append(pool[r.va..r.vb]);
+		got.push(pool[r.va..r.vb]);
+	}
+	return got.len;
+}
+=== 433646cbe11a5aaf
+fn show(dir const byte[:], kind const byte[:], out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	var idx int[>..] = [];
+	for i in rows.len {
+		let r = rows[i];
+		if pool[r.sa..r.sb] != "next" || r.good < 2 || pool[r.va..r.vb] == "(done)" { continue; }
+		if r.kb - r.ka <= kind.len { continue; }
+		if pool[r.ka..r.ka + kind.len] != kind || pool[r.ka + kind.len] != '|' { continue; }
+		idx.push(i);
+	}
+	stable_sort(idx) { a, b => rows[a].good > rows[b].good };
+	let n = min(idx.len, 12);
+	if n == 0 { return 0; }
+	out.append("\nWHAT WORKED NEXT IN YOUR EARLIER RUNS FOR THIS KIND OF GOAL (counted by the harness from the environment's own replies; build on it, and try something else where a count of failures is high):\n");
+	for j in n {
+		let r = rows[idx[j]];
+		var first = -1;
+		var last = -1;
+		for q in r.ka..r.kb {
+			if pool[q] == '|' {
+				if first < 0 { first = q; }
+				last = q;
+			}
+		}
+		out.append("- after ");
+		out.append(pool[min(first + 1, last)..last]);
+		out.append(" (");
+		if last + 1 < r.kb { out.append(pool[last + 1..r.kb]); } else { out.append("nothing yet"); }
+		out.append("): ");
+		out.append(pool[r.va..r.vb]);
+		out.append(" worked ");
+		format(out, r.good);
+		out.append(" times, failed ");
+		format(out, r.bad);
+		out.push('\n');
+	}
+	return n;
+}
