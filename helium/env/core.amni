@@ -10,11 +10,11 @@ let ENV_STEPS = 77;
 let ENV_MAX_S = 600.0;
 let ENV_STALL = 3;
 let ENV_MISS = 5;
-let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool,\"plan\":[\"commands to send right after next, in order\"],\"kind\":\"the general type of goal in at most three plain words\"}. kind is the general type of goal in at most three plain words, with no numbers, no names and no command words, so that a differently worded request for the same thing gets the same kind; when GOAL KINDS SEEN HERE lists one that fits this goal, copy it exactly. Send only commands whose exact syntax appears in the printed text; commands the person asking wrote in the goal count too. If you have not seen the commands yet, send the help or menu command first and read it. Menus hide commands: before deciding the environment lacks what the goal needs, open each <Label> control you have not opened. A command that is not in the printed list probably does not exist; the harness lets a few plain one-word guesses through per run, so use one only for an action the goal or the printed text points to and the pages do not list, never for a name or a game title. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. Pages (help, status, shop, lists, info) only show things: read a page once, its text stays in your log, and open it again only after your state changed. Playing means sending the actions that earn, win or advance and reading their results; reading pages alone is not playing. RUN FACTS are computed by the harness from the game's own replies: trust them over your notes, and a meter that is still full (energy, turns, casts) means you have not used the actions it pays for. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try. A goal to play, earn or win with no amount is met only after you have kept sending earning or advancing actions until the game says you are out of energy, turns or things to do; a goal with an amount is met only when RUN FACTS or a reply shows that amount. gives_away is true if next or anything in plan would give, send or transfer money or items to someone else. plan saves your turns, and turns are your scarcest thing: when the moves after next are routine (commands that already worked for you and whose replies you can predict), list up to 12 of them in plan, in order, repeating a command as many times as it should be sent, with the command that cashes in or checks progress where it belongs. They are sent one after another without asking you, and you are asked again as soon as one is refused, needs something, asks you to wait, gets no reply or opens a page, or when the plan ends. Leave plan empty while you are still exploring, or when the reply to next decides the move after it. RUN FACTS lists what each command changed in your numbers: compare them, try each kind of earning action the environment offers at least a few times, and plan more of what pays best for what it costs.";
-let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"},\"plan\":{\"type\":\"array\",\"maxItems\":12,\"items\":{\"type\":\"string\",\"maxLength\":97}},\"kind\":{\"type\":\"string\",\"maxLength\":27}},\"required\":[\"state\",\"why\",\"kind\",\"done\",\"next\",\"gives_away\",\"plan\"]}";
+let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool,\"plan\":[\"commands to send right after next, in order\"],\"kind\":\"the general type of goal in at most three plain words\",\"gauge\":\"the name of your one number that measures this goal\",\"less\":bool}. kind is the general type of goal in at most three plain words, with no numbers, no names and no command words, so that a differently worded request for the same thing gets the same kind; when GOAL KINDS SEEN HERE lists one that fits this goal, copy it exactly. gauge is the name, copied exactly from RUN FACTS (the name only, never its value), of the one number of yours that shows progress toward this goal (for a goal about having more of something, the number that counts it); leave it empty when the goal is not about reaching or growing a number, or when you have not seen your numbers change yet. less is true only when a smaller value of that number is progress. Send only commands whose exact syntax appears in the printed text; commands the person asking wrote in the goal count too. If you have not seen the commands yet, send the help or menu command first and read it. Menus hide commands: before deciding the environment lacks what the goal needs, open each <Label> control you have not opened. A command that is not in the printed list probably does not exist; the harness lets a few plain one-word guesses through per run, so use one only for an action the goal or the printed text points to and the pages do not list, never for a name or a game title. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. Pages (help, status, shop, lists, info) only show things: read a page once, its text stays in your log, and open it again only after your state changed. Playing means sending the actions that earn, win or advance and reading their results; reading pages alone is not playing. RUN FACTS are computed by the harness from the game's own replies: trust them over your notes, and a meter that is still full (energy, turns, casts) means you have not used the actions it pays for. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try. A goal to play, earn or win with no amount is met only after you have kept sending earning or advancing actions until the game says you are out of energy, turns or things to do; a goal with an amount is met only when RUN FACTS or a reply shows that amount. gives_away is true if next or anything in plan would give, send or transfer money or items to someone else. plan saves your turns, and turns are your scarcest thing: when the moves after next are routine (commands that already worked for you and whose replies you can predict), list up to 12 of them in plan, in order, repeating a command as many times as it should be sent, with the command that cashes in or checks progress where it belongs. They are sent one after another without asking you, and you are asked again as soon as one is refused, needs something, asks you to wait, gets no reply or opens a page, or when the plan ends. Leave plan empty while you are still exploring, or when the reply to next decides the move after it. RUN FACTS lists what each command changed in your numbers: compare them, try each kind of earning action the environment offers at least a few times, and plan more of what pays best for what it costs.";
+let ENV_SCHEMA = "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\",\"maxLength\":377},\"why\":{\"type\":\"string\",\"maxLength\":177},\"done\":{\"type\":\"boolean\"},\"next\":{\"type\":\"string\",\"maxLength\":97},\"gives_away\":{\"type\":\"boolean\"},\"plan\":{\"type\":\"array\",\"maxItems\":12,\"items\":{\"type\":\"string\",\"maxLength\":97}},\"kind\":{\"type\":\"string\",\"maxLength\":27},\"gauge\":{\"type\":\"string\",\"maxLength\":37},\"less\":{\"type\":\"boolean\"}},\"required\":[\"state\",\"why\",\"kind\",\"done\",\"next\",\"gives_away\",\"plan\",\"gauge\",\"less\"]}";
 let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-3 sentences) in first person to the person who asked: what you did and the outcome, and what is next if the goal is not met. When the goal asks for information the environment printed (numbers, a status, a list of what you own), give those values themselves in plain sentences, in up to 7 sentences, instead of saying that you looked them up. RUN FACTS are computed from the game's own replies: take numbers and what changed from them and from the replies, never from STATE NOTES when they disagree. Name only actions listed under ACTIONS, and never say you did something that is not listed there. Say something did not answer only about an action whose reply below is empty. ENDED says why the run stopped: when it is not done, say in everyday words that you ran out of turns for now or got stuck, and never use the word in ENDED itself. No JSON, no lists of commands, no quotes of the replies.";
 struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..], mid int, typ real, oth int }
-struct Replay { name byte[..64], game byte[..64], n int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
+struct Replay { name byte[..64], game byte[..64], n int, sum int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
 struct Browser { url byte[..256] }
 struct Screen { display byte[..32] }
 struct Input { device byte[..64] }
@@ -123,6 +123,10 @@ var gm_pend byte[>..];
 var gm_rdy byte[>..];
 var tm_int byte[>..];
 var tm_done byte[>..];
+var tm_g byte[>..];
+var tm_seg byte[>..];
+var tm_n = 0;
+var tm_dry = 0;
 var gm_st byte[>..];
 fn gm_lines<F>(b const byte[:]) { var p = 0; while p < b.len { var e = p; while e < b.len && b[e] != '\n' { e++; } if e > p { F(b[p..e]); } p = e + 1; } }
 fn gm_toks<F>(s const byte[:]) { var p = 0; while p < s.len { var e = p; if s[p] == '<' { while e < s.len && s[e] != '>' { e++; } e++; } else { while e < s.len && s[e] != ' ' { e++; } } if e > s.len { e = s.len; } if e > p && s[p] != ' ' { F(s[p..e]); } p = e + 1; } }
@@ -711,13 +715,14 @@ fn rep_rows<F>(rows const byte[:]) {
 		if okc && oko { F(trim(c), o, if okaf { af } else { "" }); }
 	}
 }
+fn rep_fill(a Replay&, o const byte[:], obs byte[>..]&) { var i = 0; while i < o.len { if i + 4 <= o.len && o[i..i + 4] == "{up}" { a.sum += 412; format(obs, a.sum, ".09"); i += 4; } else if i + 5 <= o.len && o[i..i + 5] == "{now}" { format(obs, a.sum, ".09"); i += 5; } else { obs.push(o[i]); i++; } } }
 fn env_act(a Replay&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	var best = -1; var hits = 0;
 	rep_rows(a.rows) { c, o, af => { let sc = rep_after(a, c, cmd, af); if sc > best { best = sc; hits = 1; } else if sc == best && sc >= 0 { hits++; } } };
 	var k = if hits > 0 { a.n % hits } else { -1 };
 	a.n++;
 	if best >= 0 {
-		rep_rows(a.rows) { c, o, af => { if k >= 0 && rep_after(a, c, cmd, af) == best { if k == 0 { obs.append(o); } k--; } } };
+		rep_rows(a.rows) { c, o, af => { if k >= 0 && rep_after(a, c, cmd, af) == best { if k == 0 { rep_fill(a, o, obs); } k--; } } };
 		who.append(a.name); who.push('\n');
 	}
 	if !env_seen(cmd, a.corpus) && !gm_listed(cmd) { a.bad++; }
@@ -820,8 +825,8 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 	var groot byte[>..] = []; gm_root(a, bot, groot);
 	var gname byte[>..] = []; env_game(a, gname);
 	gm_load(groot, gname);
-	var gkey byte[>..] = []; tmap::norm(env_goal(goal), true, gkey); tm_int.clear(); tm_done.clear();
-	if gm_dir.len > 0 { let _ = tmap::near(gm_dir[..], "goal", gkey[..], 0.7, tm_int); }
+	var gkey byte[>..] = []; tmap::norm(env_goal(goal), true, gkey); tm_int.clear(); tm_done.clear(); tm_g.clear(); tm_seg.clear(); tm_n = 0; tm_dry = 0; var gvd = false;
+	if gm_dir.len > 0 { let _ = tmap::near(gm_dir[..], "goal", gkey[..], 0.7, tm_int); if tm_int.len > 0 { let _ = tmap::best(gm_dir[..], "gauge", tm_int[..], tm_g); } }
 	gm_lines(gm_cat) { l => { if gm_f(l, 3) == "live" && gm_f(l, 0)[0] != '<' { corpus.push(30); corpus.append(gm_f(l, 0)); corpus.push(' '); corpus.append(gm_f(l, 1)); } } };
 	var extra byte[>..] = []; env_cmds(env_goal(goal), extra); var gcm byte[>..] = []; gcm.append(extra);
 	gm_lines(gm_les) { l => { let c = gm_f(l, 1); if gm_f(l, 2) == "ok" && c.len > 1 && env_sig(c[0]) && !starts_with(gm_f(l, 0), "goal:") && extra.len < 1777 { extra.append(c); extra.push(' '); } } };
@@ -836,10 +841,10 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 	var known0 byte[>..] = []; env_cmds(corpus, known0);
 	gm_prompt(known0, head, false);
 	if gm_dir.len > 0 { claims::show(gm_dir[..], head); }
-	if gm_dir.len > 0 { var kd byte[>..] = []; if tmap::kinds(gm_dir[..], kd) > 0 { head.append("\nGOAL KINDS SEEN HERE: "); head.append(kd); } if tm_int.len > 0 && gcm.len == 0 && tmap::show(gm_dir[..], tm_int[..], head) > 0 { head.append("The goal's own words come first: when it says how to start, what to send or what to avoid, do exactly that before any of the above.\n"); } }
+	if gm_dir.len > 0 { var kd byte[>..] = []; if tmap::kinds(gm_dir[..], kd) > 0 { head.append("\nGOAL KINDS SEEN HERE: "); head.append(kd); } if tm_g.len > 1 { head.append("\nPROGRESS NUMBER FOR THIS KIND OF GOAL (learned in your earlier runs): "); head.append(tm_g[1..]); head.append(if tm_g[0] == '-' { ", less is progress" } else { ", more is progress" }); } if tm_int.len > 0 && gcm.len == 0 && tmap::show(gm_dir[..], tm_int[..], head) > 0 { head.append("The goal's own words come first: when it says how to start, what to send or what to avoid, do exactly that before any of the above.\n"); } }
 	var lr byte[>..] = []; env_last(a, bot, lr);
 	if lr.len > 0 { head.push('\n'); head.append(lr); }
-	var stall = 0; var miss = 0; var sent = 0; var guess = 0; var st0 byte[>..] = []; var again = false; var warned = false; var hushed = false; var pq byte[>..] = []; var gv0 = false; var lut = 0;
+	var stall = 0; var miss = 0; var sent = 0; var guess = 0; var st0 byte[>..] = []; var again = false; var warned = false; var hushed = false; var pq byte[>..] = []; var gv0 = false; var lut = 0; var tbl = false;
 	while true {
 		if steps.len >= ENV_STEPS { r.end.append("step cap"); break; }
 		if clock() - t0 >= ENV_MAX_S { r.end.append("time cap"); break; }
@@ -851,11 +856,11 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		var nxt byte[>..] = [];
 		if pq.len > 0 { var qe = 0; while qe < pq.len && pq[qe] != '\n' { qe++; } nxt.append(pq[..qe]); var qr byte[>..] = []; if qe + 1 < pq.len { qr.append(pq[qe + 1..]); } pq.clear(); pq.append(qr); }
 		var ow byte[>..] = []; gm_toks(gcm) { t => { var did = false; for s in steps { if s.sent && eq_ci(env_verb(s.cmd[..]), env_verb(t)) { did = true; } } if !did { ow.append(t); ow.push(' '); } } }; let owed = ow.len > 0;
-		if nxt.len == 0 && !owed && tm_int.len > 0 && gm_dir.len > 0 && lut < 3 && (steps.len == 0 || steps[steps.len - 1].sent) {
+		if nxt.len == 0 && !owed && tm_int.len > 0 && gm_dir.len > 0 && lut < 37 && (steps.len == 0 || steps[steps.len - 1].sent) {
 			var wk byte[>..] = []; var wc byte[>..] = []; var wo byte[>..] = []; wc.append(if ls >= 0 { steps[ls].cmd[..] } else { "(start)" }); if ls >= 0 { wo.append(steps[ls].oc); }
-			let wn = tmap::walk(gm_dir[..], tm_int[..], wc[..], wo[..], 2, 12, wk);
+			let wn = tmap::walk(gm_dir[..], tm_int[..], wc[..], wo[..], 2, if lut > 25 { 37 - lut } else { 12 }, wk);
 			if wn > 0 && starts_with(wk[..], "(done)") { if sent > 0 { tmap::edge(tm_int[..], wc[..], wo[..], tm_done); r.end.append("done"); print("env map: done after ", wc, " (", wo, "), from the table"); flush_stdout(); break; } }
-			else if wn > 0 { var we = 0; while we < wk.len && wk[we] != '\n' { we++; } nxt.append(wk[..we]); if we + 1 < wk.len { pq.append(wk[we + 1..]); } lut++; print("env map: ", wn, " moves from the table after ", wc, " (", wo, ")"); flush_stdout(); }
+			else if wn > 0 { var we = 0; while we < wk.len && wk[we] != '\n' { we++; } nxt.append(wk[..we]); if we + 1 < wk.len { pq.append(wk[we + 1..]); } tbl = true; print("env map: ", wn, " moves from the table after ", wc, " (", wo, ")"); flush_stdout(); }
 		}
 		let fast = nxt.len > 0;
 		if !fast {
@@ -879,11 +884,12 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		for s, i in steps { if i > ls && !s.sent && starts_with(s.obs[..], "(not sent") && !env_has(no, s.cmd[..], 31) { no.append(s.cmd); no.push(31); } }
 		if no.len > 0 { u.append("\nREFUSED SINCE YOUR LAST ACTION (choosing these again now is refused again, so pick something else): "); for c in no { if c == 31 { u.append("  "); } else { u.push(c); } } }
 		if owed { u.append("\nNAMED IN THE GOAL BY THE PERSON ASKING AND NOT SENT YET IN THIS RUN: "); u.append(ow); u.append("\nTheir own instructions come first: unless the goal says to avoid one of these, send them before anything else, in the order the goal gives, and follow the way of working the goal describes."); }
+		if tm_g.len > 1 && tm_dry >= 12 { format(u, "\nNO PROGRESS: ", tm_g[1..], " is the number that measures this goal and it has not moved the right way in your last ", tm_dry, " commands. Repeating them is not progress: work out what turns your actions into that number and send it, or try something you have not tried."); }
 		format(u, "\nSTEPS ", steps.len, "/", ENV_STEPS);
 		var raw byte[>..] = []; var late byte[>..] = []; var lw byte[>..] = [];
 		let tq = clock();
 		if !env_think(a, url, ENV_SYS, u, raw, ENV_SCHEMA, "0.4", late, lw, pre) { r.end.append("model error"); break; }
-		print("env think ", pre.len, "+", u.len, " chars ", clock() - tq, " s"); flush_stdout(); lut = 0;
+		print("env think ", pre.len, "+", u.len, " chars ", clock() - tq, " s"); flush_stdout(); lut = 0; tbl = false;
 		if late.len > 0 && ls >= 0 {
 			var ad byte[>..] = []; ad.append("\n(arrived a moment later:)\n"); ad.append(cut(late, 1200));
 			steps[ls].obs.append(cut(ad, 1799 - steps[ls].obs.len));
@@ -891,7 +897,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 			var lp byte[>..] = []; gm_plain(late, lp);
 			var lf byte[>..] = []; gm_facts(lp, lf);
 			var ld byte[>..] = []; gm_merge(lf, ld); env_first(st0);
-			if ld.len > 0 && steps[ls].dl.len == 0 { steps[ls].dl.append(cut(ld, 127)); }
+			if ld.len > 0 && steps[ls].dl.len == 0 { steps[ls].dl.append(cut(ld, 127)); env_pay("", "", ld[..], false); }
 			print("env + late reply to ", steps[ls].cmd, " -> ", late.len, " bytes"); flush_stdout();
 			if !again { again = true; continue; }
 		}
@@ -908,6 +914,8 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		let gv, okg = json::as_bool(d, json::member(d, root, "gives_away"));
 		let kn, okk = json::as_string(d, json::member(d, root, "kind"));
 		if okk && tm_int.len == 0 && gm_dir.len > 0 { var k2 byte[>..] = []; for c in kn { k2.push(if c == '|' { ' ' } else { c }); } tmap::norm(k2[..], false, tm_int); if tm_int.len > 2 { tmap::vote(gm_dir[..], "goal", gkey[..], tm_int[..], true); print("env map: goal kind ", tm_int); } else { tm_int.clear(); } }
+		let gg, okgg = json::as_string(d, json::member(d, root, "gauge")); let ll, okll = json::as_bool(d, json::member(d, root, "less"));
+		if okgg && !gvd && tm_int.len > 0 && gm_dir.len > 0 && trim(gg).len > 0 { var gk2 byte[>..] = []; gm_lines(gm_st) { l => { var q = 0; while q < l.len && l[q] != '=' { q++; } var o0 byte[>..] = []; if gk2.len == 0 && q < l.len && eq_ci(l[..q], trim(gg)) && gm_fact(st0, l[..q + 1], o0) && gm_num(o0) != gm_num(l[q + 1..]) { gk2.push(if okll && ll { '-' } else { '+' }); gk2.append(l[..q]); } } }; if gk2.len > 1 { gvd = true; tmap::vote(gm_dir[..], "gauge", tm_int[..], gk2[..], true); if tm_g.len == 0 { tm_g.append(gk2); print("env map: progress number ", tm_g); } } }
 		if oks && st.len > 0 { r.state.clear(); r.state.append(cut(st, 399)); }
 		if okn { env_one(nx, nxt); }
 		if okd && dn && sent == 0 { env_note(steps, "(done)", "(not accepted: you have not acted yet, so your own state is unknown; nothing printed for other people is yours)", false); miss++; continue; }
@@ -948,12 +956,12 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		var prev byte[>..] = []; var poc byte[>..] = []; for s in steps { if s.sent { prev.clear(); prev.append(s.cmd); poc.clear(); poc.append(s.oc); } }
 		var obs byte[>..] = []; var who byte[>..] = [];
 		if !env_act(a, nxt, obs, who) { r.end.append("adapter "); r.end.append(cut(obs, 50)); break; }
-		sent++; miss = 0; again = false;
+		sent++; miss = 0; again = false; if tbl { lut++; }
 		let fresh = env_fresh(obs, corpus);
 		stall = if obs.len == 0 { stall + 1 } else { 0 };
 		if gm_dir.len == 0 && groot.len > 0 && who.len > 0 { var wn byte[>..] = []; for c in who { if c == '\n' { break; } wn.push(c); } gm_load(groot, wn); }
 		var oc byte[>..] = []; var dl byte[>..] = []; gm_step(nxt, prev, obs, who, oc, dl); gm_used(nxt); env_first(st0);
-		if tm_int.len > 0 && gm_dir.len > 0 && (oc == "ok" || oc == "need" || oc == "fail" || oc == "none" || (oc == "wait" && gm_left(nxt) > 15.0)) { var ek byte[>..] = []; tmap::edge(tm_int[..], if prev.len > 0 { prev[..] } else { "(start)" }, poc[..], ek); tmap::vote(gm_dir[..], "next", ek[..], trim(nxt), oc == "ok"); }
+		if tm_int.len > 0 && gm_dir.len > 0 && (oc == "ok" || oc == "need" || oc == "fail" || oc == "none" || (oc == "wait" && gm_left(nxt) > 15.0)) { var ek byte[>..] = []; tmap::edge(tm_int[..], if prev.len > 0 { prev[..] } else { "(start)" }, poc[..], ek); tmap::vote(gm_dir[..], "next", ek[..], trim(nxt), oc == "ok"); env_pay(ek[..], trim(nxt), dl[..], oc == "ok"); }
 		var on = 0; for c in obs { if c == '\n' { on++; } }
 		var view byte[>..] = [];
 		view.append(if obs.len == 0 { "(nothing came back within 10 s)" } else if fresh || dl.len > 0 || on <= 3 { "" } else { "(nothing new: you saw all of this already) " });
@@ -982,6 +990,14 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		r.log.append("> "); r.log.append(s.cmd); r.log.push('\n'); r.log.append(cut(s.obs, if k + 7 <= shown { 97 } else if k + 2 <= shown { 477 } else { 977 })); r.log.push('\n');
 	}
 	if gm_dir.len > 0 && sent >= 3 { var cu byte[>..] = []; var ca byte[>..] = []; var cl byte[>..] = []; var cw byte[>..] = []; let tq = clock(); claims::ask(gm_dir[..], env_goal(goal), r.facts[..], r.log[..], cu); if env_think(a, url, claims::system(), cu, ca, "", "0.2", cl, cw) { print("env claims: ", claims::apply(gm_dir[..], ca[..]), " changed in ", floor(clock() - tq), " s: ", cut(trim(ca), 477)); } }
+}
+fn env_pay(key const byte[:], val const byte[:], dl const byte[:], ok bool) {
+	if tm_g.len < 2 || gm_dir.len == 0 { return; }
+	if ok && key.len > 0 { tmap::note(tm_seg, key, val); tm_n++; tm_dry++; }
+	let m = tmap::moved(dl, tm_g[1..]) * (if tm_g[0] == '-' { -1 } else { 1 });
+	if m > 0 { let n = tmap::settle(gm_dir[..], tm_seg[..], true); print("env map: ", n, " links moved ", tm_g[1..], " after ", tm_n, " sends"); tm_seg.clear(); tm_n = 0; tm_dry = 0; }
+	else if m < 0 && ok && key.len > 0 { var one byte[>..] = []; tmap::note(one, key, val); let _ = tmap::settle(gm_dir[..], one[..], false); print("env map: ", val, " moved ", tm_g[1..], " the wrong way"); }
+	else if tm_n >= 12 { let n = tmap::settle(gm_dir[..], tm_seg[..], false); print("env map: ", n, " links did not move ", tm_g[1..], " in ", tm_n, " sends"); tm_seg.clear(); tm_n = 0; }
 }
 fn env_judged(won bool, felt bool) { if felt && tm_done.len > 0 && gm_dir.len > 0 { tmap::vote(gm_dir[..], "next", tm_done[..], "(done)", won); print("env map: done after ", tm_done, if won { " held" } else { " was too early" }); } tm_done.clear(); }
 fn env_report(r Run&, goal const byte[:], url const byte[:], out byte[>..]&) {
