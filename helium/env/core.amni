@@ -1,8 +1,10 @@
 import os;
 import json;
+import math;
 import net.sio;
 import net.http;
 import env.base;
+import env.claims;
 let ENV_STEPS = 77;
 let ENV_MAX_S = 600.0;
 let ENV_STALL = 3;
@@ -809,6 +811,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 	head.append("\nCHANNEL TEXT BEFORE YOU STARTED (newest last; output answering someone else describes their account, not yours):\n"); head.append(tail(hist, 2777));
 	var known0 byte[>..] = []; env_cmds(corpus, known0);
 	gm_prompt(known0, head, false);
+	if gm_dir.len > 0 { claims::show(gm_dir[..], head); }
 	var lr byte[>..] = []; env_last(a, bot, lr);
 	if lr.len > 0 { head.push('\n'); head.append(lr); }
 	var stall = 0; var miss = 0; var sent = 0; var guess = 0; var st0 byte[>..] = []; var again = false; var warned = false; var hushed = false; var pq byte[>..] = []; var gv0 = false;
@@ -938,6 +941,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		k++;
 		r.log.append("> "); r.log.append(s.cmd); r.log.push('\n'); r.log.append(cut(s.obs, if k + 7 <= shown { 97 } else { 477 })); r.log.push('\n');
 	}
+	if gm_dir.len > 0 && sent >= 3 { var cu byte[>..] = []; var ca byte[>..] = []; var cl byte[>..] = []; var cw byte[>..] = []; let tq = clock(); claims::ask(gm_dir[..], env_goal(goal), r.facts[..], r.log[..], cu); if env_think(a, url, claims::system(), cu, ca, "", "0.2", cl, cw) { print("env claims: ", claims::apply(gm_dir[..], ca[..]), " changed in ", floor(clock() - tq), " s: ", cut(trim(ca), 477)); } }
 }
 fn env_report(r Run&, goal const byte[:], url const byte[:], out byte[>..]&) {
 	if r.log.len == 0 { return; }

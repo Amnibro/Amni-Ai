@@ -1,0 +1,65 @@
+import env.claims;
+import amem.check;
+fn holds(s const byte[:], sub const byte[:]) bool {
+	for i in s.len - sub.len + 1 {
+		if s[i..i + sub.len] == sub { return true; }
+	}
+	false
+}
+fn main() {
+	check::ok("state 0 0 is open", claims::state(0, 0) == "open");
+	check::ok("state 1 0 is open", claims::state(1, 0) == "open");
+	check::ok("state 2 0 is proven", claims::state(2, 0) == "proven");
+	check::ok("state 3 1 is proven", claims::state(3, 1) == "proven");
+	check::ok("state 2 1 is open", claims::state(2, 1) == "open");
+	check::ok("state 1 2 is retired", claims::state(1, 2) == "retired");
+	let d = check::fresh("claims");
+	var out byte[>..] = [];
+	let empty_n = claims::show(d, out);
+	check::ok("show on empty folder", empty_n == 0 && out.len == 0);
+	out.clear();
+	claims::ask(d, "earn money", "- you sent 3 commands", "> a", out);
+	check::ok("ask with no claims ends with none", ends_with(out[..], "IDEAS:\nnone\n"));
+	check::ok("ask holds the evidence", holds(out[..], "EVIDENCE:\n- you sent 3 commands"));
+	let idea = "NEW: Mining pays more per energy than fishing | TEST: mine 5 times, fish 5 times, sell after each and compare the money";
+	check::ok("apply adds a new claim", claims::apply(d, idea) == 1);
+	check::ok("apply skips a known claim", claims::apply(d, idea) == 0);
+	out.clear();
+	let open_n = claims::show(d, out);
+	check::ok("show lists one claim", open_n == 1);
+	check::ok("show marks it not proven", holds(out[..], "NOT PROVEN YET"));
+	check::ok("show gives claim and test", holds(out[..], "- Mining pays more per energy than fishing (test: mine 5 times, fish 5 times, sell after each and compare the money)"));
+	out.clear();
+	claims::ask(d, "earn money", "- you sent 3 commands", "> a", out);
+	check::ok("ask numbers the claim", holds(out[..], "1. Mining pays more per energy than fishing (test: "));
+	check::ok("first support counts", claims::apply(d, "1 supported") == 1);
+	out.clear();
+	claims::show(d, out);
+	check::ok("one support stays not proven", holds(out[..], "NOT PROVEN YET") && holds(out[..], "- Mining pays more per energy than fishing (test: "));
+	check::ok("second support counts", claims::apply(d, "1. Supported by the numbers") == 1);
+	out.clear();
+	claims::show(d, out);
+	check::ok("show has the proven head", holds(out[..], "PROVED ABOUT THIS ENVIRONMENT"));
+	check::ok("show lists the proven claim", holds(out[..], "- Mining pays more per energy than fishing\n"));
+	check::ok("nothing left not proven", !holds(out[..], "NOT PROVEN YET"));
+	check::ok("untested changes nothing", claims::apply(d, "1 untested") == 0);
+	check::ok("contradict and add", claims::apply(d, "1 contradicted\nNEW: Selling in one batch pays the same as selling one by one") == 2);
+	out.clear();
+	claims::show(d, out);
+	check::ok("claims are open again", holds(out[..], "NOT PROVEN YET"));
+	check::ok("new claim gets the default test", holds(out[..], "(test: run it again and compare the numbers)"));
+	check::ok("nothing left proven", !holds(out[..], "PROVED ABOUT"));
+	check::ok("another contradiction counts", claims::apply(d, "1 contradicted") == 1);
+	out.clear();
+	claims::show(d, out);
+	check::ok("still nothing proven", !holds(out[..], "PROVED ABOUT"));
+	check::ok("two contradictions count", claims::apply(d, "1 contradicted\n1 contradicted") == 1);
+	out.clear();
+	claims::show(d, out);
+	check::ok("retired claim is hidden", !holds(out[..], "Mining pays"));
+	out.clear();
+	claims::ask(d, "earn money", "- you sent 3 commands", "> a", out);
+	check::ok("ask renumbers the selling claim", holds(out[..], "1. Selling in one batch"));
+	check::ok("short new claim is ignored", claims::apply(d, "NEW: short") == 0);
+	check::done("claims");
+}
