@@ -19,9 +19,12 @@ fn norm(t const byte[:]) byte[>..] {
 	}
 	return out;
 }
-=== 56504c5f93ae254f
+=== -2dcaed694aa0aab4
 fn digit(c byte) bool {
 	c >= '0' && c <= '9'
+}
+fn letter(c byte) bool {
+	(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 fn figures(text const byte[:]) byte[][>..] {
 	var out byte[][>..] = [];
@@ -42,7 +45,19 @@ fn figures(text const byte[:]) byte[][>..] {
 			}
 		}
 		let n = norm(text[i..j]);
+		let money = i > 0 && text[i - 1] == '$';
 		i = j;
+		let from = if j < text.len && text[j] == ' ' { j + 1 } else { j };
+		var to = from;
+		while to < text.len && letter(text[to]) { to++; }
+		let unit = text[from..to];
+		if unit == "k" || unit == "K" || unit == "thousand" {
+			n.push('k');
+		} else if unit == "M" || unit == "mn" || unit == "million" || (money && from == j && unit == "m") || (money && unit == "m") {
+			n.push('m');
+		} else if unit == "b" || unit == "B" || unit == "bn" || unit == "billion" {
+			n.push('b');
+		}
 		if n.len == 1 && digit(n[0]) { continue; }
 		var seen = false;
 		for g in out {
@@ -67,7 +82,7 @@ fn plain(t const byte[:]) bool {
 	}
 	return dots <= 1;
 }
-=== -79173afa7a0ab02e
+=== -2796f968d9d09aaf
 fn rounded(s const byte[:], places int) byte[>..] {
 	var out byte[>..] = [];
 	out.push('0');
@@ -117,19 +132,53 @@ fn numval(s const byte[:]) byte[>..] {
 	out.append(s[from..to]);
 	return out;
 }
+fn shifted(s const byte[:], by int) byte[>..] {
+	var digits byte[>..] = [];
+	var point = -1;
+	for c in s {
+		if c == '.' {
+			point = digits.len;
+		} else {
+			digits.push(c);
+		}
+	}
+	if point < 0 { point = digits.len; }
+	point -= by;
+	var out byte[>..] = [];
+	if point < 0 {
+		out.push('.');
+		for i in -point { out.push('0'); }
+		out.append(digits[..]);
+	} else {
+		out.append(digits[..point]);
+		if point < digits.len {
+			out.push('.');
+			out.append(digits[point..]);
+		}
+	}
+	return out;
+}
 fn grounded(f const byte[:], src) bool {
 	for s in src {
 		if s[..] == f { return true; }
 	}
-	if !plain(f) { return false; }
-	var places = 0;
-	for i in f.len {
-		if f[i] == '.' { places = f.len - i - 1; }
+	var body = f;
+	var by = 0;
+	if f.len > 0 {
+		let last = f[f.len - 1];
+		by = if last == 'k' { 3 } else if last == 'm' { 6 } else if last == 'b' { 9 } else { 0 };
+		if by > 0 { body = f[..f.len - 1]; }
 	}
-	let want = numval(f);
+	if !plain(body) { return false; }
+	var places = 0;
+	for i in body.len {
+		if body[i] == '.' { places = body.len - i - 1; }
+	}
+	let want = numval(body);
 	for s in src {
 		if !plain(s[..]) { continue; }
-		let near = rounded(s[..], places);
+		let scaled = shifted(s[..], by);
+		let near = rounded(scaled[..], places);
 		let got = numval(near[..]);
 		if got[..] == want[..] { return true; }
 	}
