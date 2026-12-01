@@ -84,6 +84,55 @@ fn main() {
 	o.clear();
 	let s2 = tmap::show(d[..], "nothing", o);
 	check::ok("show nothing", s2 == 0 && o.len == 0);
+	check::ok("moved up", tmap::moved("have $ +412.5, energy -1", "have $") == 1);
+	check::ok("moved down", tmap::moved("have $ +412.5, energy -1", "Energy") == -1);
+	check::ok("moved whole name", tmap::moved("net worth $ +5", "worth $") == 0);
+	check::ok("moved empty text", tmap::moved("", "have $") == 0);
+	check::ok("moved empty name", tmap::moved("have $ +3", "") == 0);
+	var seg byte[>..] = [];
+	tmap::note(seg, "pay|?a|ok", "?b");
+	tmap::note(seg, "pay|?b|ok", "?a");
+	tmap::note(seg, "pay|?a|ok", "?b");
+	var lines = 0;
+	for c in seg { if c == '\n' { lines++; } }
+	check::ok("note two lines", lines == 2);
+	tmap::vote(d[..], "next", "pay|(start)|", "?a", true);
+	tmap::vote(d[..], "next", "pay|(start)|", "?a", true);
+	tmap::vote(d[..], "next", "pay|?a|ok", "?b", true);
+	tmap::vote(d[..], "next", "pay|?a|ok", "?b", true);
+	tmap::vote(d[..], "next", "pay|?b|ok", "?a", true);
+	tmap::vote(d[..], "next", "pay|?b|ok", "?a", true);
+	o.clear();
+	let p1 = tmap::walk(d[..], "pay", "(start)", "", 2, 4, o);
+	check::ok("walk pay", p1 == 4);
+	let t1 = tmap::settle(d[..], seg[..], false);
+	o.clear();
+	let p2 = tmap::walk(d[..], "pay", "(start)", "", 2, 4, o);
+	check::ok("settle once", t1 == 2 && p2 == 4);
+	tmap::settle(d[..], seg[..], false);
+	o.clear();
+	let p3 = tmap::walk(d[..], "pay", "(start)", "", 2, 4, o);
+	check::ok("settle twice", p3 == 1 && o == "?a\n");
+	o.clear();
+	tmap::show(d[..], "pay", o);
+	check::ok("show pay line", find(o[..], "- after ?a (ok): ?b worked 2 times, failed 0, moved the progress number 0 times, did not 2") >= 0);
+	check::ok("show pay start line", find(o[..], "- after (start) (nothing yet): ?a worked 2 times, failed 0\n") >= 0);
+	for i in 3 { tmap::settle(d[..], seg[..], true); }
+	o.clear();
+	let p4 = tmap::walk(d[..], "pay", "(start)", "", 2, 4, o);
+	check::ok("settle recovers", p4 == 4);
+	for i in 3 { tmap::vote(d[..], "next", "pay|?a|ok", "?b", true); }
+	tmap::vote(d[..], "next", "pay|?a|ok", "?c", true);
+	tmap::vote(d[..], "next", "pay|?a|ok", "?c", true);
+	o.clear();
+	let p5 = tmap::walk(d[..], "pay", "(start)", "", 2, 4, o);
+	check::ok("walk keeps pay", p5 == 4);
+	var seg2 byte[>..] = [];
+	tmap::note(seg2, "pay|?a|ok", "?c");
+	for i in 2 { tmap::settle(d[..], seg2[..], true); }
+	o.clear();
+	let p6 = tmap::walk(d[..], "pay", "(start)", "", 2, 4, o);
+	check::ok("walk higher pay", p6 == 2 && o == "?a\n?c\n");
 	tmap::vote(d[..], "next", "x", "", true);
 	o.clear();
 	let e1 = tmap::best(d[..], "next", "x", o);
