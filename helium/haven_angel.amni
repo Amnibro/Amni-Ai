@@ -1091,8 +1091,12 @@ fn main() {
 			}
 			let rto, okrt = json::as_i64(d, json::member(d, m, "reply_to"));
 			let to_act = okrt && contains(act_ids[..], rto);
-			if okun && to_act && !env_has(env_users, un) { env_users.append(un); env_users.push('\n'); write_file(upath, env_users); }
-			if (okun && env_has(env_users, un)) || to_act || contains(answered[..], mid) { continue; }
+			let flag, okflag = json::as_bool(d, json::member(d, m, "bot"));
+			let botf = okflag && flag;
+			let named = contains_ci(content, at_name) || env_word(bot_name, content, true);
+			if okun && to_act && uid != owner_id && (botf || !named) && !env_has(env_users, un) { env_users.append(un); env_users.push('\n'); write_file(upath, env_users); }
+			if okun && !to_act && !botf && (named || uid == owner_id) && env_has(env_users, un) { var kp byte[>..] = []; var q = 0; while q < env_users.len { var e = q; while e < env_users.len && env_users[e] != '\n' { e++; } if e > q && !eq_ci(env_users[q..e], un) { kp.append(env_users[q..e]); kp.push('\n'); } q = e + 1; } env_users.clear(); env_users.append(kp); write_file(upath, env_users); print(bot_name, " ", un, " talks to me, so it is a person, not a game"); flush_stdout(); }
+			if (okun && env_has(env_users, un)) || (to_act && uid != owner_id && !named) || contains(answered[..], mid) { continue; }
 			var addressed = contains_ci(content, at_name);
 			if !addressed && my_user.len > 0 {
 				var at_u byte[>..] = []; at_u.push('@'); at_u.append(my_user);
@@ -1113,8 +1117,7 @@ fn main() {
 			if !addressed && okrt {
 				for k in my_ids.len { if my_ids[k] == rto { addressed = true; break; } }
 			}
-			let flag, okflag = json::as_bool(d, json::member(d, m, "bot"));
-			let is_peer = (okun && env_has(peers, un)) || (okflag && flag);
+			let is_peer = (okun && env_has(peers, un)) || botf;
 			if !addressed && !is_peer && (env_word(bot_name, content, true) || (my_user.len > 0 && env_word(my_user, content, true))) { addressed = true; }
 			if !addressed { continue; }
 			if beat { beat_hits++; }
