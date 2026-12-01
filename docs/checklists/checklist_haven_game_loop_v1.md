@@ -20,4 +20,6 @@ Goal: Adam and Ami play a channel game the way a person would: read help, open t
 - [x] Prerequisite rule loop (every fish swapped for a refused shop purchase): guard only while the need is newer than the last success, and never twice in a run.
 - [x] Two-speed loop: plan batches sent without a model call, hand-back on surprise, per-command totals in RUN FACTS.
 - [ ] Watch a live run on the two-speed build: commands per think, hand-backs, pacing against the game's rate limit.
-- [ ] Reasoning loop: testable claims from measured results, proven or retired by later runs; proven chains saved as training rows.
+- [x] Reasoning loop: testable claims from measured results, proven or retired by later runs (`env/claims.gold`, `claims_test.gold`, 32 checks).
+- [ ] Watch claims on live runs: ideas are general and checkable, proven ones change what the planner does.
+- [ ] Save each proven claim with its supporting run facts as a training row.
