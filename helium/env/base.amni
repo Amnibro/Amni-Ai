@@ -128,8 +128,9 @@ fn at_of(h const byte[:], n const byte[:]) int {
 	for i in (h.len - n.len + 1) { if h[i..i + n.len] == n { return i; } }
 	-1
 }
-fn llm_body(llm_url const byte[:], sys const byte[:], convo const byte[:], schema const byte[:], temp const byte[:], body byte[>..]&) {
+fn llm_body(llm_url const byte[:], sys const byte[:], convo const byte[:], schema const byte[:], temp const byte[:], body byte[>..]&, pre const byte[:] = "") {
 	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\""); esc_json(sys, body);
+	if pre.len > 0 { body.append("\"},{\"role\":\"user\",\"content\":\""); esc_json(pre, body); body.append("\"},{\"role\":\"assistant\",\"content\":\"Ready."); }
 	body.append("\"},{\"role\":\"user\",\"content\":\""); esc_json(convo, body);
 	body.append("\"}],\"temperature\":"); body.append(temp);
 	body.append(",\"max_tokens\":900,\"cache_prompt\":true,\"chat_template_kwargs\":{\"enable_thinking\":false}");
