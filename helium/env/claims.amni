@@ -1,0 +1,208 @@
+import os;
+import amem.store;
+import .critic;
+namespace claims;
+fn path(dir const byte[:]) byte[>..] {
+	var p byte[>..] = [];
+	p.append(dir);
+	p.append("/claims.tsv");
+	return p;
+}
+struct Claim { ta int, tb int, sa int, sb int, st int, up int, down int, when int, touched bool, gone bool }
+fn state_code(s const byte[:]) int {
+	if s == "proven" { return 1; }
+	if s == "retired" { return 2; }
+	return 0;
+}
+fn load(dir const byte[:], pool byte[>..]&, cs Claim[>..]&) {
+	let file = path(dir);
+	var old byte[>..] = [];
+	read_file(file[..], old);
+	let lines = split(old[..], '\n');
+	for line in lines {
+		let parts = split(line, '\t');
+		if parts.len != 6 { continue; }
+		let ta = pool.len;
+		let text = store::unesc(parts[0]);
+		pool.append(text);
+		let tb = pool.len;
+		let test = store::unesc(parts[1]);
+		pool.append(test);
+		let sb = pool.len;
+		let up, up_ok = parse_int(parts[3]);
+		let down, down_ok = parse_int(parts[4]);
+		let when, when_ok = parse_int(parts[5]);
+		cs.push(Claim { ta: ta, tb: tb, sa: tb, sb: sb, st: state_code(parts[2]), up: up, down: down, when: when, touched: false, gone: false });
+	}
+}
+fn state(up int, down int) const byte[:] {
+	if down > up { return "retired"; }
+	if up - down >= 2 { return "proven"; }
+	return "open";
+}
+fn show_part(pool const byte[:], cs Claim[:], want int, head const byte[:], tests bool, out byte[>..]&) int {
+	var n = 0;
+	for i in cs.len {
+		let c = cs[cs.len - 1 - i];
+		if c.st != want || n >= 7 { continue; }
+		if n == 0 {
+			out.push('\n');
+			out.append(head);
+			out.push('\n');
+		}
+		out.append("- ");
+		out.append(pool[c.ta..c.tb]);
+		if tests {
+			out.append(" (test: ");
+			out.append(pool[c.sa..c.sb]);
+			out.push(')');
+		}
+		out.push('\n');
+		n++;
+	}
+	return n;
+}
+fn show(dir const byte[:], out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var cs Claim[>..] = [];
+	load(dir, pool, cs);
+	let proven = show_part(pool[..], cs[..], 1, "WHAT YOUR EARLIER RUNS PROVED ABOUT THIS ENVIRONMENT (measured more than once, so use it):", false, out);
+	let open = show_part(pool[..], cs[..], 0, "YOUR IDEAS ABOUT THIS ENVIRONMENT THAT ARE NOT PROVEN YET (when the goal leaves room, plan moves that would confirm or refute one; its test says how):", true, out);
+	return proven + open;
+}
+fn system() const byte[:] {
+	return "You are a player looking back at one finished run to learn how this environment works. EVIDENCE was measured by the harness from the environment's own replies. For each numbered IDEA write one line: its number, a space and one word: supported (numbers in EVIDENCE show it held in this run), contradicted (numbers in EVIDENCE show the opposite) or untested (this run does not show it either way). Be strict: only numbers in EVIDENCE count, never what seems likely, and one run of one action says nothing about a comparison between two actions. After those lines, if EVIDENCE points to something useful that no IDEA covers, add one last line that starts with \"NEW: \", then one plain sentence of at most 25 words with a general idea about this environment that numbers can check (what pays more, what an action costs, what an action needs first; a comparison between two actions is best), then \" | TEST: \" and one sentence of at most 25 words saying what to send and which number to watch in a later run. Name no person. Add no NEW line when nothing new stands out. Write nothing else.";
+}
+fn ask(dir const byte[:], goal const byte[:], facts const byte[:], log const byte[:], out byte[>..]&) {
+	var pool byte[>..] = [];
+	var cs Claim[>..] = [];
+	load(dir, pool, cs);
+	out.append("GOAL: ");
+	out.append(goal);
+	out.append("\nEVIDENCE:\n");
+	out.append(trim(facts));
+	out.append("\nACTIONS AND REPLIES (newest last):\n");
+	out.append(log[max(log.len - 2777, 0)..]);
+	out.append("\nIDEAS:\n");
+	var n = 0;
+	for c in cs {
+		if c.st == 2 { continue; }
+		n++;
+		format(out, n, ". ");
+		out.append(pool[c.ta..c.tb]);
+		out.append(" (test: ");
+		out.append(pool[c.sa..c.sb]);
+		out.append(")\n");
+	}
+	if n == 0 { out.append("none\n"); }
+}
+fn low_byte(c byte) byte {
+	if c >= 'A' && c <= 'Z' { return (c + 32) as byte; }
+	return c;
+}
+fn begins_ci(s const byte[:], p const byte[:]) bool {
+	if s.len < p.len { return false; }
+	for i in p.len {
+		if low_byte(s[i]) != low_byte(p[i]) { return false; }
+	}
+	return true;
+}
+fn mark_at(s const byte[:], mark const byte[:]) int {
+	for i in max(s.len - mark.len + 1, 0) {
+		if s[i..i + mark.len] == mark { return i; }
+	}
+	return -1;
+}
+fn blank(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r';
+}
+fn apply(dir const byte[:], answer const byte[:]) int {
+	var pool byte[>..] = [];
+	var cs Claim[>..] = [];
+	load(dir, pool, cs);
+	var live int[>..] = [];
+	for c, i in cs {
+		if c.st != 2 { live.push(i); }
+	}
+	let now = time() as int;
+	var changed = 0;
+	var seen_new = false;
+	let lines = split(answer, '\n');
+	for raw in lines {
+		let line = trim(raw);
+		if begins_ci(line, "NEW:") {
+			if seen_new { continue; }
+			seen_new = true;
+			let rest = line[4..];
+			let cut = mark_at(rest, " | TEST:");
+			let text = trim(rest[..if cut < 0 { rest.len } else { cut }]);
+			var test = trim(rest[if cut < 0 { rest.len } else { cut + 8 }..]);
+			test = test[..min(test.len, 277)];
+			if test.len == 0 { test = "run it again and compare the numbers"; }
+			if text.len < 12 || text.len > 277 || mark_at(text, "\t") >= 0 { continue; }
+			var known = false;
+			for c in cs {
+				if c.tb - c.ta == text.len && begins_ci(pool[c.ta..c.tb], text) { known = true; }
+			}
+			if known { continue; }
+			let ta = pool.len;
+			pool.append(text);
+			let tb = pool.len;
+			pool.append(test);
+			let sb = pool.len;
+			cs.push(Claim { ta: ta, tb: tb, sa: tb, sb: sb, st: 0, up: 0, down: 0, when: now, touched: false, gone: false });
+			changed++;
+			continue;
+		}
+		var n = 0;
+		while n < line.len && line[n] >= '0' && line[n] <= '9' { n++; }
+		if n == 0 { continue; }
+		let num, ok = parse_int(line[..n]);
+		if !ok || num < 1 || num > live.len { continue; }
+		var from = n;
+		if from < line.len && (line[from] == '.' || line[from] == ':') { from++; }
+		while from < line.len && blank(line[from]) { from++; }
+		var to = from;
+		while to < line.len && !blank(line[to]) { to++; }
+		let word = line[from..to];
+		let yes = begins_ci(word, "supported");
+		let no = begins_ci(word, "contradicted");
+		if !yes && !no { continue; }
+		let at = live[num - 1];
+		if cs[at].touched { continue; }
+		if yes { cs[at].up += 1; } else { cs[at].down += 1; }
+		cs[at].when = now;
+		cs[at].st = state_code(state(cs[at].up, cs[at].down));
+		if !cs[at].touched {
+			cs[at].touched = true;
+			changed++;
+		}
+	}
+	if changed == 0 { return 0; }
+	var total = cs.len;
+	for &c in cs {
+		if total > 27 && c.st == 2 {
+			c.gone = true;
+			total--;
+		}
+	}
+	for &c in cs {
+		if total > 27 && c.st == 0 {
+			c.gone = true;
+			total--;
+		}
+	}
+	var data byte[>..] = [];
+	for c in cs {
+		if c.gone { continue; }
+		store::esc(data, pool[c.ta..c.tb]);
+		data.push('\t');
+		store::esc(data, pool[c.sa..c.sb]);
+		data.push('\t');
+		data.append(if c.st == 2 { "retired" } else if c.st == 1 { "proven" } else { "open" });
+		format(data, "\t", c.up, "\t", c.down, "\t", c.when, "\n");
+	}
+	let file = path(dir);
+	critic::save(file[..], data[..]);
+	return changed;
+}
