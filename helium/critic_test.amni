@@ -10,6 +10,21 @@ fn main() {
 		count++;
 	}
 	check::ok("figures", count == 4 && joined[..] == "1234.5|12:05|3/4|42");
+	let money = critic::figures("You have $222K, I have $1.45 million, he has 3B, next in 51m 34s and 5 km.");
+	var joined2 byte[>..] = [];
+	var count2 = 0;
+	for f in money {
+		if count2 > 0 { joined2.push('|'); }
+		joined2.append(f[..]);
+		count2++;
+	}
+	check::ok("scaled figures", count2 == 5 && joined2[..] == "222k|1.45m|3b|51|34");
+	var outa byte[>..] = [];
+	let na = critic::ungrounded("You are at $222K and I am at about $110k, far behind sn0wdrift's $1.45M.", "4. Amnibro · $222,105.40 5. Adam · $109,841.45 sn0wdrift · $1,448,682.84", outa);
+	check::ok("grounded money", na == 0);
+	var outb byte[>..] = [];
+	let nb = critic::ungrounded("You are at $300K.", "Amnibro · $222,105.40", outb);
+	check::ok("invented money", nb == 1 && outb[..] == "300k");
 	var out1 byte[>..] = [];
 	let n1 = critic::ungrounded("The record is 7,715 pull-ups in 24 hours, set in 2017.", "Most pull-ups in 24 hours: 7715 by one athlete (2017).", out1);
 	check::ok("grounded record", n1 == 0);

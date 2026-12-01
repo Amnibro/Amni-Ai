@@ -5,11 +5,11 @@ The module starts with the lines "import os;", "import env.base;", "import env.t
 
 `norm(t)` returns figure token t in comparable form: every comma removed, and when it holds a dot, trailing zeros after the dot dropped and then a trailing dot dropped.
 
-`figures(text)` returns the figures in text as a list of byte strings, first seen first, each kept once: a figure is a maximal run of ASCII digits in which a single comma, dot, colon or slash may sit between two digits (so "1,234.50", "12:05" and "3/4" are one figure each, and a dot that ends a sentence is not part of it), passed through norm. A figure that is a single digit is skipped.
+`figures(text)` returns the figures in text as a list of byte strings, first seen first, each kept once: a figure is a maximal run of ASCII digits in which a single comma, dot, colon or slash may sit between two digits (so "1,234.50", "12:05" and "3/4" are one figure each, and a dot that ends a sentence is not part of it), passed through norm. A figure may carry a scale: when the run is followed, directly or after one space, by a scale word that ends there (the next byte is not an ASCII letter), the figure gets the scale's letter appended after norm: "k" for "k", "K" or "thousand"; "m" for "M", "mn" or "million", and for "m" too but only when a "$" sits right before the run; "b" for "B", "bn" or "billion". A figure without a scale that is a single digit is skipped; a scaled one is kept.
 
 `plain(t)` tells whether figure t holds only ASCII digits and at most one dot.
 
-`grounded(f, src)` tells whether figure f is backed by the list of figures src: f equals one of them, or f is plain and some plain figure of src, rounded half away from zero to as many decimal places as f has after its dot (zero when it has no dot), has the same numeric value as f.
+`grounded(f, src)` tells whether figure f is backed by the list of figures src: f equals one of them, or f is plain and some plain figure of src, rounded half away from zero to as many decimal places as f has after its dot (zero when it has no dot), has the same numeric value as f; or f ends with a scale letter ("k" for a thousand, "m" for a million, "b" for a billion), what comes before that letter is plain, and some plain figure of src divided by the scale, rounded half away from zero to as many decimal places as that part has after its dot, has the same numeric value as that part (so "222k" is backed by "222105.4" and "1.45m" by "1448682.84").
 
 `prose(text)` returns text without its code: every span from a "```" fence to the next "```" fence, and every span from a single backtick to the next backtick, is left out (an unclosed fence or backtick drops the rest).
 
