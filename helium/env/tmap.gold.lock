@@ -205,7 +205,14 @@ fn near(dir const byte[:], stage const byte[:], key const byte[:], least real, o
 	out.append(pool[r.va..r.vb]);
 	return points(r);
 }
-=== 1ef37dec31e849b6
+=== -7fdbc2ee92be5478
+fn pay_row(pool const byte[:], rows Row[:], key const byte[:], val const byte[:]) int {
+	for i in rows.len {
+		let r = rows[i];
+		if pool[r.sa..r.sb] == "pay" && pool[r.ka..r.kb] == key && pool[r.va..r.vb] == val { return i; }
+	}
+	return -1;
+}
 fn walk(dir const byte[:], kind const byte[:], cmd const byte[:], oc const byte[:], least int, most int, out byte[>..]&) int {
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
@@ -218,10 +225,21 @@ fn walk(dir const byte[:], kind const byte[:], cmd const byte[:], oc const byte[
 	for step in most {
 		var key byte[>..] = [];
 		edge(kind, c[..], o[..], key);
-		let i = pick(pool[..], rows[..], "next", key[..]);
+		var i = -1;
+		var top = 0;
+		for j in rows.len {
+			let r = rows[j];
+			if pool[r.sa..r.sb] != "next" || pool[r.ka..r.kb] != key[..] || points(r) < least { continue; }
+			let p = pay_row(pool[..], rows[..], key[..], pool[r.va..r.vb]);
+			let score = if p >= 0 { points(rows[p]) } else { 0 };
+			if i < 0 || score > top || (score == top && (points(r) > points(rows[i]) || (points(r) == points(rows[i]) && r.good >= rows[i].good))) {
+				i = j;
+				top = score;
+			}
+		}
 		if i < 0 { break; }
 		let r = rows[i];
-		if points(r) < least { break; }
+		if top < -1 { break; }
 		let done = pool[r.va..r.vb] == "(done)";
 		if !done || n == 0 {
 			out.append(pool[r.va..r.vb]);
@@ -254,44 +272,102 @@ fn kinds(dir const byte[:], out byte[>..]&) int {
 	}
 	return got.len;
 }
-=== 433646cbe11a5aaf
+=== 4d9383ae3a9c3eee
 fn show(dir const byte[:], kind const byte[:], out byte[>..]&) int {
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
 	load(dir, pool, rows);
-	var idx int[>..] = [];
+	var prefix byte[>..] = [];
+	prefix.append(kind);
+	prefix.push('|');
+	var found int[>..] = [];
 	for i in rows.len {
 		let r = rows[i];
-		if pool[r.sa..r.sb] != "next" || r.good < 2 || pool[r.va..r.vb] == "(done)" { continue; }
-		if r.kb - r.ka <= kind.len { continue; }
-		if pool[r.ka..r.ka + kind.len] != kind || pool[r.ka + kind.len] != '|' { continue; }
-		idx.push(i);
+		if pool[r.sa..r.sb] != "next" || !starts_with(pool[r.ka..r.kb], prefix[..]) { continue; }
+		if pool[r.va..r.vb] == "(done)" || r.good < 2 { continue; }
+		found.push(i);
 	}
-	stable_sort(idx) { a, b => rows[a].good > rows[b].good };
-	let n = min(idx.len, 12);
+	stable_sort(found[..]) { a, b => rows[a].good > rows[b].good };
+	let n = min(found.len, 12);
 	if n == 0 { return 0; }
 	out.append("\nWHAT WORKED NEXT IN YOUR EARLIER RUNS FOR THIS KIND OF GOAL (counted by the harness from the environment's own replies; build on it, and try something else where a count of failures is high):\n");
 	for j in n {
-		let r = rows[idx[j]];
+		let r = rows[found[j]];
 		var first = -1;
 		var last = -1;
-		for q in r.ka..r.kb {
-			if pool[q] == '|' {
-				if first < 0 { first = q; }
-				last = q;
+		for x in r.ka..r.kb {
+			if pool[x] == '|' {
+				if first < 0 { first = x; }
+				last = x;
 			}
 		}
 		out.append("- after ");
-		out.append(pool[min(first + 1, last)..last]);
+		if last > first { out.append(pool[first + 1..last]); }
 		out.append(" (");
 		if last + 1 < r.kb { out.append(pool[last + 1..r.kb]); } else { out.append("nothing yet"); }
 		out.append("): ");
 		out.append(pool[r.va..r.vb]);
-		out.append(" worked ");
-		format(out, r.good);
-		out.append(" times, failed ");
-		format(out, r.bad);
+		format(out, " worked ", r.good, " times, failed ", r.bad);
+		let pay = pay_row(pool[..], rows[..], pool[r.ka..r.kb], pool[r.va..r.vb]);
+		if pay >= 0 { format(out, ", moved the progress number ", rows[pay].good, " times, did not ", rows[pay].bad); }
 		out.push('\n');
+	}
+	return n;
+}
+=== -6f1e21ad0d1a16ae
+fn moved(dl const byte[:], name const byte[:]) int {
+	if name.len == 0 { return 0; }
+	var start = 0;
+	var i = 0;
+	while i <= dl.len {
+		if i < dl.len && !(dl[i] == ',' && i + 1 < dl.len && dl[i + 1] == ' ') {
+			i++;
+			continue;
+		}
+		let piece = dl[start..i];
+		i += 2;
+		start = i;
+		var sp = -1;
+		for x in piece.len { if piece[x] == ' ' { sp = x; } }
+		if sp != name.len { continue; }
+		var same = true;
+		for x in sp { if low(piece[x]) != low(name[x]) { same = false; } }
+		if !same { continue; }
+		var from = sp + 1;
+		if from < piece.len && piece[from] == '+' { from++; }
+		let amount, ok = parse_flt(piece[from..piece.len]);
+		if !ok { continue; }
+		if amount > 0.0 { return 1; }
+		if amount < 0.0 { return -1; }
+	}
+	return 0;
+}
+=== 3f0aac0285c5fb6d
+fn note(seg byte[>..]&, key const byte[:], val const byte[:]) {
+	var line byte[>..] = [];
+	line.append(key);
+	line.push('\t');
+	line.append(val);
+	let lines = split(seg[..], '\n');
+	for l in lines { if l == line[..] { return; } }
+	seg.append(line[..]);
+	seg.push('\n');
+}
+=== -695920cf79c16e2b
+fn settle(dir const byte[:], seg const byte[:], good bool) int {
+	var n = 0;
+	let lines = split(seg, '\n');
+	for line in lines {
+		var tab = -1;
+		for x in line.len {
+			if line[x] == '\t' {
+				tab = x;
+				break;
+			}
+		}
+		if tab < 0 { continue; }
+		vote(dir, "pay", line[..tab], line[tab + 1..line.len], good);
+		n++;
 	}
 	return n;
 }
