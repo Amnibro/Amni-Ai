@@ -17,3 +17,7 @@ Goal: Adam and Ami play a channel game the way a person would: read help, open t
 - [x] Retry a command once when it answered earlier and then went silent; skip chat timestamp markup in game facts.
 - [x] Second live run 2026-11-30: reply attribution in a shared channel (another player's balance was read as Adam's), command counts for the grader, color markup, cents rounding, no stuck lesson on a time or step limit.
 - [ ] Watch a live run on that build with another player active in the channel.
+- [x] Prerequisite rule loop (every fish swapped for a refused shop purchase): guard only while the need is newer than the last success, and never twice in a run.
+- [x] Two-speed loop: plan batches sent without a model call, hand-back on surprise, per-command totals in RUN FACTS.
+- [ ] Watch a live run on the two-speed build: commands per think, hand-backs, pacing against the game's rate limit.
+- [ ] Reasoning loop: testable claims from measured results, proven or retired by later runs; proven chains saved as training rows.
