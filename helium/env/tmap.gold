@@ -1,0 +1,26 @@
+use amni-ai
+into env/tmap.amni
+
+The module starts with the lines "import os;", "import amem.store;" and "namespace tmap;". It is a bot's thought map of one environment (a game, an app, a site): a lookup table per thinking stage that says, for a situation the bot has been in before, what it did next and how often the environment's own replies showed that it worked. The harness looks here before it asks the model, so a situation that is already known costs no model call, and every measured result makes the table better. It makes no model call itself.
+
+`path(dir)` returns dir followed by "/tmap.tsv".
+
+A line in that file has six tab-separated fields: the stage (a short name such as "goal" or "next"), the key (the situation), the value (what was done or concluded there), the number of times it worked, the number of times it did not, and the time of its last change in whole seconds since the epoch. The key and the value are written with store::esc of a line buffer and the field (store::esc appends the escaped field to the buffer it is given) and read back with store::unesc. A line that does not have six fields is ignored. The score of a line is its worked count minus its did-not-work count.
+
+`norm(text, digits, out)` appends a tidy form of text to out: every letter in lower case, every run of bytes at or below the space byte turned into one space, no space at the start or the end, and, only when digits is true, every run of digit bytes turned into one "#". At most 120 bytes are appended.
+
+`like(a, b)` returns how alike two tidy texts are as a real from 0 to 1: the number of distinct space-separated words that both hold, divided by the number of distinct words that either holds. It returns 0 when either text has no word.
+
+`edge(kind, cmd, oc, out)` appends the key for the stage "next" to out: kind, "|", cmd in lower case and trimmed, "|" and oc.
+
+`vote(dir, stage, key, val, good)` records one measured result. When dir's file has a line with the same stage, key and value, that line's worked count goes up by one when good is true, otherwise its did-not-work count goes up by one, and its time becomes now. When there is no such line, one is added at the end with worked 1 and did-not-work 0 when good is true, or worked 0 and did-not-work 1 otherwise, and the time now. Nothing is recorded when stage, key or val is empty or when key or val is longer than 277 bytes. After the change, while the file would hold more than 777 lines, the first line whose score is below 1 is dropped, or the first line when no line has a score below 1. The file is written back atomically with a newline after every line.
+
+`best(dir, stage, key, out)` looks up the best value for one stage and key. Among the lines of dir's file with that stage and exactly that key it picks the one with the highest score, on equal scores the one with the higher worked count, and on a full tie the later line. It appends that line's value to out and returns its score. When no line matches it appends nothing and returns minus 1000.
+
+`near(dir, stage, key, least, out)` is best for keys that are worded differently: among the lines of dir's file with that stage it picks the one whose key is most alike to key by like, counting only lines where like is at least least, on equal likeness the one with the higher score and then the later line. It appends that line's value to out and returns its score. When no line qualifies it appends nothing and returns minus 1000.
+
+`walk(dir, kind, cmd, oc, least, most, out)` reads a path out of the table without any model call and returns how many moves it appended to out, each followed by a newline. It reads dir's file once. It starts at the situation given by cmd and oc and repeats at most most times: build the key with edge of kind, the current command and the current outcome; pick the best value for stage "next" and that key by the rule of best; stop when there is none or when its score is below least; when the value is "(done)" append it only when nothing was appended yet and stop either way; otherwise append the value, make it the current command and make the current outcome "ok".
+
+`kinds(dir, out)` appends the distinct values of the lines with stage "goal" in dir's file to out, in file order and separated by "; ", at most 12 of them, and returns how many it appended.
+
+`show(dir, kind, out)` appends the prompt block for one kind of goal to out and returns how many lines it listed. It takes the lines of dir's file with stage "next" whose key starts with kind followed by "|", whose value is not "(done)" and whose worked count is at least 2, orders them by worked count, highest first, and keeps the first 12. When there is at least one it appends a newline, "WHAT WORKED NEXT IN YOUR EARLIER RUNS FOR THIS KIND OF GOAL (counted by the harness from the environment's own replies; build on it, and try something else where a count of failures is high):" and a newline, then for each kept line "- after ", the command part of its key (what lies between the first "|" and the last "|"), " (", the outcome part of its key (what follows the last "|", or "nothing yet" when that is empty), "): ", its value, " worked ", its worked count, " times, failed ", its did-not-work count and a newline.
