@@ -26,6 +26,7 @@
 - A reply that says an action is not ready for some time (out of energy, recharging, ready in, back in) now counts as a wait, with compound times read in full ("1m 50s" is 110 s). A wait of up to 15 s is slept through and the plan continues; a longer one is handed back as not ready, so the bot does something else instead of repeating the command. A cooldown rule is saved only for waits of 7 s or less.
 - A prerequisite rule is credited only when the game said the command needs something in this run and the command then worked; a later success after an unrelated command no longer writes a rule.
 - The step prompt is sent as two turns: goal, rules, command catalog and the first actions of the run in a stable first turn, and the recent actions, run facts and counters in the last. The model server keeps the first turn cached, so a step re-reads only the last turn (measured on the 27B: about 5,900 tokens per step before, a few hundred to 1,500 after).
+- The run report gives the values themselves when the goal asked for information the game printed (stats, a status, what the bot owns), and the last two replies of a run are kept longer for it (977 bytes instead of 477).
 
 ## 2026-11-30 HAVEN-CHAT-LAYOUT: Haven angels see the whole recent chat as real chat turns
 - The history picker dropped most of the channel: it kept only the asker's lines, lines sharing a keyword with the question, and the last 2 messages. A game bot's "The word was apron" and the bot's own earlier replies never reached the model. The last 17 messages are now always kept.
