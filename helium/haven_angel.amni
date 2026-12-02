@@ -579,7 +579,7 @@ fn persona_evolve(env_url const byte[:], llm_url const byte[:], md const byte[:]
 	if had { format(inp, "\nCURRENT VIBE WITH ", spk, ": ", cur); }
 	format(inp, "\nUSER SAID: ", cut(trim(msg), 220), "\nBOT REPLIED: ", cut(trim(reply), 220));
 	var upd byte[>..] = [];
-	if llm_step(env_url, "Write ONE concise sentence (max 28 words) describing the tailored personality, humor, and tone this bot should use specifically with this user based on their vibe, preferences, and rapport. Keep it clean, warm, and distinct per user. Reply with ONLY that sentence, or NONE if no update is needed.", inp, upd) {
+	if llm_step(env_url, "Write ONE concise sentence (max 22 words) describing ONLY the communication tone, humor style, and pacing this bot should use with this user. Never mention specific past topics, apps, games, foods, or quotes. Reply with ONLY that sentence, or NONE if no update is needed.", inp, upd) {
 		let ut = trim_val(upd);
 		if ut.len >= 12 && ut.len <= 220 && !contains_ci(cut(ut, 5), "NONE") && ut[0] != '{' && semantic_guard(llm_url, ut) {
 			persona_save(md, spk, ut, turns);
