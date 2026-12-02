@@ -80,5 +80,8 @@ fn main() {
 	var bl byte[>..] = [];
 	check::ok("bind list", gui::bind_list(d[..], bl) == 1 && find(bl[..], "start=key space; hold w 400") >= 0);
 	check::ok("bind unbind", gui::bind_del(d[..], "start") && !gui::bind_get(d[..], "start", bv));
+	var gx = 0; var gy = 0;
+	check::ok("geom x11 window center", gui::parse_geom_center("WINDOW=123\nX=100\nY=200\nWIDTH=800\nHEIGHT=600\n", gx, gy) && gx == 500 && gy == 500);
+	check::ok("geom ultrawide center", gui::parse_geom_center("Output: 1 HDMI-A-1\n\tGeometry: 0,0 3440x1440\n", gx, gy) && gx == 1720 && gy == 720);
 	check::done("gui");
 }

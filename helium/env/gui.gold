@@ -241,6 +241,63 @@ fn yd_prefix(out byte[>..]&) {
 	out.append(sock[..]);
 	out.append("' ydotool ");
 }
+fn parse_geom_center(txt const byte[:], cx int&, cy int&) bool {
+	var x = 0; var y = 0; var w = 0; var h = 0;
+	let lines = split(txt, '\n');
+	for l in lines {
+		let s = trim(l);
+		if starts_with(s, "X=") { let v, ok = parse_int(s[2..]); if ok { x = v; } }
+		else if starts_with(s, "Y=") { let v, ok = parse_int(s[2..]); if ok { y = v; } }
+		else if starts_with(s, "WIDTH=") { let v, ok = parse_int(s[6..]); if ok { w = v; } }
+		else if starts_with(s, "HEIGHT=") { let v, ok = parse_int(s[7..]); if ok { h = v; } }
+		else {
+			let gi = find(s, "Geometry:");
+			if gi >= 0 {
+				let rest = trim(s[gi + 9..]);
+				let sp = split(rest, ' ');
+				if sp.len >= 2 {
+					let xy = split(sp[0], ',');
+					let wh = split(sp[1], 'x');
+					if xy.len == 2 && wh.len == 2 {
+						let gx, okx = parse_int(xy[0]);
+						let gy, oky = parse_int(xy[1]);
+						let gw, okw = parse_int(wh[0]);
+						let gh, okh = parse_int(wh[1]);
+						if okx && oky && okw && okh && gw > 10 && gh > 10 {
+							cx = gx + gw / 2;
+							cy = gy + gh / 2;
+							return true;
+						}
+					}
+				}
+			}
+		}
+	}
+	if w > 10 && h > 10 {
+		cx = x + w / 2;
+		cy = y + h / 2;
+		return true;
+	}
+	false
+}
+fn active_center(cx int&, cy int&) {
+	cx = 960; cy = 540;
+	let tf = str("/tmp/amni-gui-geom-", time_ns(), ".txt");
+	var sh byte[>..] = [];
+	format(sh, "xdotool getactivewindow getwindowgeometry --shell > '", tf, "' 2>/dev/null || true");
+	let _ = run_command(sh[..]);
+	var raw byte[>..] = [];
+	read_file(tf[..], raw);
+	delete_file(tf[..]);
+	if parse_geom_center(raw[..], cx, cy) { return; }
+	sh.clear();
+	format(sh, "kscreen-doctor -o 2>/dev/null | sed 's/\\x1b\\[[0-9;]*m//g' > '", tf, "' || true");
+	let _ = run_command(sh[..]);
+	raw.clear();
+	read_file(tf[..], raw);
+	delete_file(tf[..]);
+	let _ = parse_geom_center(raw[..], cx, cy);
+}
 fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 	let c = trim(cmd);
 	if c.len == 0 { status.append("empty gui action"); return false; }
@@ -253,7 +310,7 @@ fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 	if eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") {
 		var x = 960; var y = 540;
 		if toks.len == 2 && eq_ci_s(toks[1], "center") {
-			x = 960; y = 540;
+			if !dry { active_center(x, y); }
 		} else {
 			if toks.len < 3 { status.append("click needs x y or center"); return false; }
 			let px, okx = parse_int(toks[1]);
