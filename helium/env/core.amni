@@ -6,6 +6,7 @@ import net.http;
 import env.base;
 import env.claims;
 import env.tmap;
+import env.gui;
 let ENV_STEPS = 77;
 let ENV_MAX_S = 600.0;
 let ENV_STALL = 3;
@@ -16,7 +17,7 @@ let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-
 struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..], mid int, typ real, oth int }
 struct Replay { name byte[..64], game byte[..64], n int, sum int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
 struct Browser { url byte[..256] }
-struct Screen { display byte[..32] }
+struct Screen { display byte[..32], app byte[..64], dir byte[..256], hash byte[>..] }
 struct Input { device byte[..64] }
 struct Step { cmd byte[..128], sent bool, oc byte[..16], at real, obs byte[..1800], dl byte[..128] }
 struct Run { end byte[..64], secs real, sent int, state byte[..400], log byte[>..], facts byte[>..] }
@@ -62,6 +63,7 @@ fn env_word(t const byte[:], corpus const byte[:], ci bool) bool {
 }
 fn env_sig(c byte) bool { c > 32 && !is_tok(c) && c != '<' && c != '(' && c != '[' && c != '`' && c != '"' && c != '\'' && c != '*' && c != '#' && c != '@' && c != ':' && c != ',' && c != '|' }
 fn env_seen(cmd const byte[:], corpus const byte[:]) bool {
+	if gui::is_gui_verb(cmd) && contains_ci(corpus, "GUI ACTIONS:") { return true; }
 	var e = 0;
 	while e < cmd.len && cmd[e] != ' ' { e++; }
 	if cmd.len > 2 && cmd[0] == '<' && cmd[cmd.len - 1] == '>' { return contains_ci(corpus, cmd); }
@@ -98,10 +100,14 @@ fn env_live(a Chat&) bool { true }
 fn env_pump(a Chat&) { net::sio_pump(a.s); hb_tick(a.s); var en byte[>..] = []; var ea byte[>..] = []; while net::sio_event(a.s, en, ea) != -2 { env_keep(en, ea); } var p byte[>..] = []; p.append("{\"code\":\""); esc_json(a.code, p); p.append("\"}"); net::sio_emit(a.s, "typing", p); }
 fn env_pump(a Replay&) { }
 fn env_live(a Replay&) bool { false }
+fn env_pump(a Screen&) { }
+fn env_live(a Screen&) bool { true }
 fn env_game(a Chat&, out byte[>..]&) { for c in a.users { if c == '\n' { break; } out.push(c); } }
 fn env_game(a Replay&, out byte[>..]&) { out.append(a.name); }
+fn env_game(a Screen&, out byte[>..]&) { out.append(if a.app.len > 0 { a.app[..] } else { "gui" }); }
 fn env_name(a Chat&, out byte[>..]&) { env_game(a, out); }
 fn env_name(a Replay&, out byte[>..]&) { out.append(if a.game.len > 0 { a.game[..] } else { a.name[..] }); }
+fn env_name(a Screen&, out byte[>..]&) { env_game(a, out); }
 fn gm_root(a, bot const byte[:], out byte[>..]&) {
 	if env("AMI_GAMES_DIR", out) && out.len > 0 { make_dir(out); return; }
 	out.clear();
@@ -188,6 +194,7 @@ fn gm_facts(t const byte[:], out byte[>..]&) {
 }
 fn gm_kind(pl const byte[:], fa const byte[:]) const byte[:] {
 	if trim(pl).len == 0 { return "none"; }
+	if starts_with(pl, "[vision ") || starts_with(pl, "[visual LUT hit ") { return "ok"; }
 	if contains_ci(fa, "e wait=") { return "wait"; }
 	var nl = 0;
 	for c in trim(pl) { if c == '\n' { nl++; } }
@@ -746,7 +753,13 @@ fn env_act(a Replay&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	true
 }
 fn env_act(a Browser&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(browser adapter not wired)"); false }
-fn env_act(a Screen&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(screen adapter not wired)"); false }
+fn env_idle(a Screen&, late byte[>..]&, who byte[>..]&) bool { true }
+fn env_allow(a Screen&, t const byte[:]) { }
+fn env_act(a Screen&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
+	who.append(if a.app.len > 0 { a.app[..] } else { "gui" });
+	var gd byte[>..] = []; gd.append(a.dir);
+	gui::act(gd[..], who[..], cmd, a.hash, obs)
+}
 fn env_act(a Input&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(input adapter not wired)"); false }
 fn env_note(steps Step[>..]&, cmd const byte[:], obs const byte[:], sent bool, oc const byte[:] = "", dl const byte[:] = "") {
 	var s = Step { cmd: "", sent: sent, oc: "", at: clock(), obs: "", dl: "" };

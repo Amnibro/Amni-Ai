@@ -1,0 +1,57 @@
+import os;
+import env.gui;
+import amem.check;
+fn main() {
+	var g1 byte[>..] = [];
+	var g2 byte[>..] = [];
+	for y in 8 {
+		for x in 9 {
+			g1.push(((9 - x) * 25) as byte);
+			g2.push((x * 25) as byte);
+		}
+	}
+	var h1 byte[>..] = [];
+	var h2 byte[>..] = [];
+	check::ok("dhash descending", gui::dhash(g1[..], h1) && h1 == "ffffffffffffffff");
+	check::ok("dhash ascending", gui::dhash(g2[..], h2) && h2 == "0000000000000000");
+	check::ok("hamming zero", gui::hamming(h1[..], h1[..]) == 0);
+	check::ok("hamming inverse", gui::hamming(h1[..], h2[..]) == 64);
+	check::ok("hamming one bit", gui::hamming("0000000000000000", "0000000000000001") == 1);
+	var b64 byte[>..] = [];
+	gui::b64_encode("Amni", b64);
+	check::ok("b64 encode", b64 == "QW1uaQ==");
+	check::ok("keycode w", gui::keycode("w") == 17);
+	check::ok("keycode space", gui::keycode("SPACE") == 57);
+	check::ok("keycode enter", gui::keycode("enter") == 28);
+	check::ok("keycode up", gui::keycode("up") == 103);
+	check::ok("keycode blocks super", gui::keycode("super") == -1);
+	check::ok("keycode blocks alt+f4", gui::keycode("alt+f4") == -1);
+	check::ok("verb look", gui::is_gui_verb("look"));
+	check::ok("verb click", gui::is_gui_verb("click 320 240"));
+	check::ok("verb hold", gui::is_gui_verb("hold w 500"));
+	check::ok("verb type", gui::is_gui_verb("type hello"));
+	check::ok("verb rejects shell", !gui::is_gui_verb("rm -rf /"));
+	var st byte[>..] = [];
+	check::ok("dry click", gui::exec_action("click 320 240", true, st) && find(st[..], "-x 320 -y 240") >= 0);
+	st.clear();
+	check::ok("dry click rejects bad coords", !gui::exec_action("click -5 99999", true, st));
+	st.clear();
+	check::ok("dry hold clamps ms", gui::exec_action("hold w 9999", true, st) && find(st[..], "-d 2000 17:1 17:0") >= 0);
+	st.clear();
+	check::ok("dry key blocked", !gui::exec_action("key alt+f4", true, st));
+	st.clear();
+	check::ok("dry scroll down", gui::exec_action("scroll down 4", true, st) && find(st[..], "-w -- 0 -4") >= 0);
+	st.clear();
+	check::ok("dry type", gui::exec_action("type hello world", true, st) && st == "type:hello world");
+	let d = check::fresh("guilut");
+	var o byte[>..] = [];
+	check::ok("lut miss empty", gui::lut_find(d[..], "0123456789abcdef", 6, o) == -1);
+	gui::lut_put(d[..], "0123456789abcdef", "amni-game", "APP: amni-game | STATE: pebbles=5 | CONTROLS: WASD space");
+	o.clear();
+	check::ok("lut exact hit", gui::lut_find(d[..], "0123456789abcdef", 6, o) == 0 && find(o[..], "pebbles=5") >= 0);
+	o.clear();
+	check::ok("lut fuzzy hit d=1", gui::lut_find(d[..], "0123456789abcdee", 6, o) == 1 && find(o[..], "amni-game") >= 0);
+	o.clear();
+	check::ok("lut distant miss", gui::lut_find(d[..], "fedcba9876543210", 6, o) == -1);
+	check::done("gui");
+}
