@@ -1,5 +1,7 @@
 import os;
 import amem.store;
+import amem.sphere;
+import amem.skills;
 namespace tmap;
 fn path(dir const byte[:]) byte[>..] {
 	var p byte[>..] = [];
@@ -7,8 +9,33 @@ fn path(dir const byte[:]) byte[>..] {
 	p.append("/tmap.tsv");
 	return p;
 }
-struct Row { sa int, sb int, ka int, kb int, va int, vb int, good int, bad int, t int }
+struct Row { sa int, sb int, ka int, kb int, va int, vb int, good int, bad int, t int, ca int, cb int, ev int }
 fn points(r Row) int { r.good - r.bad }
+fn low(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn has_ci(h const byte[:], n const byte[:]) bool {
+	if n.len == 0 || n.len > h.len { return false; }
+	for i in (h.len - n.len + 1) {
+		var ok = true;
+		for j in n.len { if low(h[i + j]) != low(n[j]) { ok = false; break; } }
+		if ok { return true; }
+	}
+	false
+}
+fn any_ci(h const byte[:], list const byte[:]) bool {
+	var p = 0;
+	while p < list.len {
+		var e = p;
+		while e < list.len && list[e] != '|' { e++; }
+		if e > p && has_ci(h, list[p..e]) { return true; }
+		p = e + 1;
+	}
+	false
+}
+fn addr(text const byte[:], out byte[>..]&) {
+	if !sphere::load() { out.append("0.misc"); return; }
+	let ws = skills::words(text, false);
+	skills::category(ws, out);
+}
 fn load(dir const byte[:], pool byte[>..]&, rows Row[>..]&) {
 	let p = path(dir);
 	var text byte[>..] = [];
@@ -16,7 +43,7 @@ fn load(dir const byte[:], pool byte[>..]&, rows Row[>..]&) {
 	let lines = split(text[..], '\n');
 	for line in lines {
 		let f = split(line, '\t');
-		if f.len != 6 { continue; }
+		if f.len != 6 && f.len != 8 { continue; }
 		let sa = pool.len;
 		pool.append(f[0]);
 		let ka = pool.len;
@@ -29,7 +56,17 @@ fn load(dir const byte[:], pool byte[>..]&, rows Row[>..]&) {
 		let good, gok = parse_int(f[3]);
 		let bad, bok = parse_int(f[4]);
 		let t, tok = parse_int(f[5]);
-		rows.push(Row { sa, ka, ka, va, va, vb, good, bad, t });
+		let ca = pool.len;
+		var ev = 0;
+		if f.len == 8 {
+			pool.append(f[6]);
+			let evp, evok = parse_int(f[7]);
+			if evok { ev = evp; }
+		} else {
+			pool.append("0.misc");
+		}
+		let cb = pool.len;
+		rows.push(Row { sa, ka, ka, va, va, vb, good, bad, t, ca, cb, ev });
 	}
 }
 fn put_row(pool const byte[:], r Row, data byte[>..]&) {
@@ -44,21 +81,42 @@ fn put_row(pool const byte[:], r Row, data byte[>..]&) {
 	format(data, r.bad);
 	data.push('\t');
 	format(data, r.t);
+	data.push('\t');
+	data.append(pool[r.ca..r.cb]);
+	data.push('\t');
+	format(data, r.ev);
 	data.push('\n');
 }
-fn low(c byte) byte {
-	if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+fn save_rows(dir const byte[:], pool const byte[:], rows Row[:]) {
+	let extra = max(rows.len - 1777, 0);
+	var weak = 0;
+	for r in rows { if points(r) < 1 { weak++; } }
+	var lows = min(extra, weak);
+	var others = extra - lows;
+	var data byte[>..] = [];
+	for r in rows {
+		if points(r) < 1 {
+			if lows > 0 { lows--; continue; }
+		} else if others > 0 {
+			others--;
+			continue;
+		}
+		put_row(pool, r, data);
+	}
+	make_dir(dir);
+	let p = path(dir);
+	var tmp byte[>..] = [];
+	tmp.append(p[..]);
+	tmp.append(".tmp");
+	write_file(tmp[..], data[..]);
+	rename_file(tmp[..], p[..]);
 }
 fn norm(text const byte[:], digits bool, out byte[>..]&) {
 	var s byte[>..] = [];
 	var gap = false;
 	var num = false;
 	for c in text {
-		if c <= ' ' {
-			gap = true;
-			num = false;
-			continue;
-		}
+		if c <= ' ' { gap = true; num = false; continue; }
 		if gap && s.len > 0 { s.push(' '); }
 		gap = false;
 		if digits && c >= '0' && c <= '9' {
@@ -96,6 +154,48 @@ fn like(a const byte[:], b const byte[:]) real {
 	let total = da.len + db.len - both;
 	return (both as real) / (total as real);
 }
+fn sp_wmatch(a skills::Word&, b skills::Word&) real {
+	if a.text[..] == b.text[..] || skills::stem(a.text[..]) == skills::stem(b.text[..]) { return 1.0; }
+	if a.node < 0 || b.node < 0 { return 0.0; }
+	if a.node == b.node { return 1.0; }
+	if sphere::tangent(a.node, b.node) { return 0.8; }
+	if sphere::cell(a.node, 32) == sphere::cell(b.node, 32) || sphere::dot(a.node, b.node) >= 0.998 { return 0.8; }
+	0.0
+}
+fn sp_score(q, s) real {
+	if q.len == 0 || s.len == 0 { return 0.0; }
+	var fwd = 0.0;
+	for a in q {
+		var best = 0.0;
+		for b in s { best = max(best, sp_wmatch(a, b)); }
+		fwd += best;
+	}
+	var bwd = 0.0;
+	for b in s {
+		var best = 0.0;
+		for a in q { best = max(best, sp_wmatch(a, b)); }
+		bwd += best;
+	}
+	return 0.65 * (fwd / (q.len as real)) + 0.35 * (bwd / (s.len as real));
+}
+fn sem_like_q(q_words, a const byte[:], b const byte[:]) real {
+	let lex = like(a, b);
+	if q_words.len == 0 || !sphere::load() { return lex; }
+	let bw = skills::words(b, false);
+	if bw.len == 0 { return lex; }
+	let sp = sp_score(q_words, bw);
+	return max(lex, sp);
+}
+fn sem_like(a const byte[:], b const byte[:]) real {
+	let lex = like(a, b);
+	if !sphere::load() { return lex; }
+	let aw = skills::words(a, false);
+	if aw.len == 0 { return lex; }
+	let bw = skills::words(b, false);
+	if bw.len == 0 { return lex; }
+	let sp = sp_score(aw, bw);
+	return max(lex, sp);
+}
 fn edge(kind const byte[:], cmd const byte[:], oc const byte[:], out byte[>..]&) {
 	out.append(kind);
 	out.push('|');
@@ -103,7 +203,67 @@ fn edge(kind const byte[:], cmd const byte[:], oc const byte[:], out byte[>..]&)
 	out.push('|');
 	out.append(oc);
 }
-fn vote(dir const byte[:], stage const byte[:], key const byte[:], val const byte[:], good bool) {
+fn sit_edge(kind const byte[:], cmd const byte[:], oc const byte[:], tag const byte[:], out byte[>..]&) {
+	edge(kind, cmd, oc, out);
+	if tag.len > 0 {
+		out.push('|');
+		out.append(tag);
+	}
+}
+fn has_zero_meter(st const byte[:]) bool {
+	let lines = split(st, '\n');
+	for l in lines {
+		var q = -1;
+		for i in l.len { if l[i] == '=' { q = i; break; } }
+		if q <= 0 || q + 1 >= l.len { continue; }
+		let k = l[..q];
+		if has_ci(k, "$") { continue; }
+		let v, ok = parse_flt(l[q + 1..l.len]);
+		if ok && v <= 0.0 { return true; }
+	}
+	false
+}
+fn is_cap_obs(obs const byte[:]) bool {
+	any_ci(obs, "max |maximum|at cap|cap of|at capacity|full!|is full|backpack is full|no room|no slots|no more slots|cannot hire more|can't hire more|already have the max|already own|already maxed|limit reached|reached the limit")
+}
+fn is_menu_obs(obs const byte[:]) bool {
+	if any_ci(obs, "reply with|choose an option|pick a number|select a ") { return true; }
+	var i = 0;
+	while i + 2 < obs.len {
+		if obs[i] == '<' && (i == 0 || obs[i - 1] <= ' ') {
+			var j = i + 1;
+			while j < obs.len && j - i < 36 && obs[j] != '>' && obs[j] != '\n' { j++; }
+			if j < obs.len && obs[j] == '>' && j > i + 1 { return true; }
+		}
+		i++;
+	}
+	false
+}
+fn cause_tag(oc const byte[:], st const byte[:], obs const byte[:], out byte[>..]&) {
+	if oc == "need" { out.append("need"); return; }
+	if oc == "fail" || oc == "none" { out.append("blocked"); return; }
+	if oc == "wait" { out.append("zero"); return; }
+	if is_cap_obs(obs) { out.append("full"); return; }
+	if is_menu_obs(obs) { out.append("menu"); return; }
+	if has_zero_meter(st) { out.append("zero"); return; }
+	out.append("ready");
+}
+fn goal_hint(goal_text const byte[:], out byte[>..]&) bool {
+	var g byte[>..] = [];
+	norm(goal_text, true, g);
+	if g.len == 0 { return false; }
+	let w = words(g[..]);
+	if w.len <= 3 && (starts_with(g[..], "?stats") || starts_with(g[..], "?money") || starts_with(g[..], "?bal") || starts_with(g[..], "?top") || starts_with(g[..], "?inv") || starts_with(g[..], "?help")) {
+		out.append("check status");
+		return true;
+	}
+	if any_ci(g[..], "what is my|how much do i|check my stats|show my stats|check my balance|what are my stats") && !any_ci(g[..], "play|earn|catch up|hire|buy|get to|reach") {
+		out.append("check status");
+		return true;
+	}
+	false
+}
+fn vote_ev(dir const byte[:], stage const byte[:], key const byte[:], val const byte[:], good bool, delta_milli int) {
 	if stage.len == 0 || key.len == 0 || val.len == 0 || key.len > 277 || val.len > 277 { return; }
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
@@ -120,6 +280,9 @@ fn vote(dir const byte[:], stage const byte[:], key const byte[:], val const byt
 	if hit >= 0 {
 		if good { rows[hit].good += 1; } else { rows[hit].bad += 1; }
 		rows[hit].t = now;
+		if delta_milli != 0 {
+			rows[hit].ev = if rows[hit].ev == 0 { delta_milli } else { (rows[hit].ev * 3 + delta_milli) / 4 };
+		}
 	} else {
 		let sa = pool.len;
 		pool.append(stage);
@@ -128,33 +291,16 @@ fn vote(dir const byte[:], stage const byte[:], key const byte[:], val const byt
 		let va = pool.len;
 		pool.append(val);
 		let vb = pool.len;
+		let ca = pool.len;
+		addr(key, pool);
+		let cb = pool.len;
 		let g = if good { 1 } else { 0 };
-		rows.push(Row { sa, ka, ka, va, va, vb, g, 1 - g, now });
+		rows.push(Row { sa, ka, ka, va, va, vb, g, 1 - g, now, ca, cb, delta_milli });
 	}
-	let extra = max(rows.len - 777, 0);
-	var weak = 0;
-	for r in rows { if points(r) < 1 { weak++; } }
-	var lows = min(extra, weak);
-	var others = extra - lows;
-	var data byte[>..] = [];
-	for r in rows {
-		if points(r) < 1 {
-			if lows > 0 {
-				lows--;
-				continue;
-			}
-		} else if others > 0 {
-			others--;
-			continue;
-		}
-		put_row(pool[..], r, data);
-	}
-	let p = path(dir);
-	var tmp byte[>..] = [];
-	tmp.append(p[..]);
-	tmp.append(".tmp");
-	write_file(tmp[..], data[..]);
-	rename_file(tmp[..], p[..]);
+	save_rows(dir, pool[..], rows[..]);
+}
+fn vote(dir const byte[:], stage const byte[:], key const byte[:], val const byte[:], good bool) {
+	vote_ev(dir, stage, key, val, good, 0);
 }
 fn pick(pool const byte[:], rows Row[:], stage const byte[:], key const byte[:]) int {
 	var found = -1;
@@ -179,12 +325,15 @@ fn near(dir const byte[:], stage const byte[:], key const byte[:], least real, o
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
 	load(dir, pool, rows);
+	let has_sp = sphere::load();
+	let qw = if has_sp { skills::words(key, false) } else { skills::words("", false) };
 	var found = -1;
 	var top = 0.0;
 	for i in rows.len {
 		let r = rows[i];
 		if pool[r.sa..r.sb] != stage { continue; }
-		let l = like(pool[r.ka..r.kb], key);
+		let rk = pool[r.ka..r.kb];
+		let l = if rk == key { 1.0 } else { sem_like_q(qw, key, rk) };
 		if l < least { continue; }
 		if found < 0 || l > top || (l == top && points(r) >= points(rows[found])) {
 			found = i;
@@ -203,33 +352,74 @@ fn pay_row(pool const byte[:], rows Row[:], key const byte[:], val const byte[:]
 	}
 	return -1;
 }
+fn expect_pick(pool const byte[:], rows Row[:], kind const byte[:], cmd const byte[:]) int {
+	var ek byte[>..] = [];
+	ek.append(kind);
+	ek.push('|');
+	for c in trim(cmd) { ek.push(low(c)); }
+	return pick(pool, rows, "expect", ek[..]);
+}
+fn expect_get(dir const byte[:], kind const byte[:], cmd const byte[:], out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	let i = expect_pick(pool[..], rows[..], kind, cmd);
+	if i < 0 { return -1000; }
+	let r = rows[i];
+	out.append(pool[r.va..r.vb]);
+	return points(r);
+}
+fn expect_bad(pool const byte[:], rows Row[:], kind const byte[:], cmd const byte[:]) bool {
+	let i = expect_pick(pool, rows, kind, cmd);
+	if i < 0 || points(rows[i]) < 2 { return false; }
+	let v = pool[rows[i].va..rows[i].vb];
+	v == "fail" || v == "need" || v == "none" || v == "wait" || v == "ok|full"
+}
+fn walk_pick(pool const byte[:], rows Row[:], kind const byte[:], key const byte[:], least int, use_ev bool) int {
+	var i = -1;
+	var top_pay = 0;
+	var top_ev = 0;
+	for j in rows.len {
+		let r = rows[j];
+		if pool[r.sa..r.sb] != "next" || pool[r.ka..r.kb] != key || points(r) < least { continue; }
+		let v = pool[r.va..r.vb];
+		if use_ev && v != "(done)" && expect_bad(pool, rows, kind, v) { continue; }
+		let p = pay_row(pool, rows, key, v);
+		let pscore = if p >= 0 { points(rows[p]) } else { 0 };
+		let pev = if p >= 0 { rows[p].ev } else { 0 };
+		if pscore < -1 { continue; }
+		var better = false;
+		if i < 0 { better = true; }
+		else if pscore > top_pay { better = true; }
+		else if pscore == top_pay {
+			if use_ev && pev > top_ev { better = true; }
+			else if !use_ev || pev == top_ev {
+				if points(r) > points(rows[i]) || (points(r) == points(rows[i]) && r.good >= rows[i].good) { better = true; }
+			}
+		}
+		if better {
+			i = j;
+			top_pay = pscore;
+			top_ev = pev;
+		}
+	}
+	return i;
+}
 fn walk(dir const byte[:], kind const byte[:], cmd const byte[:], oc const byte[:], least int, most int, out byte[>..]&) int {
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
 	load(dir, pool, rows);
-	var c byte[>..<] = [];
+	var c byte[>..] = [];
 	c.append(cmd);
-	var o byte[>..<] = [];
+	var o byte[>..] = [];
 	o.append(oc);
 	var n = 0;
 	for step in most {
 		var key byte[>..] = [];
 		edge(kind, c[..], o[..], key);
-		var i = -1;
-		var top = 0;
-		for j in rows.len {
-			let r = rows[j];
-			if pool[r.sa..r.sb] != "next" || pool[r.ka..r.kb] != key[..] || points(r) < least { continue; }
-			let p = pay_row(pool[..], rows[..], key[..], pool[r.va..r.vb]);
-			let score = if p >= 0 { points(rows[p]) } else { 0 };
-			if i < 0 || score > top || (score == top && (points(r) > points(rows[i]) || (points(r) == points(rows[i]) && r.good >= rows[i].good))) {
-				i = j;
-				top = score;
-			}
-		}
+		let i = walk_pick(pool[..], rows[..], kind, key[..], least, false);
 		if i < 0 { break; }
 		let r = rows[i];
-		if top < -1 { break; }
 		let done = pool[r.va..r.vb] == "(done)";
 		if !done || n == 0 {
 			out.append(pool[r.va..r.vb]);
@@ -243,6 +433,222 @@ fn walk(dir const byte[:], kind const byte[:], cmd const byte[:], oc const byte[
 		o.append("ok");
 	}
 	return n;
+}
+fn walk_sit(dir const byte[:], kind const byte[:], cmd const byte[:], oc const byte[:], tag const byte[:], least int, most int, out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	var c byte[>..] = [];
+	c.append(cmd);
+	var o byte[>..] = [];
+	o.append(oc);
+	var tg byte[>..] = [];
+	tg.append(tag);
+	var prev_cmd byte[>..] = [];
+	var same_cnt = 0;
+	var n = 0;
+	let cap_steps = min(most, 8);
+	for step in cap_steps {
+		var key byte[>..] = [];
+		sit_edge(kind, c[..], o[..], tg[..], key);
+		var i = walk_pick(pool[..], rows[..], kind, key[..], least, true);
+		if i < 0 && tg[..] == "ready" {
+			key.clear();
+			edge(kind, c[..], o[..], key);
+			i = walk_pick(pool[..], rows[..], kind, key[..], least, true);
+		}
+		if i < 0 { break; }
+		let r = rows[i];
+		let val = pool[r.va..r.vb];
+		let done = val == "(done)";
+		if !done {
+			let p = pay_row(pool[..], rows[..], key[..], val);
+			let pev = if p >= 0 { rows[p].ev } else { 0 };
+			if prev_cmd[..] == val {
+				same_cnt++;
+				let max_rep = if pev > 0 { 6 } else { 4 };
+				if same_cnt > max_rep { break; }
+			} else {
+				prev_cmd.clear();
+				prev_cmd.append(val);
+				same_cnt = 1;
+			}
+		}
+		if !done || n == 0 {
+			out.append(val);
+			out.push('\n');
+			n++;
+		}
+		if done { break; }
+		c.clear();
+		c.append(val);
+		o.clear();
+		o.append("ok");
+		tg.clear();
+		tg.append("ready");
+	}
+	return n;
+}
+fn outcome_sig(oc const byte[:], dl const byte[:], obs const byte[:], gain bool, invest bool, out byte[>..]&) {
+	if oc != "ok" { out.append(oc); return; }
+	if is_cap_obs(obs) { out.append("ok|full"); return; }
+	if is_menu_obs(obs) { out.append("ok|menu"); return; }
+	if invest { out.append("ok|invest"); return; }
+	if gain { out.append("ok|gain"); return; }
+	out.append("ok|neutral");
+}
+fn first_line(obs const byte[:], out byte[>..]&) {
+	var s byte[>..] = [];
+	var gap = false;
+	for c in obs {
+		if c == '\n' { if s.len > 12 { break; } gap = true; continue; }
+		if c <= ' ' { gap = true; continue; }
+		if gap && s.len > 0 { s.push(' '); }
+		gap = false;
+		s.push(c);
+		if s.len >= 120 { break; }
+	}
+	out.append(s[..]);
+}
+fn why_note(dir const byte[:], kind const byte[:], cmd const byte[:], oc const byte[:], note const byte[:]) {
+	let nt = trim(note);
+	if kind.len == 0 || cmd.len == 0 || nt.len < 6 { return; }
+	var k byte[>..] = [];
+	edge(kind, cmd, oc, k);
+	let v = if nt.len > 197 { nt[..197] } else { nt };
+	vote(dir, "why", k[..], v, true);
+}
+fn understand(dir const byte[:], kind const byte[:], cmd const byte[:], exp_sig const byte[:], act_sig const byte[:], obs const byte[:], note const byte[:], surp byte[>..]&) bool {
+	if kind.len == 0 || cmd.len == 0 || act_sig.len == 0 { return false; }
+	var ek byte[>..] = [];
+	ek.append(kind);
+	ek.push('|');
+	for c in trim(cmd) { ek.push(low(c)); }
+	vote(dir, "expect", ek[..], act_sig, true);
+	if exp_sig.len == 0 {
+		if note.len >= 6 { why_note(dir, kind, cmd, act_sig, note); }
+		return false;
+	}
+	if exp_sig == act_sig { return false; }
+	vote(dir, "expect", ek[..], exp_sig, false);
+	var snip byte[>..] = [];
+	if note.len >= 6 { snip.append(note); } else { first_line(obs, snip); }
+	var msg byte[>..] = [];
+	msg.append("expected ");
+	msg.append(exp_sig);
+	msg.append(", got ");
+	msg.append(act_sig);
+	if snip.len > 0 {
+		msg.append(": ");
+		msg.append(if snip.len > 110 { snip[..110] } else { snip[..] });
+	}
+	why_note(dir, kind, cmd, act_sig, msg[..]);
+	surp.append(cmd);
+	surp.append(" -> ");
+	surp.append(msg[..]);
+	return true;
+}
+fn why_show(dir const byte[:], kind const byte[:], cmd const byte[:], out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	var prefix byte[>..] = [];
+	prefix.append(kind);
+	prefix.push('|');
+	var found int[>..] = [];
+	for i in rows.len {
+		let r = rows[i];
+		if pool[r.sa..r.sb] != "why" || !starts_with(pool[r.ka..r.kb], prefix[..]) || points(r) < 1 { continue; }
+		found.push(i);
+	}
+	stable_sort(found[..]) { a, b => rows[a].t > rows[b].t };
+	let n = min(found.len, 5);
+	if n == 0 { return 0; }
+	out.append("\nCAUSAL WHY LESSONS FROM SURPRISES AND PRIOR RUNS (remember why things behaved this way):\n");
+	for j in n {
+		let r = rows[found[j]];
+		let rk = pool[r.ka..r.kb];
+		var first = -1;
+		var last = -1;
+		for x in rk.len {
+			if rk[x] == '|' {
+				if first < 0 { first = x; }
+				last = x;
+			}
+		}
+		out.append("- ");
+		if last > first { out.append(rk[first + 1..last]); }
+		out.append(" (");
+		if last + 1 < rk.len { out.append(rk[last + 1..rk.len]); }
+		out.append("): ");
+		out.append(pool[r.va..r.vb]);
+		out.push('\n');
+	}
+	return n;
+}
+fn seek(dir const byte[:], kind const byte[:], known const byte[:], dry int, out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	var untried byte[>..] = [];
+	var ucount = 0;
+	var p = 0;
+	while p < known.len && ucount < 7 {
+		while p < known.len && known[p] <= ' ' { p++; }
+		if p >= known.len { break; }
+		var e = p;
+		if known[p] == '<' {
+			while e < known.len && known[e] != '>' { e++; }
+			if e < known.len { e++; }
+		} else {
+			while e < known.len && known[e] > ' ' { e++; }
+		}
+		let tok = known[p..e];
+		p = e;
+		if tok.len < 2 { continue; }
+		var seen_n = 0;
+		var ek byte[>..] = [];
+		ek.append(kind);
+		ek.push('|');
+		for c in tok { ek.push(low(c)); }
+		for r in rows {
+			if pool[r.sa..r.sb] == "expect" && pool[r.ka..r.kb] == ek[..] { seen_n += r.good + r.bad; }
+		}
+		if seen_n == 0 {
+			if ucount > 0 { untried.append(", "); }
+			untried.append(tok);
+			ucount++;
+		}
+	}
+	var ev_rows int[>..] = [];
+	var prefix byte[>..] = [];
+	prefix.append(kind);
+	prefix.push('|');
+	for i in rows.len {
+		let r = rows[i];
+		if pool[r.sa..r.sb] == "pay" && starts_with(pool[r.ka..r.kb], prefix[..]) && r.ev > 0 { ev_rows.push(i); }
+	}
+	stable_sort(ev_rows[..]) { a, b => rows[a].ev > rows[b].ev };
+	let en = min(ev_rows.len, 5);
+	if ucount == 0 && en == 0 && dry < 4 { return 0; }
+	out.append("\nGOAL SEEK (EXPLORE FREEDOM & MEASURED PAYOFFS):\n");
+	if ucount > 0 {
+		out.append("- untried commands/controls you have not explored yet: ");
+		out.append(untried[..]);
+		out.push('\n');
+	}
+	if en > 0 {
+		out.append("- highest measured progress per move so far:");
+		for j in en {
+			let r = rows[ev_rows[j]];
+			format(out, if j > 0 { ", " } else { " " }, pool[r.va..r.vb], " (avg +", r.ev / 1000, ")");
+		}
+		out.push('\n');
+	}
+	if dry >= 4 {
+		format(out, "- ", dry, " moves with no progress toward the goal: pivot to an untried command or a higher-payoff action instead of repeating.\n");
+	}
+	return ucount + en;
 }
 fn kinds(dir const byte[:], out byte[>..]&) int {
 	var pool byte[>..] = [];
@@ -282,28 +688,33 @@ fn show(dir const byte[:], kind const byte[:], out byte[>..]&) int {
 	for j in n {
 		let r = rows[found[j]];
 		var first = -1;
+		var second = -1;
 		var last = -1;
 		for x in r.ka..r.kb {
 			if pool[x] == '|' {
 				if first < 0 { first = x; }
+				else if second < 0 { second = x; }
 				last = x;
 			}
 		}
 		out.append("- after ");
-		if last > first { out.append(pool[first + 1..last]); }
+		if second > first { out.append(pool[first + 1..second]); }
 		out.append(" (");
-		if last + 1 < r.kb { out.append(pool[last + 1..r.kb]); } else { out.append("nothing yet"); }
+		if second >= 0 && second + 1 < r.kb { out.append(pool[second + 1..r.kb]); } else { out.append("nothing yet"); }
 		out.append("): ");
 		out.append(pool[r.va..r.vb]);
 		format(out, " worked ", r.good, " times, failed ", r.bad);
 		let pay = pay_row(pool[..], rows[..], pool[r.ka..r.kb], pool[r.va..r.vb]);
-		if pay >= 0 { format(out, ", moved the progress number ", rows[pay].good, " times, did not ", rows[pay].bad); }
+		if pay >= 0 {
+			format(out, ", moved the progress number ", rows[pay].good, " times, did not ", rows[pay].bad);
+			if rows[pay].ev != 0 { format(out, ", avg ", rows[pay].ev / 1000); }
+		}
 		out.push('\n');
 	}
 	return n;
 }
-fn moved(dl const byte[:], name const byte[:]) int {
-	if name.len == 0 { return 0; }
+fn moved_amt(dl const byte[:], name const byte[:]) real {
+	if name.len == 0 { return 0.0; }
 	var start = 0;
 	var i = 0;
 	while i <= dl.len {
@@ -323,10 +734,14 @@ fn moved(dl const byte[:], name const byte[:]) int {
 		var from = sp + 1;
 		if from < piece.len && piece[from] == '+' { from++; }
 		let amount, ok = parse_flt(piece[from..piece.len]);
-		if !ok { continue; }
-		if amount > 0.0 { return 1; }
-		if amount < 0.0 { return -1; }
+		if ok { return amount; }
 	}
+	return 0.0;
+}
+fn moved(dl const byte[:], name const byte[:]) int {
+	let amt = moved_amt(dl, name);
+	if amt > 0.0 { return 1; }
+	if amt < 0.0 { return -1; }
 	return 0;
 }
 fn note(seg byte[>..]&, key const byte[:], val const byte[:]) {
@@ -339,20 +754,67 @@ fn note(seg byte[>..]&, key const byte[:], val const byte[:]) {
 	seg.append(line[..]);
 	seg.push('\n');
 }
-fn settle(dir const byte[:], seg const byte[:], good bool) int {
+fn settle_ev(dir const byte[:], seg const byte[:], good bool, delta_milli int) int {
 	var n = 0;
 	let lines = split(seg, '\n');
 	for line in lines {
 		var tab = -1;
-		for x in line.len {
-			if line[x] == '\t' {
-				tab = x;
-				break;
-			}
-		}
+		for x in line.len { if line[x] == '\t' { tab = x; break; } }
 		if tab < 0 { continue; }
-		vote(dir, "pay", line[..tab], line[tab + 1..line.len], good);
+		vote_ev(dir, "pay", line[..tab], line[tab + 1..line.len], good, delta_milli);
 		n++;
 	}
 	return n;
+}
+fn settle(dir const byte[:], seg const byte[:], good bool) int {
+	return settle_ev(dir, seg, good, 0);
+}
+fn chat_recall(dir const byte[:], msg const byte[:], out byte[>..]&) int {
+	var key byte[>..] = [];
+	norm(msg, true, key);
+	if key.len == 0 { return 0; }
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	let has_sp = sphere::load();
+	let qw = if has_sp { skills::words(key[..], false) } else { skills::words("", false) };
+	var hits int[>..] = [];
+	var scores real[>..] = [];
+	for i in rows.len {
+		let r = rows[i];
+		let stg = pool[r.sa..r.sb];
+		if stg != "chat" && stg != "chat_why" { continue; }
+		if stg == "chat" && points(r) < 1 { continue; }
+		let rk = pool[r.ka..r.kb];
+		let sc = if rk == key[..] { 1.0 } else { sem_like_q(qw, key[..], rk) };
+		if sc < 0.45 { continue; }
+		hits.push(i);
+		scores.push(sc);
+	}
+	var idx int[>..] = [];
+	for i in hits.len { idx.push(i); }
+	stable_sort(idx[..]) { a, b => scores[a] > scores[b] };
+	let n = min(idx.len, 3);
+	if n == 0 { return 0; }
+	out.append("THOUGHT-MAP LUT RECALL (verified cause -> path -> why from Sphere/ATEX memory):\n");
+	for j in n {
+		let r = rows[hits[idx[j]]];
+		out.append("- [");
+		out.append(pool[r.ca..r.cb]);
+		out.append("] ");
+		out.append(if pool[r.sa..r.sb] == "chat_why" { "why: " } else { "path: " });
+		out.append(pool[r.va..r.vb]);
+		format(out, " (worked ", r.good, ", missed ", r.bad, ")\n");
+	}
+	return n;
+}
+fn chat_learn(dir const byte[:], msg const byte[:], path_used const byte[:], why_note_txt const byte[:], won bool) {
+	var key byte[>..] = [];
+	norm(msg, true, key);
+	if key.len < 4 { return; }
+	make_dir(dir);
+	let pt = trim(path_used);
+	if pt.len > 0 { vote(dir, "chat", key[..], if pt.len > 220 { pt[..220] } else { pt }, won); }
+	let wt = trim(why_note_txt);
+	if wt.len >= 6 { vote(dir, "chat_why", key[..], if wt.len > 220 { wt[..220] } else { wt }, true); }
 }

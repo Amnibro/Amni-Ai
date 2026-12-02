@@ -137,5 +137,58 @@ fn main() {
 	o.clear();
 	let e1 = tmap::best(d[..], "next", "x", o);
 	check::ok("empty value ignored", e1 == -1000);
+	let d7 = check::fresh("tmap7");
+	o.clear(); tmap::cause_tag("ok", "energy=40\nhave $=500\n", "Caught a fish!", o);
+	check::ok("s1 cause ready", o == "ready");
+	o.clear(); tmap::cause_tag("ok", "energy=40\n", "You cannot hire more crew (at cap of 2).", o);
+	check::ok("s1 cause full", o == "full");
+	o.clear(); tmap::cause_tag("ok", "energy=0\nhave $=500\n", "Caught a fish!", o);
+	check::ok("s1 cause zero", o == "zero");
+	o.clear(); tmap::cause_tag("ok", "energy=40\n", "Pick a tab: <Economy> <Crew>", o);
+	check::ok("s1 cause menu", o == "menu");
+	o.clear(); tmap::cause_tag("need", "", "You need a pickaxe.", o);
+	check::ok("s1 cause need", o == "need");
+	o.clear(); tmap::sit_edge("earn", " ?Crew Hire Hunt ", "ok", "full", o);
+	check::ok("s1 sit_edge", o == "earn|?crew hire hunt|ok|full");
+	o.clear(); tmap::addr("fishing pole economy", o);
+	check::ok("s2 sphere addr", o != "0.misc" && find(o[..], ".") > 0);
+	o.clear(); check::ok("s2 goal_hint stats", tmap::goal_hint("?stats adam", o) && o == "check status");
+	o.clear(); check::ok("s2 goal_hint play false", !tmap::goal_hint("play havoc and earn money", o));
+	tmap::vote(d7[..], "goal", "earn money playing havoc", "earn cash", true);
+	o.clear();
+	let spm = tmap::near(d7[..], "goal", "make more cash in havoc", 0.45, o);
+	check::ok("s2 sphere near match", spm >= 1 && o == "earn cash");
+	for i in 3 { tmap::vote(d7[..], "next", "earn|?mine|ok|ready", "?mine", true); }
+	o.clear();
+	let wfull = tmap::walk_sit(d7[..], "earn", "?mine", "ok", "full", 2, 8, o);
+	check::ok("s4 walk_sit isolates full", wfull == 0);
+	o.clear();
+	let wcap = tmap::walk_sit(d7[..], "earn", "?mine", "ok", "ready", 2, 8, o);
+	check::ok("s4 walk_sit anti-spin cap", wcap == 4);
+	for i in 2 { tmap::vote(d7[..], "next", "ev|?start|ok|ready", "?low", true); }
+	for i in 2 { tmap::vote(d7[..], "next", "ev|?start|ok|ready", "?high", true); }
+	tmap::vote_ev(d7[..], "pay", "ev|?start|ok|ready", "?low", true, 10000);
+	tmap::vote_ev(d7[..], "pay", "ev|?start|ok|ready", "?high", true, 250000);
+	o.clear();
+	let wev = tmap::walk_sit(d7[..], "ev", "?start", "ok", "ready", 2, 1, o);
+	check::ok("s4 walk_sit ranks by ev", wev == 1 && o == "?high\n");
+	check::ok("s5 moved_amt", tmap::moved_amt("have $ +412.5, energy -1", "have $") > 412.0);
+	var exp byte[>..] = []; var act byte[>..] = []; var surp byte[>..] = [];
+	tmap::outcome_sig("ok", "have $ +40", "Sold 2 fish for $40.", true, false, act);
+	check::ok("s6 outcome_sig gain", act == "ok|gain");
+	check::ok("s6 first expect no surprise", !tmap::understand(d7[..], "ev", "?fish", exp[..], act[..], "Sold 2 fish for $40.", "fishing pays cash", surp));
+	exp.clear();
+	check::ok("s5 expect_get learned", tmap::expect_get(d7[..], "ev", "?fish", exp) == 1 && exp == "ok|gain");
+	act.clear(); tmap::outcome_sig("ok", "", "You cannot hire more crew (at cap of 2).", false, false, act);
+	surp.clear();
+	check::ok("s6 surprise triggered", tmap::understand(d7[..], "ev", "?fish", exp[..], act[..], "You cannot hire more crew (at cap of 2).", "", surp) && find(surp[..], "expected ok|gain, got ok|full") >= 0);
+	o.clear();
+	check::ok("s6 why_show recalls causal note", tmap::why_show(d7[..], "ev", "?fish", o) >= 1 && find(o[..], "expected ok|gain") >= 0);
+	o.clear();
+	check::ok("s3 seek finds untried and ev", tmap::seek(d7[..], "ev", "?fish ?hunt <Shop>", 4, o) >= 2 && find(o[..], "?hunt") >= 0 && find(o[..], "avg +250") >= 0);
+	let dc = check::fresh("tmapchat");
+	tmap::chat_learn(dc[..], "what is the current weather in buffalo ny", "web_search buffalo weather", "verify temperature from source", true);
+	o.clear();
+	check::ok("s7 chat_recall sphere hit", tmap::chat_recall(dc[..], "check weather forecast for buffalo", o) >= 1 && find(o[..], "web_search buffalo weather") >= 0);
 	check::done("tmap");
 }
