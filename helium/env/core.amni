@@ -962,6 +962,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		var q1 = -1; var q2 = -1; var mv = false;
 		for s, i in steps { if s.sent && s.cmd == nxt { q2 = q1; q1 = i; mv = false; } else if s.sent && s.dl.len > 0 { mv = true; } }
 		var nl = 0; if q1 >= 0 { for c in steps[q1].obs { if c == '\n' { nl++; } } }
+		if ls >= 0 && eq_ci(steps[ls].cmd[..], nxt[..]) && nl > 10 && !contains_ci(nxt[..], "shop") { env_note(steps, nxt, "(not sent: you just opened that status/info page; take an action or set done instead of re-opening it back-to-back)", false); miss++; continue; }
 		if q2 >= 0 && !mv && nl > 3 && env_raw(steps[q1].obs[..]) == env_raw(steps[q2].obs[..]) { env_note(steps, nxt, "(not sent: you opened that page twice and it said exactly the same, and nothing about you has changed since; its text is in your log, so do something else)", false); miss++; continue; }
 		var p1 = -1; var p2 = -1; var p3 = -1;
 		for s, i in steps { if s.sent { p3 = p2; p2 = p1; p1 = i; } }

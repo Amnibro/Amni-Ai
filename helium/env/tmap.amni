@@ -532,7 +532,8 @@ fn understand(dir const byte[:], kind const byte[:], cmd const byte[:], exp_sig 
 	if exp_sig == act_sig { return false; }
 	vote(dir, "expect", ek[..], exp_sig, false);
 	var snip byte[>..] = [];
-	if note.len >= 6 { snip.append(note); } else { first_line(obs, snip); }
+	first_line(obs, snip);
+	if snip.len == 0 && note.len >= 6 { snip.append(note); }
 	var msg byte[>..] = [];
 	msg.append("expected ");
 	msg.append(exp_sig);
