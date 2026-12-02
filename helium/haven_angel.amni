@@ -920,7 +920,7 @@ fn main() {
 			if !env("AMI_GAMES_DIR", gdir) || gdir.len == 0 { gdir.clear(); env("HOME", gdir); gdir.append("/.local/share/"); for c in bot_name { gdir.push(low(c)); } gdir.append("/games"); }
 			make_dir(gdir); gdir.push('/'); gdir.append(gapp);
 			make_dir(gdir);
-			var sc = Screen { display: ":1", app: "", dir: "", hash: [] };
+			var sc = Screen { display: ":1", app: "", dir: "", hash: [], gray: [] };
 			sc.app.append(cut(gapp, 63)); sc.dir.append(cut(gdir, 255));
 			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [], facts: [] };
 			env_run(sc, ggoal[..], "owner", "", gui::GUI_HELP, bot_name, true, env_url, r);

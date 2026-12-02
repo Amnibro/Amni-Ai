@@ -17,7 +17,7 @@ let ENV_REPORT = "You are the player. Write a short plain-text progress note (1-
 struct Chat { s net::Sio&, code byte[..64], me int, sent int[..64], watch int[..64], users byte[..4000], btn byte[>..], mid int, typ real, oth int }
 struct Replay { name byte[..64], game byte[..64], n int, sum int, bad int, inf int, dup int, last byte[..128], prev byte[..2000], cmds byte[..4000], corpus byte[..60000], rows byte[>..] }
 struct Browser { url byte[..256] }
-struct Screen { display byte[..32], app byte[..64], dir byte[..256], hash byte[>..] }
+struct Screen { display byte[..32], app byte[..64], dir byte[..256], hash byte[>..], gray byte[>..] }
 struct Input { device byte[..64] }
 struct Step { cmd byte[..128], sent bool, oc byte[..16], at real, obs byte[..1800], dl byte[..128] }
 struct Run { end byte[..64], secs real, sent int, state byte[..400], log byte[>..], facts byte[>..] }
@@ -194,7 +194,7 @@ fn gm_facts(t const byte[:], out byte[>..]&) {
 }
 fn gm_kind(pl const byte[:], fa const byte[:]) const byte[:] {
 	if trim(pl).len == 0 { return "none"; }
-	if starts_with(pl, "[vision ") || starts_with(pl, "[visual LUT hit ") { return "ok"; }
+	if starts_with(pl, "[LOD0 ") || starts_with(pl, "[LOD1 ") || starts_with(pl, "[LOD2 ") || starts_with(pl, "[LOD3 ") || starts_with(pl, "[vision ") || starts_with(pl, "[visual LUT hit ") { return "ok"; }
 	if contains_ci(fa, "e wait=") { return "wait"; }
 	var nl = 0;
 	for c in trim(pl) { if c == '\n' { nl++; } }
@@ -758,7 +758,12 @@ fn env_allow(a Screen&, t const byte[:]) { }
 fn env_act(a Screen&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	who.append(if a.app.len > 0 { a.app[..] } else { "gui" });
 	var gd byte[>..] = []; gd.append(a.dir);
-	gui::act(gd[..], who[..], cmd, a.hash, obs)
+	var gh byte[>..] = []; gh.append(a.hash);
+	var gg byte[>..] = []; gg.append(a.gray);
+	let ok = gui::act(gd[..], who[..], cmd, gh, gg, obs);
+	a.hash.clear(); a.hash.append(gh);
+	a.gray.clear(); a.gray.append(gg);
+	ok
 }
 fn env_act(a Input&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool { obs.append("(input adapter not wired)"); false }
 fn env_note(steps Step[>..]&, cmd const byte[:], obs const byte[:], sent bool, oc const byte[:] = "", dl const byte[:] = "") {

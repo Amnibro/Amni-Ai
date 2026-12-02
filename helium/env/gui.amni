@@ -271,7 +271,40 @@ fn lut_put(dir const byte[:], h const byte[:], app const byte[:], obs const byte
 	write_file(tmp[..], lines_out[..]);
 	rename_file(tmp[..], p[..]);
 }
-fn capture(jpg_path const byte[:], hash_out byte[>..]&) bool {
+fn abs_i(x int) int { if x < 0 { -x } else { x } }
+fn region_diff(prev const byte[:], cur const byte[:], hud_out int&, view_out int&) bool {
+	if prev.len < 72 || cur.len < 72 { hud_out = 255; view_out = 255; return false; }
+	var hsum = 0; var hcnt = 0;
+	var vsum = 0; var vcnt = 0;
+	for row in 8 {
+		for col in 9 {
+			let idx = row * 9 + col;
+			let d = abs_i((cur[idx] as int) - (prev[idx] as int));
+			if row <= 1 || row == 7 { hsum += d; hcnt++; } else { vsum += d; vcnt++; }
+		}
+	}
+	hud_out = if hcnt > 0 { hsum / hcnt } else { 0 };
+	view_out = if vcnt > 0 { vsum / vcnt } else { 0 };
+	true
+}
+fn need_lod0(cmd const byte[:], has_prev bool, same bool, hud_d int, view_d int) bool {
+	if !has_prev || eq_ci_s(trim(cmd), "look") || same { return true; }
+	hud_d >= 12 || view_d >= 38
+}
+fn has_ci_s(h const byte[:], n const byte[:]) bool {
+	if n.len == 0 || n.len > h.len { return false; }
+	for i in (h.len - n.len + 1) {
+		var ok = true;
+		for j in n.len { if low(h[i + j]) != low(n[j]) { ok = false; break; } }
+		if ok { return true; }
+	}
+	false
+}
+fn lod1_confused(txt const byte[:]) bool {
+	if trim(txt).len < 8 { return true; }
+	has_ci_s(txt, "unsure") || has_ci_s(txt, "unclear") || has_ci_s(txt, "dialog") || has_ci_s(txt, "popup") || has_ci_s(txt, "error") || has_ci_s(txt, "menu") || has_ci_s(txt, "blocked") || has_ci_s(txt, "stuck")
+}
+fn capture(jpg_path const byte[:], fast_jpg const byte[:], hash_out byte[>..]&, gray_out byte[>..]&) bool {
 	let tag = time_ns();
 	let png = str("/tmp/amni-gui-cap-", tag, ".png");
 	let raw = str("/tmp/amni-gui-raw-", tag, ".bin");
@@ -284,17 +317,63 @@ fn capture(jpg_path const byte[:], hash_out byte[>..]&) bool {
 		return false;
 	}
 	var c2 byte[>..] = [];
-	format(c2, "ffmpeg -nostdin -y -i '", png, "' -vf scale=640:-2 -q:v 6 '", jpg_path, "' -vf scale=9:8,format=gray -f rawvideo '", raw, "' </dev/null >/dev/null 2>&1");
+	format(c2, "ffmpeg -nostdin -y -i '", png, "' -vf scale=640:-2 -q:v 6 '", jpg_path, "' -vf scale=384:-2 -q:v 7 '", fast_jpg, "' -vf scale=9:8,format=gray -f rawvideo '", raw, "' </dev/null >/dev/null 2>&1");
 	let rc2 = run_command(c2[..]);
 	delete_file(png[..]);
 	if rc2 != 0 {
 		delete_file(raw[..]);
 		return false;
 	}
-	var gbuf byte[>..] = [];
-	read_file(raw[..], gbuf);
+	gray_out.clear();
+	read_file(raw[..], gray_out);
 	delete_file(raw[..]);
-	dhash(gbuf[..], hash_out)
+	dhash(gray_out[..], hash_out)
+}
+fn post_vision(url const byte[:], body const byte[:], max_s int, out byte[>..]&) bool {
+	let tag = time_ns();
+	let reqf = str("/tmp/amni-gui-req-", tag, ".json");
+	let resf = str("/tmp/amni-gui-res-", tag, ".json");
+	write_file(reqf[..], body[..]);
+	var cmd byte[>..] = [];
+	format(cmd, "curl -sf --max-time ", max_s, " -X POST -H 'Content-Type: application/json' --data-binary @'", reqf, "' '", url, "' -o '", resf, "' >/dev/null 2>&1");
+	let rc = run_command(cmd[..]);
+	delete_file(reqf[..]);
+	var rbody byte[>..] = [];
+	if rc == 0 { read_file(resf[..], rbody); }
+	delete_file(resf[..]);
+	if rc != 0 || rbody.len == 0 { return false; }
+	var d = json::Doc{};
+	let root, err = json::parse(rbody[..], d);
+	if err.len != 0 || root < 0 { return false; }
+	let ch = json::member(d, root, "choices");
+	let c0 = json::element(d, ch, 0);
+	let msg = json::member(d, c0, "message");
+	let txt, ok = json::as_string(d, json::member(d, msg, "content"));
+	if !ok || trim(txt).len == 0 { return false; }
+	out.append(trim(txt));
+	true
+}
+fn describe_fast(jpg_path const byte[:], app const byte[:], act_cmd const byte[:], out byte[>..]&) bool {
+	var jpg byte[>..] = [];
+	if !read_file(jpg_path, jpg) || jpg.len == 0 { return false; }
+	var b64 byte[>..] = [];
+	b64_encode(jpg[..], b64);
+	var vurl byte[>..] = [];
+	if !env("AMI_VISION_FAST_URL", vurl) || vurl.len == 0 {
+		vurl.clear();
+		vurl.append("http://127.0.0.1:8799");
+	}
+	while vurl.len > 0 && vurl[vurl.len - 1] == '/' { vurl.pop(); }
+	vurl.append("/v1/chat/completions");
+	var body byte[>..] = [];
+	body.append("{\"model\":\"ami-vision-fast\",\"temperature\":0.1,\"max_tokens\":72,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
+	body.append(b64[..]);
+	body.append("\"}},{\"type\":\"text\",\"text\":\"Window is ");
+	body.append(app);
+	body.append(" after ");
+	body.append(act_cmd);
+	body.append(". In 1 short line confirm what is on screen and if path is clear. Say UNSURE if any dialog, menu, error, or important text needs closer inspection.\"}]}]}");
+	post_vision(vurl[..], body[..], 8, out)
 }
 fn describe_vision(jpg_path const byte[:], app const byte[:], out byte[>..]&) bool {
 	var jpg byte[>..] = [];
@@ -314,30 +393,9 @@ fn describe_vision(jpg_path const byte[:], app const byte[:], out byte[>..]&) bo
 	body.append("\"}},{\"type\":\"text\",\"text\":\"This window is ");
 	body.append(app);
 	body.append(". Do not guess unrelated game titles. Reply in 4 concise lines: APP: <actual window title>, HUD: <exact numbers/counters printed on screen verbatim, or none>, CONTROLS: <visible buttons/prompts/keys>, SCENE: <1-sentence factual description of player position, objects, paths, and obstacles>.\"}]}]}");
-	let tag = time_ns();
-	let reqf = str("/tmp/amni-gui-req-", tag, ".json");
-	let resf = str("/tmp/amni-gui-res-", tag, ".json");
-	write_file(reqf[..], body[..]);
-	var cmd byte[>..] = [];
-	format(cmd, "curl -sf --max-time 25 -X POST -H 'Content-Type: application/json' --data-binary @'", reqf, "' '", vurl, "' -o '", resf, "' >/dev/null 2>&1");
-	let rc = run_command(cmd[..]);
-	delete_file(reqf[..]);
-	var rbody byte[>..] = [];
-	if rc == 0 { read_file(resf[..], rbody); }
-	delete_file(resf[..]);
-	if rc != 0 || rbody.len == 0 { return false; }
-	var d = json::Doc{};
-	let root, err = json::parse(rbody[..], d);
-	if err.len != 0 || root < 0 { return false; }
-	let ch = json::member(d, root, "choices");
-	let c0 = json::element(d, ch, 0);
-	let msg = json::member(d, c0, "message");
-	let txt, ok = json::as_string(d, json::member(d, msg, "content"));
-	if !ok || trim(txt).len == 0 { return false; }
-	out.append(trim(txt));
-	true
+	post_vision(vurl[..], body[..], 25, out)
 }
-fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>..]&, obs byte[>..]&) bool {
+fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>..]&, prev_gray byte[>..]&, obs byte[>..]&) bool {
 	var dry_v byte[>..] = [];
 	let dry = env("AMI_GUI_DRY", dry_v) && dry_v == "1";
 	var st byte[>..] = [];
@@ -349,16 +407,22 @@ fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>
 		return true;
 	}
 	if !eq_ci_s(trim(cmd), "look") && !dry { sleep(0.18); }
-	let jpg = str("/tmp/amni-gui-frame-", time_ns(), ".jpg");
+	let tag = time_ns();
+	let jpg = str("/tmp/amni-gui-frame-", tag, ".jpg");
+	let fjpg = str("/tmp/amni-gui-fast-", tag, ".jpg");
 	var nh byte[>..] = [];
-	if !capture(jpg[..], nh) {
+	var ng byte[>..] = [];
+	if !capture(jpg[..], fjpg[..], nh, ng) {
 		delete_file(jpg[..]);
+		delete_file(fjpg[..]);
 		obs.append("(screen capture unavailable)");
 		return false;
 	}
-	let same = !eq_ci_s(trim(cmd), "look") && prev_hash.len == 16 && hamming(prev_hash[..], nh[..]) <= 3;
-	prev_hash.clear();
-	prev_hash.append(nh[..]);
+	var hud_d = 255; var view_d = 255;
+	let has_prev = region_diff(prev_gray[..], ng[..], hud_d, view_d);
+	let same = !eq_ci_s(trim(cmd), "look") && prev_hash.len == 16 && hamming(prev_hash[..], nh[..]) <= 3 && view_d < 6 && hud_d < 6;
+	prev_hash.clear(); prev_hash.append(nh[..]);
+	prev_gray.clear(); prev_gray.append(ng[..]);
 	if same {
 		obs.append("(screen unchanged after ");
 		obs.append(trim(cmd));
@@ -367,26 +431,41 @@ fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>
 	var desc byte[>..] = [];
 	let hit_d = lut_find(dir, nh[..], 6, desc);
 	if hit_d >= 0 {
-		obs.append("[visual LUT hit d=");
+		obs.append("[LOD3 LUT hit d=");
 		format(obs, hit_d);
 		obs.append(" h=");
 		obs.append(nh[..]);
 		obs.append("]\n");
 		obs.append(desc[..]);
 	} else {
-		if describe_vision(jpg[..], app, desc) {
-			lut_put(dir, nh[..], app, desc[..]);
-			obs.append("[vision h=");
-			obs.append(nh[..]);
-			obs.append("]\n");
-			obs.append(desc[..]);
-		} else {
-			obs.append("[screen h=");
-			obs.append(nh[..]);
-			obs.append("] (vision offline)");
+		var use_lod0 = need_lod0(cmd, has_prev, same, hud_d, view_d);
+		if !use_lod0 {
+			var fdesc byte[>..] = [];
+			if describe_fast(fjpg[..], app, trim(cmd), fdesc) && !lod1_confused(fdesc[..]) {
+				obs.append("[LOD1 fast h=");
+				obs.append(nh[..]);
+				format(obs, " hud_d=", hud_d, " view_d=", view_d, "]\n");
+				obs.append(fdesc[..]);
+			} else {
+				use_lod0 = true;
+			}
+		}
+		if use_lod0 {
+			if describe_vision(jpg[..], app, desc) {
+				lut_put(dir, nh[..], app, desc[..]);
+				obs.append("[LOD0 Qwen3.5 h=");
+				obs.append(nh[..]);
+				format(obs, " hud_d=", hud_d, " view_d=", view_d, "]\n");
+				obs.append(desc[..]);
+			} else {
+				obs.append("[LOD2 diff h=");
+				obs.append(nh[..]);
+				format(obs, " hud_d=", hud_d, " view_d=", view_d, "] (vision offline)");
+			}
 		}
 	}
 	delete_file(jpg[..]);
+	delete_file(fjpg[..]);
 	obs.push('\n');
 	obs.append(GUI_HELP);
 	true
