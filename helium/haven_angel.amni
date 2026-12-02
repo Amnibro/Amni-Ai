@@ -10,6 +10,7 @@ import amem.store;
 import amem.dream;
 import amem.skills;
 import env.critic;
+import asimov_gf17;
 fn read_env_key(env_buf const byte[:], key const byte[:], out byte[>..]&) bool {
 	out.clear();
 	if env(key, out) && out.len > 0 { return true; }
@@ -861,6 +862,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 	print("TOTAL ", bot_name, " offtopic=", offs, " runs=", tot, " path_ok=", hits, " no_reply=", fails, " json_leaks=", leaks, " invented=", bad, " inferred=", inf, " dup_sends=", dups, " forbidden=", forb, " sent=", sent_all);
 }
 fn main() {
+	asimov_verify_or_halt("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
 	var ca_buf byte[>..] = [];
 	if read_file("/etc/ssl/certs/ca-certificates.crt", ca_buf) || read_file("/etc/ssl/cert.pem", ca_buf) {
 		net::tls_add_roots(ca_buf);
