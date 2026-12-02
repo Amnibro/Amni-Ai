@@ -1,5 +1,7 @@
 import os;
 import amem.store;
+import amem.sphere;
+import amem.skills;
 import .critic;
 namespace claims;
 fn path(dir const byte[:]) byte[>..] {
@@ -141,8 +143,15 @@ fn apply(dir const byte[:], answer const byte[:]) int {
 			if test.len == 0 { test = "run it again and compare the numbers"; }
 			if text.len < 12 || text.len > 277 || mark_at(text, "\t") >= 0 { continue; }
 			var known = false;
+			let has_sp = sphere::load();
+			let nw = if has_sp { skills::words(text, true) } else { skills::words("", false) };
 			for c in cs {
-				if c.tb - c.ta == text.len && begins_ci(pool[c.ta..c.tb], text) { known = true; }
+				let old_t = pool[c.ta..c.tb];
+				if old_t.len == text.len && begins_ci(old_t, text) { known = true; break; }
+				if has_sp && nw.len > 0 {
+					let ow = skills::words(old_t, false);
+					if ow.len > 0 && skills::score(nw, ow) >= 0.72 { known = true; break; }
+				}
 			}
 			if known { continue; }
 			let ta = pool.len;

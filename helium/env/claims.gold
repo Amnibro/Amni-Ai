@@ -1,18 +1,222 @@
 use amni-ai
 into env/claims.amni
 
-The module starts with the lines "import os;", "import amem.store;" and "namespace claims;". It keeps what a bot has worked out about one environment (a game, an app, a site) as claims it can test: each run either supports a claim with measured results, contradicts it, or says nothing about it, so a claim is only trusted after separate runs have backed it and none has shown the opposite. It makes no model call itself: the caller asks the model with the texts built here and hands the answer back.
-
-`path(dir)` returns dir followed by "/claims.tsv".
-
-A claim line in that file has six tab-separated fields: the claim text, its test (what to send and what number to watch), its state (one of "open", "proven" and "retired"), the number of runs that supported it, the number of runs that contradicted it, and the time of its last change in whole seconds since the epoch. The text and the test are written with store::esc of a line buffer and the field (store::esc appends the escaped field to the buffer it is given) and read back with store::unesc. A line that does not have six fields is ignored.
-
-`state(up, down)` returns the state for a claim that up runs supported and down runs contradicted: "retired" when down is greater than up, "proven" when up minus down is at least 2, and "open" otherwise.
-
-`show(dir, out)` appends the prompt block for the claims in dir's file to out and returns how many claims it listed. It reads the file (missing means no claims) and goes through the lines newest first (last line first). When some claim is proven it appends a newline, "WHAT YOUR EARLIER RUNS PROVED ABOUT THIS ENVIRONMENT (measured more than once, so use it):" and a newline, then for each proven claim, at most 7, "- ", its text and a newline. When some claim is open it appends a newline, "YOUR IDEAS ABOUT THIS ENVIRONMENT THAT ARE NOT PROVEN YET (when the goal leaves room, plan moves that would confirm or refute one; its test says how):" and a newline, then for each open claim, at most 7, "- ", its text, " (test: ", its test, ")" and a newline. Retired claims are never shown.
-
-`system()` returns the text "You are a player looking back at one finished run to learn how this environment works. EVIDENCE was measured by the harness from the environment's own replies. For each numbered IDEA write one line: its number, a space and one word: supported (numbers in EVIDENCE show it held in this run), contradicted (numbers in EVIDENCE show the opposite) or untested (this run does not show it either way). Be strict: only numbers in EVIDENCE count, never what seems likely, and one run of one action says nothing about a comparison between two actions. After those lines, if EVIDENCE points to something useful that no IDEA covers, add one last line that starts with \"NEW: \", then one plain sentence of at most 25 words with a general idea about this environment that numbers can check (what pays more, what an action costs, what an action needs first; a comparison between two actions is best), then \" | TEST: \" and one sentence of at most 25 words saying what to send and which number to watch in a later run. Name no person. Add no NEW line when nothing new stands out. Write nothing else."
-
-`ask(dir, goal, facts, log, out)` appends the user text for that review to out: "GOAL: " then goal, a newline, "EVIDENCE:", a newline, facts trimmed, a newline, "ACTIONS AND REPLIES (newest last):", a newline, the last 2777 bytes of log, a newline, "IDEAS:" and a newline, then one line for each claim in dir's file that is not retired, in file order and numbered from 1: the number, ". ", the claim text, " (test: ", its test, ")" and a newline; when there is no such claim it appends "none" and a newline instead.
-
-`apply(dir, answer)` takes the model's answer to that review, updates dir's file and returns how many claims changed or were added. The numbering is the one ask used: claims that are not retired, in file order, from 1. For each line of answer, trimmed, that starts with a number (a "." or ":" right after the number is skipped) followed by a word: when the word starts with "supported" ignoring case, the claim with that number gets one more supporting run; when it starts with "contradicted" ignoring case, it gets one more contradicting run; any other word changes nothing. One answer stands for one run, so a claim gets at most one more run from it: later lines of the same answer with a number that already counted are ignored. A changed claim gets the current time and its state recomputed with state. A line that starts with "NEW:" ignoring case adds a claim: its text is what lies between "NEW:" and " | TEST:" (or the end of the line when " | TEST:" is missing), trimmed, and its test is what follows " | TEST:", trimmed and cut to its first 277 bytes, or "run it again and compare the numbers" when that is missing or empty; the claim is added only when its text is 12 to 277 bytes long, holds no tab, and no claim in the file (retired ones included) has the same text ignoring case; it starts open with no runs for or against and the current time, and only the first NEW line of an answer counts. After the changes, when the file would hold more than 27 claims, retired claims are dropped oldest first (first line first) until 27 are left or no retired claim remains, and then the oldest open claims are dropped the same way. The file is written back atomically with a newline after every line, and only when something changed.
+```amni
+import os;
+import amem.store;
+import amem.sphere;
+import amem.skills;
+import .critic;
+namespace claims;
+fn path(dir const byte[:]) byte[>..] {
+	var p byte[>..] = [];
+	p.append(dir);
+	p.append("/claims.tsv");
+	return p;
+}
+struct Claim { ta int, tb int, sa int, sb int, st int, up int, down int, when int, touched bool, gone bool }
+fn state_code(s const byte[:]) int {
+	if s == "proven" { return 1; }
+	if s == "retired" { return 2; }
+	return 0;
+}
+fn load(dir const byte[:], pool byte[>..]&, cs Claim[>..]&) {
+	let file = path(dir);
+	var old byte[>..] = [];
+	read_file(file[..], old);
+	let lines = split(old[..], '\n');
+	for line in lines {
+		let parts = split(line, '\t');
+		if parts.len != 6 { continue; }
+		let ta = pool.len;
+		let text = store::unesc(parts[0]);
+		pool.append(text);
+		let tb = pool.len;
+		let test = store::unesc(parts[1]);
+		pool.append(test);
+		let sb = pool.len;
+		let up, up_ok = parse_int(parts[3]);
+		let down, down_ok = parse_int(parts[4]);
+		let when, when_ok = parse_int(parts[5]);
+		cs.push(Claim { ta: ta, tb: tb, sa: tb, sb: sb, st: state_code(parts[2]), up: up, down: down, when: when, touched: false, gone: false });
+	}
+}
+fn state(up int, down int) const byte[:] {
+	if down > up { return "retired"; }
+	if up - down >= 2 { return "proven"; }
+	return "open";
+}
+fn show_part(pool const byte[:], cs Claim[:], want int, head const byte[:], tests bool, out byte[>..]&) int {
+	var n = 0;
+	for i in cs.len {
+		let c = cs[cs.len - 1 - i];
+		if c.st != want || n >= 7 { continue; }
+		if n == 0 {
+			out.push('\n');
+			out.append(head);
+			out.push('\n');
+		}
+		out.append("- ");
+		out.append(pool[c.ta..c.tb]);
+		if tests {
+			out.append(" (test: ");
+			out.append(pool[c.sa..c.sb]);
+			out.push(')');
+		}
+		out.push('\n');
+		n++;
+	}
+	return n;
+}
+fn show(dir const byte[:], out byte[>..]&) int {
+	var pool byte[>..] = [];
+	var cs Claim[>..] = [];
+	load(dir, pool, cs);
+	let proven = show_part(pool[..], cs[..], 1, "WHAT YOUR EARLIER RUNS PROVED ABOUT THIS ENVIRONMENT (measured more than once, so use it):", false, out);
+	let open = show_part(pool[..], cs[..], 0, "YOUR IDEAS ABOUT THIS ENVIRONMENT THAT ARE NOT PROVEN YET (when the goal leaves room, plan moves that would confirm or refute one; its test says how):", true, out);
+	return proven + open;
+}
+fn system() const byte[:] {
+	return "You are a player looking back at one finished run to learn how this environment works. EVIDENCE was measured by the harness from the environment's own replies. For each numbered IDEA write one line: its number, a space and one word: supported (numbers in EVIDENCE show it held in this run), contradicted (numbers in EVIDENCE show the opposite) or untested (this run does not show it either way). Be strict: only numbers in EVIDENCE count, never what seems likely, and one run of one action says nothing about a comparison between two actions. After those lines, if EVIDENCE points to something useful that no IDEA covers, add one last line that starts with \"NEW: \", then one plain sentence of at most 25 words with a general idea about this environment that numbers can check (what pays more, what an action costs, what an action needs first; a comparison between two actions is best), then \" | TEST: \" and one sentence of at most 25 words saying what to send and which number to watch in a later run. Name no person. Add no NEW line when nothing new stands out. Write nothing else.";
+}
+fn ask(dir const byte[:], goal const byte[:], facts const byte[:], log const byte[:], out byte[>..]&) {
+	var pool byte[>..] = [];
+	var cs Claim[>..] = [];
+	load(dir, pool, cs);
+	out.append("GOAL: ");
+	out.append(goal);
+	out.append("\nEVIDENCE:\n");
+	out.append(trim(facts));
+	out.append("\nACTIONS AND REPLIES (newest last):\n");
+	out.append(log[max(log.len - 2777, 0)..]);
+	out.append("\nIDEAS:\n");
+	var n = 0;
+	for c in cs {
+		if c.st == 2 { continue; }
+		n++;
+		format(out, n, ". ");
+		out.append(pool[c.ta..c.tb]);
+		out.append(" (test: ");
+		out.append(pool[c.sa..c.sb]);
+		out.append(")\n");
+	}
+	if n == 0 { out.append("none\n"); }
+}
+fn low_byte(c byte) byte {
+	if c >= 'A' && c <= 'Z' { return (c + 32) as byte; }
+	return c;
+}
+fn begins_ci(s const byte[:], p const byte[:]) bool {
+	if s.len < p.len { return false; }
+	for i in p.len {
+		if low_byte(s[i]) != low_byte(p[i]) { return false; }
+	}
+	return true;
+}
+fn mark_at(s const byte[:], mark const byte[:]) int {
+	for i in max(s.len - mark.len + 1, 0) {
+		if s[i..i + mark.len] == mark { return i; }
+	}
+	return -1;
+}
+fn blank(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r';
+}
+fn apply(dir const byte[:], answer const byte[:]) int {
+	var pool byte[>..] = [];
+	var cs Claim[>..] = [];
+	load(dir, pool, cs);
+	var live int[>..] = [];
+	for c, i in cs {
+		if c.st != 2 { live.push(i); }
+	}
+	let now = time() as int;
+	var changed = 0;
+	var seen_new = false;
+	let lines = split(answer, '\n');
+	for raw in lines {
+		let line = trim(raw);
+		if begins_ci(line, "NEW:") {
+			if seen_new { continue; }
+			seen_new = true;
+			let rest = line[4..];
+			let cut = mark_at(rest, " | TEST:");
+			let text = trim(rest[..if cut < 0 { rest.len } else { cut }]);
+			var test = trim(rest[if cut < 0 { rest.len } else { cut + 8 }..]);
+			test = test[..min(test.len, 277)];
+			if test.len == 0 { test = "run it again and compare the numbers"; }
+			if text.len < 12 || text.len > 277 || mark_at(text, "\t") >= 0 { continue; }
+			var known = false;
+			let has_sp = sphere::load();
+			let nw = if has_sp { skills::words(text, true) } else { skills::words("", false) };
+			for c in cs {
+				let old_t = pool[c.ta..c.tb];
+				if old_t.len == text.len && begins_ci(old_t, text) { known = true; break; }
+				if has_sp && nw.len > 0 {
+					let ow = skills::words(old_t, false);
+					if ow.len > 0 && skills::score(nw, ow) >= 0.72 { known = true; break; }
+				}
+			}
+			if known { continue; }
+			let ta = pool.len;
+			pool.append(text);
+			let tb = pool.len;
+			pool.append(test);
+			let sb = pool.len;
+			cs.push(Claim { ta: ta, tb: tb, sa: tb, sb: sb, st: 0, up: 0, down: 0, when: now, touched: false, gone: false });
+			changed++;
+			continue;
+		}
+		var n = 0;
+		while n < line.len && line[n] >= '0' && line[n] <= '9' { n++; }
+		if n == 0 { continue; }
+		let num, ok = parse_int(line[..n]);
+		if !ok || num < 1 || num > live.len { continue; }
+		var from = n;
+		if from < line.len && (line[from] == '.' || line[from] == ':') { from++; }
+		while from < line.len && blank(line[from]) { from++; }
+		var to = from;
+		while to < line.len && !blank(line[to]) { to++; }
+		let word = line[from..to];
+		let yes = begins_ci(word, "supported");
+		let no = begins_ci(word, "contradicted");
+		if !yes && !no { continue; }
+		let at = live[num - 1];
+		if cs[at].touched { continue; }
+		if yes { cs[at].up += 1; } else { cs[at].down += 1; }
+		cs[at].when = now;
+		cs[at].st = state_code(state(cs[at].up, cs[at].down));
+		if !cs[at].touched {
+			cs[at].touched = true;
+			changed++;
+		}
+	}
+	if changed == 0 { return 0; }
+	var total = cs.len;
+	for &c in cs {
+		if total > 27 && c.st == 2 {
+			c.gone = true;
+			total--;
+		}
+	}
+	for &c in cs {
+		if total > 27 && c.st == 0 {
+			c.gone = true;
+			total--;
+		}
+	}
+	var data byte[>..] = [];
+	for c in cs {
+		if c.gone { continue; }
+		store::esc(data, pool[c.ta..c.tb]);
+		data.push('\t');
+		store::esc(data, pool[c.sa..c.sb]);
+		data.push('\t');
+		data.append(if c.st == 2 { "retired" } else if c.st == 1 { "proven" } else { "open" });
+		format(data, "\t", c.up, "\t", c.down, "\t", c.when, "\n");
+	}
+	let file = path(dir);
+	critic::save(file[..], data[..]);
+	return changed;
+}
+```

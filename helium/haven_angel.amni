@@ -10,6 +10,7 @@ import amem.store;
 import amem.dream;
 import amem.skills;
 import env.critic;
+import env.tmap;
 import asimov_gf17;
 fn read_env_key(env_buf const byte[:], key const byte[:], out byte[>..]&) bool {
 	out.clear();
@@ -550,6 +551,9 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	}
 	var skl byte[>..] = []; var rkeys byte[>..] = [];
 	if skills::recall(md, sctx, q, skl, rkeys) > 0 { convo.append("WHAT YOU LEARNED ON SIMILAR TASKS (steps that worked and mistakes to avoid; run the steps again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
+	var ctdir byte[>..] = []; ctdir.append(md); ctdir.append("/tmap");
+	var ctlut byte[>..] = [];
+	if tmap::chat_recall(ctdir[..], q, ctlut) > 0 { convo.append(ctlut); print(bot_name, " [tmap chat recall]\n", ctlut); flush_stdout(); }
 	if game { var lr byte[>..] = []; env_last(a, bot_name, lr); if lr.len > 0 { convo.append(lr); } }
 	var did byte[>..] = []; var dsrc byte[>..] = []; var aend byte[>..] = []; var alog byte[>..] = [];
 	var lurl byte[>..] = [];
@@ -761,6 +765,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		print(bot_name, " [lesson test: retry graded ", if g2.len > 0 { g2[..] } else { "nothing" }, if lok { ", kept" } else { ", dropped" }, " draft=", cut(d2, 140), "]"); flush_stdout();
 	}
 	if lok { let _ = skills::learn(md, sctx, q, les, wrong, "env:critic", "pitfall", lk); }
+	var cpath byte[>..] = []; if did.len > 0 { cpath.append(trim(did)); } else if tools_log.len > 0 { cpath.append(cut(trim(tools_log), 180)); } else { cpath.append("direct_reply"); }
+	if !game || won { tmap::chat_learn(ctdir[..], q, cpath[..], if lok { les[..] } else if !won { wrong[..] } else { "" }, won); }
 	var hk byte[>..] = []; hk.append(rkeys); hk.append(lk); critic::hold(md, speaker, sctx, q, out, hk);
 	if !env_live(a) { return true; }
 	var dconvo byte[>..] = [];
