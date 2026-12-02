@@ -194,7 +194,7 @@ fn gm_facts(t const byte[:], out byte[>..]&) {
 }
 fn gm_kind(pl const byte[:], fa const byte[:]) const byte[:] {
 	if trim(pl).len == 0 { return "none"; }
-	if starts_with(pl, "[LOD0 ") || starts_with(pl, "[LOD1 ") || starts_with(pl, "[LOD2 ") || starts_with(pl, "[LOD3 ") || starts_with(pl, "[vision ") || starts_with(pl, "[visual LUT hit ") { return "ok"; }
+	if starts_with(pl, "[LOD0 ") || starts_with(pl, "[LOD1 ") || starts_with(pl, "[LOD2 ") || starts_with(pl, "[LOD3 ") || starts_with(pl, "[bind ") || starts_with(pl, "[vision ") || starts_with(pl, "[visual LUT hit ") { return "ok"; }
 	if contains_ci(fa, "e wait=") { return "wait"; }
 	var nl = 0;
 	for c in trim(pl) { if c == '\n' { nl++; } }

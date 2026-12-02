@@ -3,7 +3,7 @@ import json;
 import net.http;
 import amem.store;
 namespace gui;
-let GUI_HELP = "GUI ACTIONS: look | click x y | rclick x y | dclick x y | key name | hold name ms | type text | scroll up|down n";
+let GUI_HELP = "GUI ACTIONS: look | click x y|center | rclick x y | dclick x y | key name | hold name ms | type text | scroll up|down n | bind name action | unbind name | binds";
 fn low(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
 fn eq_ci_s(a const byte[:], b const byte[:]) bool {
 	if a.len != b.len { return false; }
@@ -120,7 +120,112 @@ fn is_gui_verb(cmd const byte[:]) bool {
 	if c.len == 0 { return false; }
 	var e = 0; while e < c.len && c[e] != ' ' { e++; }
 	let v = c[..e];
-	eq_ci_s(v, "look") || eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") || eq_ci_s(v, "key") || eq_ci_s(v, "hold") || eq_ci_s(v, "type") || eq_ci_s(v, "scroll")
+	if eq_ci_s(v, "look") || eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") || eq_ci_s(v, "key") || eq_ci_s(v, "hold") || eq_ci_s(v, "type") || eq_ci_s(v, "scroll") || eq_ci_s(v, "bind") || eq_ci_s(v, "unbind") || eq_ci_s(v, "binds") {
+		return true;
+	}
+	e == c.len && keycode(v) >= 0
+}
+fn binds_path(dir const byte[:]) byte[>..] {
+	var p byte[>..] = [];
+	p.append(dir);
+	p.append("/gui_binds.tsv");
+	p
+}
+fn bind_get(dir const byte[:], name const byte[:], out byte[>..]&) bool {
+	let n = trim(name);
+	if dir.len == 0 || n.len == 0 { return false; }
+	let p = binds_path(dir);
+	var raw byte[>..] = [];
+	read_file(p[..], raw);
+	let lines = split(raw[..], '\n');
+	for l in lines {
+		let f = split(l, '\t');
+		if f.len < 2 { continue; }
+		if eq_ci_s(trim(f[0]), n) {
+			let u = store::unesc(f[1]);
+			out.append(u[..]);
+			return out.len > 0;
+		}
+	}
+	false
+}
+fn bind_set(dir const byte[:], name const byte[:], action const byte[:]) bool {
+	let n = trim(name);
+	let a = trim(action);
+	if dir.len == 0 || n.len == 0 || a.len == 0 || n.len > 48 || a.len > 180 { return false; }
+	if eq_ci_s(n, "bind") || eq_ci_s(n, "unbind") || eq_ci_s(n, "binds") { return false; }
+	make_dir(dir);
+	let p = binds_path(dir);
+	var raw byte[>..] = [];
+	read_file(p[..], raw);
+	var out byte[>..] = [];
+	var replaced = false;
+	var kept = 0;
+	let lines = split(raw[..], '\n');
+	for l in lines {
+		let f = split(l, '\t');
+		if f.len < 2 { continue; }
+		if eq_ci_s(trim(f[0]), n) {
+			if !replaced {
+				out.append(n); out.push('\t');
+				store::esc(out, a);
+				out.push('\n');
+				replaced = true;
+				kept++;
+			}
+		} else if kept < 64 {
+			out.append(l); out.push('\n');
+			kept++;
+		}
+	}
+	if !replaced {
+		out.append(n); out.push('\t');
+		store::esc(out, a);
+		out.push('\n');
+	}
+	write_file(p[..], out[..]);
+	true
+}
+fn bind_del(dir const byte[:], name const byte[:]) bool {
+	let n = trim(name);
+	if dir.len == 0 || n.len == 0 { return false; }
+	let p = binds_path(dir);
+	var raw byte[>..] = [];
+	read_file(p[..], raw);
+	var out byte[>..] = [];
+	var removed = false;
+	let lines = split(raw[..], '\n');
+	for l in lines {
+		let f = split(l, '\t');
+		if f.len < 2 { continue; }
+		if eq_ci_s(trim(f[0]), n) {
+			removed = true;
+		} else {
+			out.append(l); out.push('\n');
+		}
+	}
+	if removed { write_file(p[..], out[..]); }
+	removed
+}
+fn bind_list(dir const byte[:], out byte[>..]&) int {
+	if dir.len == 0 { return 0; }
+	let p = binds_path(dir);
+	var raw byte[>..] = [];
+	read_file(p[..], raw);
+	var n = 0;
+	let lines = split(raw[..], '\n');
+	for l in lines {
+		let f = split(l, '\t');
+		if f.len < 2 { continue; }
+		if n > 0 { out.append(" | "); }
+		out.append(trim(f[0]));
+		out.push('=');
+		let u = store::unesc(f[1]);
+		out.append(u[..]);
+		n++;
+		if n >= 12 { break; }
+	}
+	n
 }
 fn yd_prefix(out byte[>..]&) {
 	var sock byte[>..] = [];
@@ -132,7 +237,7 @@ fn yd_prefix(out byte[>..]&) {
 	out.append(sock[..]);
 	out.append("' ydotool ");
 }
-fn exec_action(cmd const byte[:], dry bool, status byte[>..]&) bool {
+fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 	let c = trim(cmd);
 	if c.len == 0 { status.append("empty gui action"); return false; }
 	let toks = split(c, ' ');
@@ -142,18 +247,28 @@ fn exec_action(cmd const byte[:], dry bool, status byte[>..]&) bool {
 	var yd byte[>..] = [];
 	yd_prefix(yd);
 	if eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") {
-		if toks.len < 3 { status.append("click needs x y"); return false; }
-		let x, okx = parse_int(toks[1]);
-		let y, oky = parse_int(toks[2]);
-		if !okx || !oky || x < 0 || y < 0 || x > 7680 || y > 4320 { status.append("invalid click coords"); return false; }
+		var x = 960; var y = 540;
+		if toks.len == 2 && eq_ci_s(toks[1], "center") {
+			x = 960; y = 540;
+		} else {
+			if toks.len < 3 { status.append("click needs x y or center"); return false; }
+			let px, okx = parse_int(toks[1]);
+			let py, oky = parse_int(toks[2]);
+			if !okx || !oky || px < 0 || py < 0 || px > 7680 || py > 4320 { status.append("invalid click coords"); return false; }
+			x = px; y = py;
+		}
 		var sh byte[>..] = [];
 		format(sh, yd, "mousemove --absolute -x ", x, " -y ", y, " && ", yd, "click ", if eq_ci_s(v, "rclick") { "0xC1" } else if eq_ci_s(v, "dclick") { "-r 2 0xC0" } else { "0xC0" });
 		status.append(if dry { sh[..] } else { "clicked" });
 		return if dry { true } else { run_command(sh[..]) == 0 };
 	}
-	if eq_ci_s(v, "key") || eq_ci_s(v, "hold") {
-		if toks.len < 2 { status.append("key needs name"); return false; }
-		let kc = keycode(toks[1]);
+	if eq_ci_s(v, "key") || eq_ci_s(v, "hold") || (toks.len == 1 && keycode(v) >= 0) {
+		let is_bare = !eq_ci_s(v, "key") && !eq_ci_s(v, "hold");
+		let kname = if is_bare { v } else {
+			if toks.len < 2 { status.append("key needs name"); return false; }
+			toks[1]
+		};
+		let kc = keycode(kname);
 		if kc < 0 { status.append("unsupported or blocked key"); return false; }
 		var ms = 40;
 		if eq_ci_s(v, "hold") {
@@ -197,6 +312,23 @@ fn exec_action(cmd const byte[:], dry bool, status byte[>..]&) bool {
 	}
 	status.append("unknown gui action");
 	false
+}
+fn exec_action(cmd const byte[:], dry bool, status byte[>..]&) bool {
+	let parts = split(cmd, ';');
+	var ran = 0;
+	for p in parts {
+		let s = trim(p);
+		if s.len == 0 { continue; }
+		if ran >= 4 { break; }
+		if ran > 0 {
+			if !dry { sleep(0.08); }
+			status.append("; ");
+		}
+		if !exec_single(s, dry, status) { return false; }
+		ran++;
+	}
+	if ran == 0 { status.append("empty gui action"); return false; }
+	true
 }
 fn lut_path(dir const byte[:]) byte[>..] {
 	var p byte[>..] = [];
@@ -395,18 +527,78 @@ fn describe_vision(jpg_path const byte[:], app const byte[:], out byte[>..]&) bo
 	body.append(". Do not guess unrelated game titles. Reply in 4 concise lines: APP: <actual window title>, HUD: <exact numbers/counters printed on screen verbatim, or none>, CONTROLS: <visible buttons/prompts/keys>, SCENE: <1-sentence factual description of player position, objects, paths, and obstacles>.\"}]}]}");
 	post_vision(vurl[..], body[..], 25, out)
 }
+fn append_help_and_binds(dir const byte[:], obs byte[>..]&) {
+	obs.push('\n');
+	obs.append(GUI_HELP);
+	var bl byte[>..] = [];
+	if bind_list(dir, bl) > 0 {
+		obs.append("\nLEARNED BINDS: ");
+		obs.append(bl[..]);
+	}
+}
 fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>..]&, prev_gray byte[>..]&, obs byte[>..]&) bool {
 	var dry_v byte[>..] = [];
 	let dry = env("AMI_GUI_DRY", dry_v) && dry_v == "1";
-	var st byte[>..] = [];
-	if !exec_action(cmd, dry, st) {
-		obs.append("(gui action failed: ");
-		obs.append(st[..]);
-		obs.append(")\n");
-		obs.append(GUI_HELP);
+	let raw_c = trim(cmd);
+	let toks = split(raw_c, ' ');
+	if toks.len > 0 && eq_ci_s(toks[0], "binds") {
+		var bl byte[>..] = [];
+		let n = bind_list(dir, bl);
+		obs.append("[LOD3 binds] ");
+		if n == 0 { obs.append("(none yet — use: bind name action)"); } else { obs.append(bl[..]); }
+		append_help_and_binds(dir, obs);
 		return true;
 	}
-	if !eq_ci_s(trim(cmd), "look") && !dry { sleep(0.18); }
+	if toks.len > 0 && eq_ci_s(toks[0], "unbind") {
+		if toks.len < 2 {
+			obs.append("(gui action failed: unbind needs name)");
+		} else if bind_del(dir, toks[1]) {
+			obs.append("[LOD3 bind] removed ");
+			obs.append(toks[1]);
+		} else {
+			obs.append("(gui action failed: bind not found)");
+		}
+		append_help_and_binds(dir, obs);
+		return true;
+	}
+	if toks.len > 0 && eq_ci_s(toks[0], "bind") {
+		if toks.len < 3 {
+			obs.append("(gui action failed: bind needs name action)");
+			append_help_and_binds(dir, obs);
+			return true;
+		}
+		let bname = toks[1];
+		var pos = 4;
+		while pos < raw_c.len && raw_c[pos] == ' ' { pos++; }
+		pos += bname.len;
+		while pos < raw_c.len && raw_c[pos] == ' ' { pos++; }
+		let bval = if pos < raw_c.len { trim(raw_c[pos..]) } else { "" };
+		var chk byte[>..] = [];
+		if !exec_action(bval, true, chk) || !bind_set(dir, bname, bval) {
+			obs.append("(gui action failed: invalid bind action: ");
+			obs.append(chk[..]);
+			obs.append(")");
+		} else {
+			obs.append("[LOD3 bind] saved ");
+			obs.append(bname);
+			obs.append(" = ");
+			obs.append(bval);
+		}
+		append_help_and_binds(dir, obs);
+		return true;
+	}
+	var eff byte[>..] = [];
+	let from_bind = bind_get(dir, raw_c, eff);
+	if !from_bind { eff.append(raw_c); }
+	var st byte[>..] = [];
+	if !exec_action(eff[..], dry, st) {
+		obs.append("(gui action failed: ");
+		obs.append(st[..]);
+		obs.append(")");
+		append_help_and_binds(dir, obs);
+		return true;
+	}
+	if !eq_ci_s(eff[..], "look") && !dry { sleep(0.18); }
 	let tag = time_ns();
 	let jpg = str("/tmp/amni-gui-frame-", tag, ".jpg");
 	let fjpg = str("/tmp/amni-gui-fast-", tag, ".jpg");
@@ -420,12 +612,19 @@ fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>
 	}
 	var hud_d = 255; var view_d = 255;
 	let has_prev = region_diff(prev_gray[..], ng[..], hud_d, view_d);
-	let same = !eq_ci_s(trim(cmd), "look") && prev_hash.len == 16 && hamming(prev_hash[..], nh[..]) <= 3 && view_d < 6 && hud_d < 6;
+	let same = !eq_ci_s(eff[..], "look") && prev_hash.len == 16 && hamming(prev_hash[..], nh[..]) <= 3 && view_d < 6 && hud_d < 6;
 	prev_hash.clear(); prev_hash.append(nh[..]);
 	prev_gray.clear(); prev_gray.append(ng[..]);
+	if from_bind {
+		obs.append("[bind ");
+		obs.append(raw_c);
+		obs.append("->");
+		obs.append(eff[..]);
+		obs.append("] ");
+	}
 	if same {
 		obs.append("(screen unchanged after ");
-		obs.append(trim(cmd));
+		obs.append(raw_c);
 		obs.append(") ");
 	}
 	var desc byte[>..] = [];
@@ -438,10 +637,10 @@ fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>
 		obs.append("]\n");
 		obs.append(desc[..]);
 	} else {
-		var use_lod0 = need_lod0(cmd, has_prev, same, hud_d, view_d);
+		var use_lod0 = need_lod0(eff[..], has_prev, same, hud_d, view_d);
 		if !use_lod0 {
 			var fdesc byte[>..] = [];
-			if describe_fast(fjpg[..], app, trim(cmd), fdesc) && !lod1_confused(fdesc[..]) {
+			if describe_fast(fjpg[..], app, raw_c, fdesc) && !lod1_confused(fdesc[..]) {
 				obs.append("[LOD1 fast h=");
 				obs.append(nh[..]);
 				format(obs, " hud_d=", hud_d, " view_d=", view_d, "]\n");
@@ -466,7 +665,6 @@ fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>
 	}
 	delete_file(jpg[..]);
 	delete_file(fjpg[..]);
-	obs.push('\n');
-	obs.append(GUI_HELP);
+	append_help_and_binds(dir, obs);
 	true
 }
