@@ -65,5 +65,20 @@ fn main() {
 	check::ok("lod1 clear stays lod1", !gui::lod1_confused("Character walked forward along green forest path, path ahead is clear."));
 	check::ok("lod1 unsure escalates lod0", gui::lod1_confused("UNSURE about the small counter text in top left."));
 	check::ok("lod1 dialog escalates lod0", gui::lod1_confused("A popup dialog appeared in the center."));
+	st.clear();
+	check::ok("dry click center", gui::exec_action("click center", true, st) && find(st[..], "-x 960 -y 540") >= 0);
+	st.clear();
+	check::ok("dry bare key Space", gui::is_gui_verb("Space") && gui::exec_action("Space", true, st) && find(st[..], "57:1 57:0") >= 0);
+	st.clear();
+	check::ok("dry chained macro", gui::exec_action("w; space", true, st) && find(st[..], "17:1 17:0") >= 0 && find(st[..], "57:1 57:0") >= 0);
+	check::ok("bind add", gui::bind_set(d[..], "start", "click center"));
+	var bv byte[>..] = [];
+	check::ok("bind get", gui::bind_get(d[..], "START", bv) && bv == "click center");
+	check::ok("bind overwrite", gui::bind_set(d[..], "start", "key space; hold w 400"));
+	bv.clear();
+	check::ok("bind updated", gui::bind_get(d[..], "start", bv) && bv == "key space; hold w 400");
+	var bl byte[>..] = [];
+	check::ok("bind list", gui::bind_list(d[..], bl) == 1 && find(bl[..], "start=key space; hold w 400") >= 0);
+	check::ok("bind unbind", gui::bind_del(d[..], "start") && !gui::bind_get(d[..], "start", bv));
 	check::done("gui");
 }

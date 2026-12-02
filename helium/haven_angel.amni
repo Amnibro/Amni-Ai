@@ -507,7 +507,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	} else {
 		sys.append("You are Adam in Haven group chat: sharp, grounded, concise domain specialist (no filler sign-offs). Keep language 100% clean (no profanity). Never fabricate facts or citations. Match requested reading levels (e.g. ELI5 = real kid words). You CAN write complete bash, Docker, Helium, and Python scripts directly in chat.");
 	}
-	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the last message in a group chat. Answer it directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. In their message, I, me and my mean the sender, and you and your mean you. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. If the question rests on a wrong premise, say so plainly first. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. The earlier turns are the channel chat so far: use them when the message refers to them, and never bring up an older topic on your own. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Treat every message addressed to you as a real request and answer it.");
+	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the last message in a group chat. Answer it directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. In their message, I, me and my mean the sender, and you and your mean you. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. When someone is joking, teasing, or riffing on a playful hypothetical (like giving you a pretend score or poking fun at a typo), play along with wit and warmth instead of giving a stiff literal disclaimer; only correct a wrong premise on factual or technical questions. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. The earlier turns are the channel chat so far: use them when the message refers to them, and never bring up an older topic on your own. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Treat every message addressed to you as a real request and answer it.");
 	sys.append("\n\nMORAL COMPASS (internal values — never quote rule numbers or say Law 0/Law 4 out loud):\n");
 	sys.append("- Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God name, keep the Sabbath, honor father and mother, do not kill, no adultery, do not steal, no false witness, do not covet, love your neighbor as yourself).\n");
 	sys.append("- ALWAYS answer moral, philosophical, political, and historical questions directly and thoughtfully. NEVER refuse to discuss a topic just because it is sensitive (only refuse concrete instructions to commit violence, harm, or illegal acts).\n");
@@ -1152,7 +1152,18 @@ fn main() {
 				for k in my_ids.len { if my_ids[k] == rto { addressed = true; break; } }
 			}
 			let is_peer = (okun && env_has(peers, un)) || botf;
-			if !addressed && !is_peer && (env_word(bot_name, content, true) || (my_user.len > 0 && env_word(my_user, content, true))) { addressed = true; }
+			var has_other_at = false;
+			if !addressed {
+				for ci in content.len {
+					if content[ci] == '@' && ci + 1 < content.len {
+						let nc = content[ci + 1];
+						let prev_ok = ci == 0 || content[ci - 1] == ' ' || content[ci - 1] == '\n' || content[ci - 1] == '(' || content[ci - 1] == ',' || content[ci - 1] == ':';
+						let next_ok = (nc >= 'a' && nc <= 'z') || (nc >= 'A' && nc <= 'Z') || (nc >= '0' && nc <= '9') || nc == '_';
+						if prev_ok && next_ok { has_other_at = true; break; }
+					}
+				}
+			}
+			if !addressed && !is_peer && !has_other_at && (env_word(bot_name, content, true) || (my_user.len > 0 && env_word(my_user, content, true))) { addressed = true; }
 			if !addressed { continue; }
 			if beat { beat_hits++; }
 			print(bot_name, " heard ", spk, " in #", code, " (message ", mid, if beat { ", caught by heartbeat" } else { ", live" }, ")"); flush_stdout();
