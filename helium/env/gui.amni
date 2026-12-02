@@ -720,6 +720,22 @@ fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>
 			}
 		}
 	}
+	var tdir byte[>..] = [];
+	if env("AMI_GUI_TRACE_DIR", tdir) && tdir.len > 0 {
+		make_dir(tdir[..]);
+		let dst = str(tdir, "/frame_", tag, ".jpg");
+		var fraw byte[>..] = [];
+		if read_file(jpg[..], fraw) && fraw.len > 0 { write_file(dst[..], fraw[..]); }
+		let tpath = str(tdir, "/trace.tsv");
+		var traw byte[>..] = [];
+		read_file(tpath[..], traw);
+		format(traw, tag, "\t");
+		store::esc(traw, raw_c);
+		format(traw, "\t", hud_d, "\t", view_d, "\t");
+		store::esc(traw, obs[..]);
+		traw.push('\n');
+		write_file(tpath[..], traw[..]);
+	}
 	delete_file(jpg[..]);
 	delete_file(fjpg[..]);
 	append_help_and_binds(dir, obs);
