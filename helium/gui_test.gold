@@ -57,6 +57,18 @@ fn main() {
 	check::ok("lut fuzzy hit d=1", gui::lut_find(d[..], "0123456789abcdee", 6, o) == 1 && find(o[..], "amni-game") >= 0);
 	o.clear();
 	check::ok("lut distant miss", gui::lut_find(d[..], "fedcba9876543210", 6, o) == -1);
+	var hd = 0; var vd = 0;
+	check::ok("lod2 region_diff same", gui::region_diff(g1[..], g1[..], hd, vd) && hd == 0 && vd == 0);
+	var g3 byte[>..] = [];
+	for i in 72 { g3.push(g1[i]); }
+	for col in 9 { g3[3 * 9 + col] = (g3[3 * 9 + col] + 25) as byte; }
+	check::ok("lod2 motion only stays lod1", gui::region_diff(g1[..], g3[..], hd, vd) && hd == 0 && vd > 0 && !gui::need_lod0("hold w 500", true, false, hd, vd));
+	check::ok("lod2 hud change escalates lod0", gui::need_lod0("hold w 500", true, false, 15, 8));
+	check::ok("lod2 major cut escalates lod0", gui::need_lod0("hold w 500", true, false, 2, 45));
+	check::ok("lod2 look escalates lod0", gui::need_lod0("look", true, false, 0, 0));
+	check::ok("lod1 clear stays lod1", !gui::lod1_confused("Character walked forward along green forest path, path ahead is clear."));
+	check::ok("lod1 unsure escalates lod0", gui::lod1_confused("UNSURE about the small counter text in top left."));
+	check::ok("lod1 dialog escalates lod0", gui::lod1_confused("A popup dialog appeared in the center."));
 	check::done("gui");
 }
 ```
