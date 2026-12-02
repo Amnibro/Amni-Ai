@@ -7,7 +7,7 @@ import json;
 import net.http;
 import amem.store;
 namespace gui;
-let GUI_HELP = "GUI ACTIONS: look | click <x> <y> | rclick <x> <y> | dclick <x> <y> | key <name> | hold <name> <ms> | type <text> | scroll <up|down> <n>";
+let GUI_HELP = "GUI ACTIONS: look | click x y | rclick x y | dclick x y | key name | hold name ms | type text | scroll up|down n";
 fn low(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
 fn eq_ci_s(a const byte[:], b const byte[:]) bool {
 	if a.len != b.len { return false; }
@@ -300,7 +300,7 @@ fn capture(jpg_path const byte[:], hash_out byte[>..]&) bool {
 	delete_file(raw[..]);
 	dhash(gbuf[..], hash_out)
 }
-fn describe_vision(jpg_path const byte[:], out byte[>..]&) bool {
+fn describe_vision(jpg_path const byte[:], app const byte[:], out byte[>..]&) bool {
 	var jpg byte[>..] = [];
 	if !read_file(jpg_path, jpg) || jpg.len == 0 { return false; }
 	var b64 byte[>..] = [];
@@ -313,9 +313,11 @@ fn describe_vision(jpg_path const byte[:], out byte[>..]&) bool {
 	while vurl.len > 0 && vurl[vurl.len - 1] == '/' { vurl.pop(); }
 	vurl.append("/v1/chat/completions");
 	var body byte[>..] = [];
-	body.append("{\"model\":\"ami-vision\",\"temperature\":0.1,\"max_tokens\":220,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
+	body.append("{\"model\":\"ami-vision\",\"temperature\":0.1,\"max_tokens\":220,\"chat_template_kwargs\":{\"enable_thinking\":false},\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
 	body.append(b64[..]);
-	body.append("\"}},{\"type\":\"text\",\"text\":\"Describe this GUI/game screen concisely in 4 short lines: APP: <name>, STATE: <visible numbers/meters/score>, CONTROLS: <buttons/menus/keys>, SCENE: <what is happening and any obstacle>.\"}]}]}");
+	body.append("\"}},{\"type\":\"text\",\"text\":\"This window is ");
+	body.append(app);
+	body.append(". Do not guess unrelated game titles. Reply in 4 concise lines: APP: <actual window title>, HUD: <exact numbers/counters printed on screen verbatim, or none>, CONTROLS: <visible buttons/prompts/keys>, SCENE: <1-sentence factual description of player position, objects, paths, and obstacles>.\"}]}]}");
 	let tag = time_ns();
 	let reqf = str("/tmp/amni-gui-req-", tag, ".json");
 	let resf = str("/tmp/amni-gui-res-", tag, ".json");
@@ -376,7 +378,7 @@ fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>
 		obs.append("]\n");
 		obs.append(desc[..]);
 	} else {
-		if describe_vision(jpg[..], desc) {
+		if describe_vision(jpg[..], app, desc) {
 			lut_put(dir, nh[..], app, desc[..]);
 			obs.append("[vision h=");
 			obs.append(nh[..]);
