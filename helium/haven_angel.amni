@@ -11,6 +11,7 @@ import amem.dream;
 import amem.skills;
 import env.critic;
 import env.tmap;
+import env.gui;
 import asimov_gf17;
 fn read_env_key(env_buf const byte[:], key const byte[:], out byte[>..]&) bool {
 	out.clear();
@@ -909,6 +910,26 @@ fn main() {
 	for x, i in av { if i == 1 && x == "--selftest" { exit(if env_selftest("helium/env/fixtures.jsonl") { 0 } else { 1 }); } }
 	env_selftest("helium/env/fixtures.jsonl");
 	for x, i in av { if i == 1 && x == "--replay" { for y, j in av { if j == 2 { replay(y, bot_name, facts, llm_url, env_url, llm_base); } } return; } }
+	for x, i in av {
+		if i == 1 && x == "--gui" {
+			var gapp byte[>..] = []; var ggoal byte[>..] = [];
+			for y, j in av { if j == 2 { gapp.append(y); } else if j >= 3 { if ggoal.len > 0 { ggoal.push(' '); } ggoal.append(y); } }
+			if gapp.len == 0 { gapp.append("desktop"); }
+			if ggoal.len == 0 { ggoal.append("look at the screen and explore the visible controls"); }
+			var gdir byte[>..] = [];
+			if !env("AMI_GAMES_DIR", gdir) || gdir.len == 0 { gdir.clear(); env("HOME", gdir); gdir.append("/.local/share/"); for c in bot_name { gdir.push(low(c)); } gdir.append("/games"); }
+			make_dir(gdir); gdir.push('/'); gdir.append(gapp);
+			make_dir(gdir);
+			var sc = Screen { display: ":1", app: "", dir: "", hash: [] };
+			sc.app.append(cut(gapp, 63)); sc.dir.append(cut(gdir, 255));
+			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [], facts: [] };
+			env_run(sc, ggoal[..], "owner", "", gui::GUI_HELP, bot_name, true, env_url, r);
+			var rpt byte[>..] = []; env_report(r, ggoal[..], env_url, rpt);
+			print("GUI RUN app=", gapp, " sent=", r.sent, " end=", r.end, " secs=", r.secs);
+			if rpt.len > 0 { print("REPORT: ", rpt); }
+			return;
+		}
+	}
 	var bdir byte[>..] = []; env("HOME", bdir); bdir.append("/.local/share/");
 	for c in bot_name { bdir.push(low(c)); }
 	var obuf byte[>..] = []; var opath byte[>..] = []; opath.append(bdir); opath.append("/owner.json");

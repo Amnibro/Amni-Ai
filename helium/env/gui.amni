@@ -1,0 +1,391 @@
+import os;
+import json;
+import net.http;
+import amem.store;
+namespace gui;
+let GUI_HELP = "GUI ACTIONS: look | click <x> <y> | rclick <x> <y> | dclick <x> <y> | key <name> | hold <name> <ms> | type <text> | scroll <up|down> <n>";
+fn low(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn eq_ci_s(a const byte[:], b const byte[:]) bool {
+	if a.len != b.len { return false; }
+	for i in a.len { if low(a[i]) != low(b[i]) { return false; } }
+	true
+}
+fn hex_char(v int) byte { if v < 10 { ('0' + v) as byte } else { ('a' + v - 10) as byte } }
+fn hex_val(c byte) int {
+	if c >= '0' && c <= '9' { (c - '0') as int }
+	else if c >= 'a' && c <= 'f' { (c - 'a' + 10) as int }
+	else if c >= 'A' && c <= 'F' { (c - 'A' + 10) as int }
+	else { -1 }
+}
+fn pop4(n int) int {
+	var c = 0; var x = n;
+	while x > 0 { c += x & 1; x = x >> 1; }
+	c
+}
+fn dhash(gray72 const byte[:], out byte[>..]&) bool {
+	if gray72.len < 72 { return false; }
+	for nib in 16 {
+		var v = 0;
+		for bit in 4 {
+			let idx = nib * 4 + bit;
+			let row = idx / 8;
+			let col = idx % 8;
+			let p0 = gray72[row * 9 + col] as int;
+			let p1 = gray72[row * 9 + col + 1] as int;
+			if p0 > p1 { v = v | (1 << (3 - bit)); }
+		}
+		out.push(hex_char(v));
+	}
+	true
+}
+fn hamming(a const byte[:], b const byte[:]) int {
+	if a.len != 16 || b.len != 16 { return 64; }
+	var d = 0;
+	for i in 16 {
+		let va = hex_val(a[i]);
+		let vb = hex_val(b[i]);
+		if va < 0 || vb < 0 { return 64; }
+		d += pop4(va ^ vb);
+	}
+	d
+}
+fn b64_encode(src const byte[:], out byte[>..]&) {
+	let tab = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	var i = 0;
+	while i < src.len {
+		let b0 = src[i] as int;
+		let has1 = i + 1 < src.len;
+		let has2 = i + 2 < src.len;
+		let b1 = if has1 { src[i + 1] as int } else { 0 };
+		let b2 = if has2 { src[i + 2] as int } else { 0 };
+		let t = (b0 << 16) | (b1 << 8) | b2;
+		out.push(tab[(t >> 18) & 63]);
+		out.push(tab[(t >> 12) & 63]);
+		out.push(if has1 { tab[(t >> 6) & 63] } else { '=' });
+		out.push(if has2 { tab[t & 63] } else { '=' });
+		i += 3;
+	}
+}
+fn keycode(name const byte[:]) int {
+	let n = trim(name);
+	if eq_ci_s(n, "esc") || eq_ci_s(n, "escape") { return 1; }
+	if eq_ci_s(n, "1") { return 2; }
+	if eq_ci_s(n, "2") { return 3; }
+	if eq_ci_s(n, "3") { return 4; }
+	if eq_ci_s(n, "4") { return 5; }
+	if eq_ci_s(n, "5") { return 6; }
+	if eq_ci_s(n, "6") { return 7; }
+	if eq_ci_s(n, "7") { return 8; }
+	if eq_ci_s(n, "8") { return 9; }
+	if eq_ci_s(n, "9") { return 10; }
+	if eq_ci_s(n, "0") { return 11; }
+	if eq_ci_s(n, "backspace") { return 14; }
+	if eq_ci_s(n, "tab") { return 15; }
+	if eq_ci_s(n, "q") { return 16; }
+	if eq_ci_s(n, "w") { return 17; }
+	if eq_ci_s(n, "e") { return 18; }
+	if eq_ci_s(n, "r") { return 19; }
+	if eq_ci_s(n, "t") { return 20; }
+	if eq_ci_s(n, "y") { return 21; }
+	if eq_ci_s(n, "u") { return 22; }
+	if eq_ci_s(n, "i") { return 23; }
+	if eq_ci_s(n, "o") { return 24; }
+	if eq_ci_s(n, "p") { return 25; }
+	if eq_ci_s(n, "enter") || eq_ci_s(n, "return") { return 28; }
+	if eq_ci_s(n, "a") { return 30; }
+	if eq_ci_s(n, "s") { return 31; }
+	if eq_ci_s(n, "d") { return 32; }
+	if eq_ci_s(n, "f") { return 33; }
+	if eq_ci_s(n, "g") { return 34; }
+	if eq_ci_s(n, "h") { return 35; }
+	if eq_ci_s(n, "j") { return 36; }
+	if eq_ci_s(n, "k") { return 37; }
+	if eq_ci_s(n, "l") { return 38; }
+	if eq_ci_s(n, "z") { return 44; }
+	if eq_ci_s(n, "x") { return 45; }
+	if eq_ci_s(n, "c") { return 46; }
+	if eq_ci_s(n, "v") { return 47; }
+	if eq_ci_s(n, "b") { return 48; }
+	if eq_ci_s(n, "n") { return 49; }
+	if eq_ci_s(n, "m") { return 50; }
+	if eq_ci_s(n, "space") { return 57; }
+	if eq_ci_s(n, "up") { return 103; }
+	if eq_ci_s(n, "left") { return 105; }
+	if eq_ci_s(n, "right") { return 106; }
+	if eq_ci_s(n, "down") { return 108; }
+	-1
+}
+fn is_gui_verb(cmd const byte[:]) bool {
+	let c = trim(cmd);
+	if c.len == 0 { return false; }
+	var e = 0; while e < c.len && c[e] != ' ' { e++; }
+	let v = c[..e];
+	eq_ci_s(v, "look") || eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") || eq_ci_s(v, "key") || eq_ci_s(v, "hold") || eq_ci_s(v, "type") || eq_ci_s(v, "scroll")
+}
+fn yd_prefix(out byte[>..]&) {
+	var sock byte[>..] = [];
+	if !env("YDOTOOL_SOCKET", sock) || sock.len == 0 {
+		sock.clear();
+		sock.append("/run/user/1000/.ydotool_socket");
+	}
+	out.append("YDOTOOL_SOCKET='");
+	out.append(sock[..]);
+	out.append("' ydotool ");
+}
+fn exec_action(cmd const byte[:], dry bool, status byte[>..]&) bool {
+	let c = trim(cmd);
+	if c.len == 0 { status.append("empty gui action"); return false; }
+	let toks = split(c, ' ');
+	if toks.len == 0 { status.append("empty gui action"); return false; }
+	let v = toks[0];
+	if eq_ci_s(v, "look") { status.append("looked"); return true; }
+	var yd byte[>..] = [];
+	yd_prefix(yd);
+	if eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") {
+		if toks.len < 3 { status.append("click needs x y"); return false; }
+		let x, okx = parse_int(toks[1]);
+		let y, oky = parse_int(toks[2]);
+		if !okx || !oky || x < 0 || y < 0 || x > 7680 || y > 4320 { status.append("invalid click coords"); return false; }
+		var sh byte[>..] = [];
+		format(sh, yd, "mousemove --absolute -x ", x, " -y ", y, " && ", yd, "click ", if eq_ci_s(v, "rclick") { "0xC1" } else if eq_ci_s(v, "dclick") { "-r 2 0xC0" } else { "0xC0" });
+		status.append(if dry { sh[..] } else { "clicked" });
+		return if dry { true } else { run_command(sh[..]) == 0 };
+	}
+	if eq_ci_s(v, "key") || eq_ci_s(v, "hold") {
+		if toks.len < 2 { status.append("key needs name"); return false; }
+		let kc = keycode(toks[1]);
+		if kc < 0 { status.append("unsupported or blocked key"); return false; }
+		var ms = 40;
+		if eq_ci_s(v, "hold") {
+			if toks.len >= 3 {
+				let d, okd = parse_int(toks[2]);
+				if okd { ms = max(50, min(d, 2000)); } else { ms = 350; }
+			} else { ms = 350; }
+		}
+		var sh byte[>..] = [];
+		format(sh, yd, "key -d ", ms, " ", kc, ":1 ", kc, ":0");
+		status.append(if dry { sh[..] } else { "keyed" });
+		return if dry { true } else { run_command(sh[..]) == 0 };
+	}
+	if eq_ci_s(v, "scroll") {
+		if toks.len < 2 { status.append("scroll needs up or down"); return false; }
+		var n = 3;
+		if toks.len >= 3 {
+			let nv, okn = parse_int(toks[2]);
+			if okn { n = max(1, min(nv, 20)); }
+		}
+		let delta = if eq_ci_s(toks[1], "up") { n } else if eq_ci_s(toks[1], "down") { -n } else { 0 };
+		if delta == 0 { status.append("scroll needs up or down"); return false; }
+		var sh byte[>..] = [];
+		format(sh, yd, "mousemove -w -- 0 ", delta);
+		status.append(if dry { sh[..] } else { "scrolled" });
+		return if dry { true } else { run_command(sh[..]) == 0 };
+	}
+	if eq_ci_s(v, "type") {
+		if c.len <= 5 { status.append("type needs text"); return false; }
+		let txt = trim(c[5..]);
+		if txt.len == 0 || txt.len > 200 { status.append("type text invalid length"); return false; }
+		if dry { status.append("type:"); status.append(txt); return true; }
+		let tf = str("/tmp/amni-gui-type-", time_ns(), ".txt");
+		write_file(tf[..], txt);
+		var sh byte[>..] = [];
+		format(sh, yd, "type -f '", tf, "'");
+		let rc = run_command(sh[..]);
+		delete_file(tf[..]);
+		status.append("typed");
+		return rc == 0;
+	}
+	status.append("unknown gui action");
+	false
+}
+fn lut_path(dir const byte[:]) byte[>..] {
+	var p byte[>..] = [];
+	p.append(dir);
+	p.append("/gui_lut.tsv");
+	p
+}
+fn lut_find(dir const byte[:], h const byte[:], max_dist int, out byte[>..]&) int {
+	if dir.len == 0 || h.len != 16 { return -1; }
+	let p = lut_path(dir);
+	var raw byte[>..] = [];
+	read_file(p[..], raw);
+	var best_d = max_dist + 1;
+	var best_v byte[>..] = [];
+	let lines = split(raw[..], '\n');
+	for l in lines {
+		let f = split(l, '\t');
+		if f.len < 4 { continue; }
+		let d = hamming(f[0], h);
+		if d < best_d {
+			best_d = d;
+			best_v.clear();
+			let u = store::unesc(f[2]);
+			best_v.append(u[..]);
+		}
+	}
+	if best_d <= max_dist && best_v.len > 0 {
+		out.append(best_v[..]);
+		return best_d;
+	}
+	-1
+}
+fn lut_put(dir const byte[:], h const byte[:], app const byte[:], obs const byte[:]) {
+	if dir.len == 0 || h.len != 16 || obs.len == 0 { return; }
+	make_dir(dir);
+	let p = lut_path(dir);
+	var raw byte[>..] = [];
+	read_file(p[..], raw);
+	let now = time() as int;
+	var lines_out byte[>..] = [];
+	var kept = 0;
+	var hit = false;
+	let lines = split(raw[..], '\n');
+	for l in lines {
+		let f = split(l, '\t');
+		if f.len < 4 { continue; }
+		if f[0] == h {
+			hit = true;
+			let cnt, okc = parse_int(f[3]);
+			lines_out.append(h);
+			lines_out.push('\t');
+			store::esc(lines_out, app);
+			lines_out.push('\t');
+			store::esc(lines_out, obs);
+			format(lines_out, "\t", if okc { cnt + 1 } else { 1 }, "\t", now, "\n");
+			kept++;
+		} else if kept < 511 {
+			lines_out.append(l);
+			lines_out.push('\n');
+			kept++;
+		}
+	}
+	if !hit {
+		lines_out.append(h);
+		lines_out.push('\t');
+		store::esc(lines_out, app);
+		lines_out.push('\t');
+		store::esc(lines_out, obs);
+		format(lines_out, "\t1\t", now, "\n");
+	}
+	let tmp = str(p, ".tmp");
+	write_file(tmp[..], lines_out[..]);
+	rename_file(tmp[..], p[..]);
+}
+fn capture(jpg_path const byte[:], hash_out byte[>..]&) bool {
+	let tag = time_ns();
+	let png = str("/tmp/amni-gui-cap-", tag, ".png");
+	let raw = str("/tmp/amni-gui-raw-", tag, ".bin");
+	var full byte[>..] = [];
+	let mode = if env("AMI_GUI_FULL", full) && full == "1" { "-f" } else { "-a" };
+	var c1 byte[>..] = [];
+	format(c1, "spectacle -b -n ", mode, " -o '", png, "' </dev/null >/dev/null 2>&1");
+	if run_command(c1[..]) != 0 {
+		delete_file(png[..]);
+		return false;
+	}
+	var c2 byte[>..] = [];
+	format(c2, "ffmpeg -nostdin -y -i '", png, "' -vf scale=640:-2 -q:v 6 '", jpg_path, "' -vf scale=9:8,format=gray -f rawvideo '", raw, "' </dev/null >/dev/null 2>&1");
+	let rc2 = run_command(c2[..]);
+	delete_file(png[..]);
+	if rc2 != 0 {
+		delete_file(raw[..]);
+		return false;
+	}
+	var gbuf byte[>..] = [];
+	read_file(raw[..], gbuf);
+	delete_file(raw[..]);
+	dhash(gbuf[..], hash_out)
+}
+fn describe_vision(jpg_path const byte[:], out byte[>..]&) bool {
+	var jpg byte[>..] = [];
+	if !read_file(jpg_path, jpg) || jpg.len == 0 { return false; }
+	var b64 byte[>..] = [];
+	b64_encode(jpg[..], b64);
+	var vurl byte[>..] = [];
+	if !env("AMI_VISION_URL", vurl) || vurl.len == 0 {
+		vurl.clear();
+		vurl.append("http://127.0.0.1:8798");
+	}
+	while vurl.len > 0 && vurl[vurl.len - 1] == '/' { vurl.pop(); }
+	vurl.append("/v1/chat/completions");
+	var body byte[>..] = [];
+	body.append("{\"model\":\"ami-vision\",\"temperature\":0.1,\"max_tokens\":220,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
+	body.append(b64[..]);
+	body.append("\"}},{\"type\":\"text\",\"text\":\"Describe this GUI/game screen concisely in 4 short lines: APP: <name>, STATE: <visible numbers/meters/score>, CONTROLS: <buttons/menus/keys>, SCENE: <what is happening and any obstacle>.\"}]}]}");
+	let tag = time_ns();
+	let reqf = str("/tmp/amni-gui-req-", tag, ".json");
+	let resf = str("/tmp/amni-gui-res-", tag, ".json");
+	write_file(reqf[..], body[..]);
+	var cmd byte[>..] = [];
+	format(cmd, "curl -sf --max-time 25 -X POST -H 'Content-Type: application/json' --data-binary @'", reqf, "' '", vurl, "' -o '", resf, "' >/dev/null 2>&1");
+	let rc = run_command(cmd[..]);
+	delete_file(reqf[..]);
+	var rbody byte[>..] = [];
+	if rc == 0 { read_file(resf[..], rbody); }
+	delete_file(resf[..]);
+	if rc != 0 || rbody.len == 0 { return false; }
+	var d = json::Doc{};
+	let root, err = json::parse(rbody[..], d);
+	if err.len != 0 || root < 0 { return false; }
+	let ch = json::member(d, root, "choices");
+	let c0 = json::element(d, ch, 0);
+	let msg = json::member(d, c0, "message");
+	let txt, ok = json::as_string(d, json::member(d, msg, "content"));
+	if !ok || trim(txt).len == 0 { return false; }
+	out.append(trim(txt));
+	true
+}
+fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>..]&, obs byte[>..]&) bool {
+	var dry_v byte[>..] = [];
+	let dry = env("AMI_GUI_DRY", dry_v) && dry_v == "1";
+	var st byte[>..] = [];
+	if !exec_action(cmd, dry, st) {
+		obs.append("(gui action failed: ");
+		obs.append(st[..]);
+		obs.append(")\n");
+		obs.append(GUI_HELP);
+		return true;
+	}
+	if !eq_ci_s(trim(cmd), "look") && !dry { sleep(0.18); }
+	let jpg = str("/tmp/amni-gui-frame-", time_ns(), ".jpg");
+	var nh byte[>..] = [];
+	if !capture(jpg[..], nh) {
+		delete_file(jpg[..]);
+		obs.append("(screen capture unavailable)");
+		return false;
+	}
+	let same = !eq_ci_s(trim(cmd), "look") && prev_hash.len == 16 && hamming(prev_hash[..], nh[..]) <= 3;
+	prev_hash.clear();
+	prev_hash.append(nh[..]);
+	if same {
+		obs.append("(screen unchanged after ");
+		obs.append(trim(cmd));
+		obs.append(") ");
+	}
+	var desc byte[>..] = [];
+	let hit_d = lut_find(dir, nh[..], 6, desc);
+	if hit_d >= 0 {
+		obs.append("[visual LUT hit d=");
+		format(obs, hit_d);
+		obs.append(" h=");
+		obs.append(nh[..]);
+		obs.append("]\n");
+		obs.append(desc[..]);
+	} else {
+		if describe_vision(jpg[..], desc) {
+			lut_put(dir, nh[..], app, desc[..]);
+			obs.append("[vision h=");
+			obs.append(nh[..]);
+			obs.append("]\n");
+			obs.append(desc[..]);
+		} else {
+			obs.append("[screen h=");
+			obs.append(nh[..]);
+			obs.append("] (vision offline)");
+		}
+	}
+	delete_file(jpg[..]);
+	obs.push('\n');
+	obs.append(GUI_HELP);
+	true
+}
