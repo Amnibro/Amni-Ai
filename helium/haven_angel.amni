@@ -500,6 +500,95 @@ fn tex_chat(t Tex&, lead const byte[:], hist const byte[:], bot const byte[:], u
 	if t.p.len > t.pre.len { t.p.append(t.turn); }
 	t.p.append(trim(user)); t.p.append(t.open);
 }
+fn persona_path(md const byte[:]) byte[>..] {
+	var p byte[>..] = []; p.append(md); p.append("/personas.tsv"); p
+}
+fn persona_load(md const byte[:], speaker const byte[:], vibe byte[>..]&, turns int&) bool {
+	turns = 0;
+	let spk = trim(speaker);
+	if md.len == 0 || spk.len == 0 { return false; }
+	let p = persona_path(md);
+	var raw byte[>..] = [];
+	read_file(p[..], raw);
+	let lines = split(raw[..], '\n');
+	for l in lines {
+		let f = split(l, '\t');
+		if f.len < 3 { continue; }
+		if eq_ci(trim(f[0]), spk) {
+			let u = store::unesc(f[1]);
+			vibe.append(u[..]);
+			let tv, okt = parse_int(trim(f[2]), 10);
+			if okt && tv > 0 { turns = tv; }
+			return vibe.len > 0;
+		}
+	}
+	false
+}
+fn persona_save(md const byte[:], speaker const byte[:], vibe const byte[:], turns int) {
+	let spk = trim(speaker);
+	let vb = trim(vibe);
+	if md.len == 0 || spk.len == 0 || vb.len == 0 { return; }
+	make_dir(md);
+	let p = persona_path(md);
+	var raw byte[>..] = [];
+	read_file(p[..], raw);
+	var out byte[>..] = [];
+	var replaced = false;
+	var kept = 0;
+	let now = time() as int;
+	let lines = split(raw[..], '\n');
+	for l in lines {
+		let f = split(l, '\t');
+		if f.len < 3 { continue; }
+		if eq_ci(trim(f[0]), spk) {
+			if !replaced {
+				out.append(spk); out.push('\t');
+				store::esc(out, cut(vb, 220));
+				format(out, "\t", turns, "\t", now, "\n");
+				replaced = true;
+				kept++;
+			}
+		} else if kept < 128 {
+			out.append(l); out.push('\n');
+			kept++;
+		}
+	}
+	if !replaced {
+		out.append(spk); out.push('\t');
+		store::esc(out, cut(vb, 220));
+		format(out, "\t", turns, "\t", now, "\n");
+	}
+	write_file(p[..], out[..]);
+}
+fn persona_wants_change(msg const byte[:]) bool {
+	contains_ci(msg, "talk to me") || contains_ci(msg, "be more ") || contains_ci(msg, "act like") || contains_ci(msg, "personality") || contains_ci(msg, "my vibe") || contains_ci(msg, "call me ") || contains_ci(msg, "sarcastic") || contains_ci(msg, "roast me") || contains_ci(msg, "more casual") || contains_ci(msg, "more formal")
+}
+fn persona_evolve(env_url const byte[:], llm_url const byte[:], md const byte[:], bot_name const byte[:], speaker const byte[:], msg const byte[:], reply const byte[:]) {
+	let spk = trim(speaker);
+	if md.len == 0 || spk.len == 0 || trim(reply).len == 0 { return; }
+	var cur byte[>..] = []; var turns = 0;
+	let had = persona_load(md, spk, cur, turns);
+	turns++;
+	let force = persona_wants_change(msg);
+	if !force && had && turns != 1 && turns != 3 && (turns % 4) != 0 {
+		persona_save(md, spk, cur[..], turns);
+		return;
+	}
+	var inp byte[>..] = [];
+	format(inp, "BOT: ", bot_name, "\nUSER: ", spk);
+	if had { format(inp, "\nCURRENT VIBE WITH ", spk, ": ", cur); }
+	format(inp, "\nUSER SAID: ", cut(trim(msg), 220), "\nBOT REPLIED: ", cut(trim(reply), 220));
+	var upd byte[>..] = [];
+	if llm_step(env_url, "Write ONE concise sentence (max 28 words) describing the tailored personality, humor, and tone this bot should use specifically with this user based on their vibe, preferences, and rapport. Keep it clean, warm, and distinct per user. Reply with ONLY that sentence, or NONE if no update is needed.", inp, upd) {
+		let ut = trim_val(upd);
+		if ut.len >= 12 && ut.len <= 220 && !contains_ci(cut(ut, 5), "NONE") && ut[0] != '{' && semantic_guard(llm_url, ut) {
+			persona_save(md, spk, ut, turns);
+			print(bot_name, " [persona updated for ", spk, " (turn ", turns, ")]: ", ut); flush_stdout();
+			return;
+		}
+	}
+	if had { persona_save(md, spk, cur[..], turns); }
+}
 fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, game bool, pdir const byte[:], out byte[>..]&) bool {
 	var sys byte[>..] = [];
 	if eq_ci(bot_name, "ami") {
@@ -543,6 +632,12 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		qb.append(if mine { "(They replied to your own earlier message: " } else { "(They replied to: " }); qb.append(if mine { reply_ctx[bot_name.len + 2..] } else { reply_ctx[..] }); qb.append(")\n");
 	}
 	var md byte[>..] = []; mem_dir(bot_name, md);
+	var pvibe byte[>..] = []; var pturns = 0;
+	if persona_load(md, speaker, pvibe, pturns) {
+		format(convo, "YOUR TAILORED PERSONALITY WITH ", speaker, ": ", pvibe, "\nMatch this vibe naturally with ", speaker, " while staying true to yourself.\n");
+	} else {
+		format(convo, "YOUR TAILORED PERSONALITY WITH ", speaker, ": first chat — read ", speaker, "'s energy, humor, and style, and adapt naturally.\n");
+	}
 	var sctx byte[>..] = []; if game { sctx.append("game:"); env_game(a, sctx); } else { sctx.append("chat"); }
 	var pq byte[>..] = []; var pa byte[>..] = []; var pk byte[>..] = []; var pc byte[>..] = [];
 	if critic::held(md, speaker, 1777, pc, pq, pa, pk) && critic::followup(env_url, pq, pa, msg) {
@@ -769,6 +864,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var cpath byte[>..] = []; if did.len > 0 { cpath.append(trim(did)); } else if tools_log.len > 0 { cpath.append(cut(trim(tools_log), 180)); } else { cpath.append("direct_reply"); }
 	if !game || won { tmap::chat_learn(ctdir[..], q, cpath[..], if lok { les[..] } else if !won { wrong[..] } else { "" }, won); }
 	var hk byte[>..] = []; hk.append(rkeys); hk.append(lk); critic::hold(md, speaker, sctx, q, out, hk);
+	if !game { persona_evolve(env_url, llm_url, md, bot_name, speaker, msg, out); }
 	if !env_live(a) { return true; }
 	var dconvo byte[>..] = [];
 	dconvo.append("USER MESSAGE: "); dconvo.append(msg);
