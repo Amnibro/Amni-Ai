@@ -841,6 +841,18 @@ fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, o
 		out.append("env_act");
 		return;
 	}
+	if any_ci(msg, "win rate|winrate|chances of|odds|expected value|percent|percentage|how many|tally|count |average|mean|stdev|sum of|calculate|compute|probability") {
+		out.append("exact_calc");
+		return;
+	}
+	if any_ci(msg, "github.com/|https://|http://|check the repo|in the repo") {
+		out.append("repo_fetch");
+		return;
+	}
+	if any_ci(msg, "what time|current time|what date|what day is it|today's date") {
+		out.append("time_check");
+		return;
+	}
 	if any_ci(msg, "bash|python|helium|docker|script|function|regex|sql|dockerfile|snippet") {
 		out.append("code_synth");
 		return;
@@ -878,7 +890,7 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 	var seed_goal byte[>..] = [];
 	sphere_goal_seed(bot_name, msg, game_live, seed_goal);
 	var lut_goal byte[>..] = [];
-	let gpts = if seed_goal == "self_arch" || seed_goal == "env_act" { -1000 } else { near(dir, "chat_goal", key[..], 0.62, lut_goal) };
+	let gpts = if seed_goal == "self_arch" || seed_goal == "env_act" || seed_goal == "exact_calc" || seed_goal == "repo_fetch" || seed_goal == "time_check" { -1000 } else { near(dir, "chat_goal", key[..], 0.62, lut_goal) };
 	if gpts >= 1 && lut_goal.len > 0 { goal_out.append(lut_goal[..]); } else { goal_out.append(seed_goal[..]); }
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
@@ -911,8 +923,22 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 		plan_tool_out.append("self_info");
 	} else if goal_out == "env_act" && game_live {
 		plan_tool_out.append("act");
+	} else if goal_out == "exact_calc" {
+		plan_tool_out.append(if any_ci(msg, "win rate|winrate|tally|count |how many|average|mean|stdev") { "count_tally" } else { "eval_expression" });
+	} else if goal_out == "repo_fetch" {
+		plan_tool_out.append("web_fetch");
+	} else if goal_out == "time_check" {
+		plan_tool_out.append("get_time");
+	} else if goal_out == "live_lookup" {
+		plan_tool_out.append("web_search");
 	} else if best_path.len > 0 {
 		if starts_with(best_path[..], "web_search") { plan_tool_out.append("web_search"); }
+		else if starts_with(best_path[..], "web_fetch") { plan_tool_out.append("web_fetch"); }
+		else if starts_with(best_path[..], "count_tally") { plan_tool_out.append("count_tally"); }
+		else if starts_with(best_path[..], "eval_expression") { plan_tool_out.append("eval_expression"); }
+		else if starts_with(best_path[..], "hc_run") { plan_tool_out.append("hc_run"); }
+		else if starts_with(best_path[..], "tier0_recall") { plan_tool_out.append("tier0_recall"); }
+		else if starts_with(best_path[..], "get_time") { plan_tool_out.append("get_time"); }
 		else if starts_with(best_path[..], "self_info") { plan_tool_out.append("self_info"); }
 		else if starts_with(best_path[..], "haven_kb") { plan_tool_out.append("haven_kb"); }
 	}
