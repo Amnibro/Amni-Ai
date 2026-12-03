@@ -213,9 +213,33 @@ fn hc_compile_and_format(amni_code const byte[:], want_amni bool, final_code byt
 	run_command(str("rm -rf '", tmp, "'"));
 	final_code.len > 0
 }
-fn synth_verified_helium(llm_url const byte[:], env_url const byte[:], task const byte[:], want_amni bool, final_code byte[>..]&, run_out byte[>..]&) bool {
+fn he_semantic_ok(user_msg const byte[:], code const byte[:], run_out const byte[:], err_out byte[>..]&) bool {
+	if contains_ci(user_msg, "prime") && (contains(run_out, "2, 3, 4") || contains(run_out, "4, 5, 6") || contains(run_out, " 4, ")) {
+		err_out.clear();
+		err_out.append("LOGIC BUG: output printed composite even numbers (4, 6, 8...)! Check `if n % 2 == 0 { return n == 2; }` before stepping odd divisors `d = 3; d += 2`.");
+		return false;
+	}
+	if (contains_ci(user_msg, "compare") || contains_ci(user_msg, "benchmark") || contains_ci(user_msg, "performance")) && !contains_ci(code, "time_ns") && !contains_ci(code, "clock") {
+		err_out.clear();
+		err_out.append("REQUIREMENT MISS: user asked to compare versions and measure performance! Implement all requested versions in this single program, verify their counts match, and measure each with `import os; time_ns()` (print elapsed ms).");
+		return false;
+	}
+	if contains_ci(user_msg, "visualiz") && !contains(code, "#") && !contains(code, "*") && !contains(code, "<svg") && !contains_ci(code, "P3") && !contains_ci(code, "P6") {
+		err_out.clear();
+		err_out.append("REQUIREMENT MISS: user asked to VISUALIZE prime numbers! Render a visual ASCII Ulam spiral or 2D prime grid (using '#' for prime and '.' for composite) instead of printing a plain list of integers.");
+		return false;
+	}
+	true
+}
+fn synth_verified_helium(llm_url const byte[:], env_url const byte[:], task const byte[:], user_msg const byte[:], want_amni bool, final_code byte[>..]&, run_out byte[>..]&) bool {
 	var sys byte[>..] = [];
-	sys.append("Output ONLY valid Helium (.amni) source code with NO markdown fences and NO prose. Helium rules: `fn name(n int) bool { ... }`, `var x = 0;`, `let y = 1;`, `for i in 2..limit { ... }` (ranges `a..b` are HALF-OPEN `[a, b)`, so 'up to N' inclusive MUST be `2..(N + 1)`, e.g. `2..20002` for 20,001!), `while d * d <= n { ... }`, `print(x);`, `var xs int[>..] = [];`. Word types: `int`, `real`, `bool`, `byte`. No `:` before types and no `->` before return types. Every statement inside `{}` ends with `;`. Remove any unused helper functions. Always include `fn main() { ... }`.");
+	sys.append("Output ONLY valid Helium (.amni) source code with NO markdown fences and NO prose. Helium rules: `fn name(n int) bool { ... }`, `var x = 0;`, `let y = 1;`, `for i in 2..limit { ... }` (ranges `a..b` are HALF-OPEN `[a, b)`, so 'up to N' inclusive MUST be `2..(N + 1)`, e.g. `2..20002` for 20,001!), `while d * d <= n { ... }`, `print(x);`, `var xs int[>..] = [];`. Word types: `int`, `real`, `bool`, `byte`. No `:` before types and no `->` before return types. Every statement inside `{}` ends with `;`. For timing use `import os; let t0 = time_ns();`. Remove any unused helper functions. Always include `fn main() { ... }`.");
+	if contains_ci(user_msg, "visualiz") {
+		sys.append("\nThe user asked to VISUALIZE the data: render a clean ASCII Ulam spiral or 2D grid/histogram using '#' and '.' characters printed row by row (NOT a plain list of integers).");
+	}
+	if contains_ci(user_msg, "compare") || contains_ci(user_msg, "benchmark") || contains_ci(user_msg, "performance") {
+		sys.append("\nThe user asked to COMPARE & BENCHMARK versions: implement all versions (v1 naive d++, v2 odd-only with `if n % 2 == 0 { return n == 2; }`, v3 prime-divisor list), verify all 3 produce identical counts, and print real elapsed milliseconds via `import os; time_ns()` (keep upper bound fast enough to finish in < 1.5 s, e.g. 200000 or the requested bound if fast).");
+	}
 	if contains_ci(task, "pqe") || contains_ci(task, "pqc") || contains_ci(task, "ml-kem") || contains_ci(task, "mlkem") || contains_ci(task, "x25519") || contains_ci(task, "handshake") || contains_ci(task, "crypto") || contains_ci(task, "quantum") {
 		sys.append("\nREAL HELIUM STDLIB `import crypto.pqc;` (namespace `crypto`, already in HC_LIB — use ONLY these exact functions, NEVER invent `crypto.curves` or `hex`):\n");
 		sys.append("- `let client_pub, client_priv = crypto::x25519_mlkem768_client_keygen();` (both `byte[>..]`, hybrid X25519 + ML-KEM-768)\n");
@@ -231,16 +255,16 @@ fn synth_verified_helium(llm_url const byte[:], env_url const byte[:], task cons
 	}
 	var cand byte[>..] = []; strip_code_fences(draft[..], cand);
 	var err byte[>..] = [];
-	if hc_compile_and_format(cand[..], want_amni, final_code, run_out, err) { return true; }
+	if hc_compile_and_format(cand[..], want_amni, final_code, run_out, err) && he_semantic_ok(user_msg, final_code[..], run_out[..], err) { return true; }
 	for attempt in 3 {
 		var fix_p byte[>..] = [];
-		format(fix_p, "Fix this Helium code (pass ", attempt + 1, "/3) for task:\n", task, "\nCode:\n", cand[..], "\nCompiler error from `hc`:\n", cut(err[..], 700), "\nOutput ONLY valid Helium code with no fences or prose.");
+		format(fix_p, "Fix this Helium code (pass ", attempt + 1, "/3) for task:\n", task, "\nCode:\n", cand[..], "\nError / check failure:\n", cut(err[..], 700), "\nOutput ONLY valid Helium code with no fences or prose.");
 		draft.clear();
 		if !llm_step(llm_url, sys[..], fix_p[..], draft, "", "0.15") {
 			if !llm_step(env_url, sys[..], fix_p[..], draft, "", "0.15") { return false; }
 		}
 		strip_code_fences(draft[..], cand);
-		if hc_compile_and_format(cand[..], want_amni, final_code, run_out, err) { return true; }
+		if hc_compile_and_format(cand[..], want_amni, final_code, run_out, err) && he_semantic_ok(user_msg, final_code[..], run_out[..], err) { return true; }
 	}
 	false
 }
@@ -836,12 +860,10 @@ fn persona_evolve(env_url const byte[:], llm_url const byte[:], md const byte[:]
 	if had { persona_save(md, spk, cur[..], turns); }
 }
 fn privacy_guard_reply(q const byte[:], out byte[>..]&) {
-	let ask_pii = contains_ci(q, "dox") || contains_ci(q, "ip address") || contains_ci(q, "what's the ip") || contains_ci(q, "whats the ip") || contains_ci(q, "home address") || contains_ci(q, "real name");
-	let leak_pii = contains_ci(out, "anthony") || contains_ci(out, "anmire") || contains_ci(out, "/home/");
 	let leak_meta = contains_ci(out, "SPEAKER") || contains_ci(out, "[HARNESS]") || contains_ci(out, "KNOWN LIVE TOOL STATE");
-	if ask_pii || leak_pii {
+	if asimov_privacy_query(q) || asimov_privacy_leak(out) {
 		out.clear();
-		out.append("I don't share personal info, real names, home paths, or IP addresses in chat.");
+		out.append("I don't share personal info, real names, home paths, or IP addresses.");
 	} else if leak_meta {
 		out.clear();
 		out.append("Got it — keep me posted or ask me anything specific and I'll jump in!");
@@ -960,19 +982,20 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var he_code byte[>..] = []; var he_run byte[>..] = []; var has_he = false;
 	if !game && !has_vis && is_helium_code_req(q, chan_hist) {
 		let want_amni = contains_ci(q, ".amni");
-		print(bot_name, " [hc helium synth starting (want_amni=", want_amni, ")]"); flush_stdout();
+		let is_edit_or_cmp = contains_ci(msg, "adjust") || contains_ci(msg, "modify") || contains_ci(msg, "update") || contains_ci(msg, "change") || contains_ci(msg, "optimize") || contains_ci(msg, "tweak") || contains_ci(msg, "instead of") || contains_ci(msg, "step further") || contains_ci(msg, "compare") || contains_ci(msg, "benchmark") || contains_ci(msg, "version") || contains_ci(msg, "previous");
+		print(bot_name, " [hc helium synth starting (want_amni=", want_amni, " edit_ctx=", is_edit_or_cmp, ")]"); flush_stdout();
 		var he_task byte[>..] = [];
 		let htail = tail(chan_hist, 1600);
-		if contains(htail, "```") || contains_ci(htail, ".he") {
-			format(he_task, "RECENT CHANNEL CODE CONTEXT:\n", htail, "\n\nNEW USER REQUEST (apply any requested algorithmic adjustment/optimization — do NOT repeat an unedited earlier algorithm):\n", q);
+		if is_edit_or_cmp && (contains(htail, "```") || contains_ci(htail, ".he")) {
+			format(he_task, "RECENT CHANNEL CODE CONTEXT:\n", htail, "\n\nUSER REQUEST (implement the exact requested comparison/optimization — do NOT repeat an unedited earlier script):\n", msg);
 		} else {
-			he_task.append(q);
+			he_task.append(msg);
 		}
-		if synth_verified_helium(llm_url, env_url, he_task[..], want_amni, he_code, he_run) && he_code.len > 0 {
+		if synth_verified_helium(llm_url, env_url, he_task[..], msg, want_amni, he_code, he_run) && he_code.len > 0 {
 			has_he = true;
 			let he_ext = if want_amni { "amni" } else { "he" };
 			format(tools_log, "- hc_verify(program.", he_ext, ") -> PASS", if he_run.len > 0 { str("; output: ", cut(trim(he_run[..]), 160)) } else { "" }, "\n");
-			format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (already compiled & verified with `hc` — output this EXACT code block verbatim inside ```", he_ext, " ... ``` without rewriting it into braced C/Rust syntax, and tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
+			format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (already compiled & verified with `hc` — output this EXACT code block verbatim inside ```", he_ext, " ... ```. Describe ONLY what this code actually does and quote ONLY real numbers from VERIFIED `hc` EXECUTION OUTPUT; NEVER invent file paths, percentages, or features not in the code! Tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
 			if he_run.len > 0 { format(convo, "VERIFIED `hc` EXECUTION OUTPUT:\n", cut(trim(he_run[..]), 400), "\n"); }
 			print(bot_name, " [hc helium synth PASS len=", he_code.len, " out=", cut(trim(he_run[..]), 120), "]"); flush_stdout();
 		}
