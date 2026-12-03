@@ -1,0 +1,549 @@
+import os;
+import json;
+import ffi;
+namespace bonsai_gguf;
+extern "libc.so.6" {
+	fn c_open(path uint, flags i32) i32 = "open";
+	fn c_close(fd i32) i32 = "close";
+	fn c_lseek(fd i32, off int, whence i32) int = "lseek";
+	fn c_mmap(addr uint, len uint, prot i32, flags i32, fd i32, off int) uint = "mmap";
+	fn c_munmap(addr uint, len uint) i32 = "munmap";
+}
+struct TensorInfo { name byte[..96] = "", ttype int = 0, ndims int = 0, ne0 int = 1, ne1 int = 1, ne2 int = 1, ne3 int = 1, off uint = 0, nbytes uint = 0 }
+struct GgufFile {
+	fd i32 = -1, base uint = 0, size uint = 0, data_off uint = 0,
+	tensors TensorInfo[>..] = [],
+	n_layer int = 0, n_embd int = 0, n_ff int = 0, n_head int = 0, n_kv int = 0, head_dim int = 256,
+	full_attn_iv int = 4, rms_eps f32 = 0.000001, rope_dims int = 64, rope_base f32 = 10000000.0,
+	ssm_conv_k int = 4, ssm_n_group int = 16, ssm_inner int = 0, ssm_state int = 128, ssm_dt_rank int = 0,
+	nextn_layers int = 0, bos_id int = 248044, eos_id int = 248046, im_start_id int = 248045, im_end_id int = 248046,
+	hdmd_bs int = 0, gdn_v_grouped bool = false, lora_alpha f32 = 0.0,
+	sign_widths int[>..] = [], sign_offs int[>..] = [], signs f32[>..] = [],
+	hdmd_names byte[>..] = [],
+	vocab_pool byte[>..] = [], vocab_off i32[>..] = [], vocab_len u16[>..] = [], vocab_type u8[>..] = [],
+	tok_ht_id i32[>..] = [],
+	mrg_key uint[>..] = [], mrg_rank i32[>..] = [], mrg_out i32[>..] = [],
+	spec_ids i32[>..] = [],
+	b2u_len u8[256] = [0; 256], b2u_a u8[256] = [0; 256], b2u_b u8[256] = [0; 256], u2b i16[512] = [0; 512]
+}
+fn r_u8(p uint, o uint&) int { let v = ffi::bytes(p + o, 1)[0] as int; o += 1; v }
+fn r_u16(p uint, o uint&) int { let b = ffi::bytes(p + o, 2); o += 2; (b[0] as int) | ((b[1] as int) << 8) }
+fn r_u32(p uint, o uint&) u32 { let b = ffi::bytes(p + o, 4); o += 4; (b[0] as u32) | ((b[1] as u32) << 8) | ((b[2] as u32) << 16) | ((b[3] as u32) << 24) }
+fn r_i32(p uint, o uint&) i32 { r_u32(p, o) as! i32 }
+fn r_u64(p uint, o uint&) uint { let lo = r_u32(p, o) as uint; let hi = r_u32(p, o) as uint; lo | (hi << 32) }
+fn r_f32(p uint, o uint&) f32 {
+	var f f32[1] = [0.0];
+	let src = ffi::bytes(p + o, 4);
+	ffi::write(ffi::ptr(bytes_of(f[..])), src);
+	o += 4;
+	f[0]
+}
+fn r_str(p uint, o uint&) byte[>..] { let n = r_u64(p, o); let s = ffi::bytes(p + o, n as int); o += n; s }
+fn val_elem_sz(ty int) int {
+	if ty == 0 || ty == 1 || ty == 7 { 1 } else if ty == 2 || ty == 3 { 2 } else if ty == 4 || ty == 5 || ty == 6 { 4 } else if ty == 10 || ty == 11 || ty == 12 { 8 } else { 0 }
+}
+fn skip_val(p uint, o uint&, ty int) {
+	if ty == 8 { let _ = r_str(p, o); return; }
+	if ty == 9 {
+		let et = r_u32(p, o) as int;
+		let n = r_u64(p, o);
+		let esz = val_elem_sz(et);
+		if esz > 0 { o += n * (esz as uint); }
+		else { var i uint = 0; while i < n { skip_val(p, o, et); i += 1; } }
+		return;
+	}
+	o += val_elem_sz(ty) as uint;
+}
+fn read_int_val(p uint, o uint&, ty int) int {
+	if ty == 4 { return r_u32(p, o) as int; }
+	if ty == 5 { return r_i32(p, o) as int; }
+	if ty == 10 { return r_u64(p, o) as int; }
+	if ty == 11 { return r_u64(p, o) as int; }
+	if ty == 0 || ty == 1 || ty == 7 { return r_u8(p, o); }
+	if ty == 2 || ty == 3 { return r_u16(p, o); }
+	skip_val(p, o, ty); 0
+}
+fn type_nbytes(ttype int, nelem uint) uint {
+	if ttype == 0 { return nelem * 4; }
+	if ttype == 1 { return nelem * 2; }
+	if ttype == 2 { return (nelem / 32) * 18; }
+	if ttype == 36 || ttype == 34 || ttype == 35 || ttype == 37 || ttype == 38 || ttype == 39 || ttype == 40 { return (nelem / 64) * 18; }
+	(nelem / 64) * 18
+}
+fn hash_bytes(s const byte[:]) u32 {
+	var h u32 = 2166136261;
+	for c in s { h = (h ^ (c as u32)) * 16777619; }
+	h
+}
+fn hash_pair(a int, b int) u32 {
+	var x uint = ((a as uint) << 32) | ((b as uint) & 0xFFFFFFFF);
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9;
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EB;
+	((x ^ (x >> 31)) & 0xFFFFFFFF) as! u32
+}
+fn init_byte_unicode(g GgufFile&) {
+	for i in 512 { g.u2b[i] = -1; }
+	var used bool[256] = [false; 256];
+	for b in 33..127 { used[b] = true; }
+	for b in 161..173 { used[b] = true; }
+	for b in 174..256 { used[b] = true; }
+	var extra = 0;
+	for b in 256 {
+		let cp = if used[b] { b } else { let c = 256 + extra; extra++; c };
+		if cp < 128 { g.b2u_len[b] = 1; g.b2u_a[b] = cp as! u8; }
+		else { g.b2u_len[b] = 2; g.b2u_a[b] = (0xC0 | (cp >> 6)) as! u8; g.b2u_b[b] = (0x80 | (cp & 0x3F)) as! u8; }
+		if cp < 512 { g.u2b[cp] = b as! i16; }
+	}
+}
+fn tok_lookup(g GgufFile&, s const byte[:]) int {
+	if g.tok_ht_id.len == 0 { return -1; }
+	let mask = (g.tok_ht_id.len - 1) as u32;
+	var slot = hash_bytes(s) & mask;
+	while true {
+		let id = g.tok_ht_id[slot as int] as int;
+		if id < 0 { return -1; }
+		let off = g.vocab_off[id] as int;
+		let ln = g.vocab_len[id] as int;
+		if ln == s.len && g.vocab_pool[off..off + ln] == s { return id; }
+		slot = (slot + 1) & mask;
+	}
+	-1
+}
+fn mrg_lookup(g GgufFile&, a int, b int, out_id int&) int {
+	if g.mrg_rank.len == 0 { return -1; }
+	let mask = (g.mrg_rank.len - 1) as u32;
+	let key uint = ((a as uint) << 32) | ((b as uint) & 0xFFFFFFFF);
+	var slot = hash_pair(a, b) & mask;
+	while true {
+		let rk = g.mrg_rank[slot as int] as int;
+		if rk < 0 { return -1; }
+		if g.mrg_key[slot as int] == key { out_id = g.mrg_out[slot as int] as int; return rk; }
+		slot = (slot + 1) & mask;
+	}
+	-1
+}
+fn build_vocab_tables(g GgufFile&, mrg_ptr uint, mrg_cnt int) {
+	let n_voc = g.vocab_off.len;
+	if n_voc == 0 { return; }
+	var htsz = 1; while htsz < n_voc * 2 { htsz *= 2; }
+	g.tok_ht_id.resize(htsz, -1);
+	let mask = (htsz - 1) as u32;
+	for i in n_voc {
+		let off = g.vocab_off[i] as int;
+		let ln = g.vocab_len[i] as int;
+		let s = g.vocab_pool[off..off + ln];
+		var slot = hash_bytes(s) & mask;
+		while g.tok_ht_id[slot as int] >= 0 {
+			let eid = g.tok_ht_id[slot as int] as int;
+			if (g.vocab_len[eid] as int) == ln && g.vocab_pool[(g.vocab_off[eid] as int)..(g.vocab_off[eid] as int) + ln] == s { break; }
+			slot = (slot + 1) & mask;
+		}
+		if g.tok_ht_id[slot as int] < 0 { g.tok_ht_id[slot as int] = i as! i32; }
+		let ty = g.vocab_type[i] as int;
+		if (ty == 3 || ty == 4) && ln >= 4 && s[0] == '<' && !s.starts_with("<|extra") { g.spec_ids.push(i as! i32); }
+	}
+	for i in g.spec_ids.len {
+		for j in (i + 1)..g.spec_ids.len {
+			if g.vocab_len[g.spec_ids[j] as int] > g.vocab_len[g.spec_ids[i] as int] {
+				let t = g.spec_ids[i]; g.spec_ids[i] = g.spec_ids[j]; g.spec_ids[j] = t;
+			}
+		}
+	}
+	let ims = tok_lookup(g, "<|im_start|>"); if ims >= 0 { g.im_start_id = ims; }
+	let ime = tok_lookup(g, "<|im_end|>"); if ime >= 0 { g.im_end_id = ime; }
+	if mrg_cnt > 0 && mrg_ptr != 0 {
+		var msz = 1; while msz < mrg_cnt * 2 { msz *= 2; }
+		g.mrg_key.resize(msz, 0); g.mrg_rank.resize(msz, -1); g.mrg_out.resize(msz, -1);
+		let mmask = (msz - 1) as u32;
+		var mo uint = 0;
+		var joined byte[>..] = [];
+		for r in mrg_cnt {
+			let ms = r_str(mrg_ptr, mo);
+			var sp = -1;
+			for k in ms.len { if ms[k] == ' ' { sp = k; break; } }
+			if sp <= 0 || sp + 1 >= ms.len { continue; }
+			let a = tok_lookup(g, ms[..sp]);
+			let b = tok_lookup(g, ms[sp + 1..]);
+			if a < 0 || b < 0 { continue; }
+			joined.clear(); joined.append(ms[..sp]); joined.append(ms[sp + 1..]);
+			let ab = tok_lookup(g, joined[..]);
+			if ab < 0 { continue; }
+			let key uint = ((a as uint) << 32) | ((b as uint) & 0xFFFFFFFF);
+			var slot = hash_pair(a, b) & mmask;
+			while g.mrg_rank[slot as int] >= 0 && g.mrg_key[slot as int] != key { slot = (slot + 1) & mmask; }
+			if g.mrg_rank[slot as int] < 0 { g.mrg_key[slot as int] = key; g.mrg_rank[slot as int] = r as! i32; g.mrg_out[slot as int] = ab as! i32; }
+		}
+	}
+}
+fn open_gguf(path const byte[:], g GgufFile&, load_vocab bool = true) bool {
+	init_byte_unicode(g);
+	var cpath byte[>..] = []; cpath.append(path); cpath.push(0);
+	let fd = c_open(ffi::ptr(cpath[..]), 0);
+	if fd < 0 { return false; }
+	let sz = c_lseek(fd, 0, 2);
+	if sz <= 24 { c_close(fd); return false; }
+	let mp = c_mmap(0, sz as uint, 1, 2, fd, 0);
+	if mp == 0 || mp == 0xFFFFFFFFFFFFFFFF { c_close(fd); return false; }
+	g.fd = fd; g.base = mp; g.size = sz as uint;
+	var o uint = 0;
+	if ffi::bytes(mp, 4) != "GGUF" { return false; }
+	o = 4;
+	let ver = r_u32(mp, o);
+	if ver < 2 || ver > 3 { return false; }
+	let n_tensors = r_u64(mp, o) as int;
+	let n_kv = r_u64(mp, o) as int;
+	var align uint = 32;
+	var raw_signs i32[>..] = [];
+	var mrg_ptr uint = 0; var mrg_cnt = 0;
+	for _ in n_kv {
+		let k = r_str(mp, o);
+		let vty = r_u32(mp, o) as int;
+		if k == "general.alignment" { align = read_int_val(mp, o, vty) as uint; }
+		else if k == "qwen35.block_count" { g.n_layer = read_int_val(mp, o, vty); }
+		else if k == "qwen35.embedding_length" { g.n_embd = read_int_val(mp, o, vty); }
+		else if k == "qwen35.feed_forward_length" { g.n_ff = read_int_val(mp, o, vty); }
+		else if k == "qwen35.attention.head_count" { g.n_head = read_int_val(mp, o, vty); }
+		else if k == "qwen35.attention.head_count_kv" { g.n_kv = read_int_val(mp, o, vty); }
+		else if k == "qwen35.attention.key_length" { g.head_dim = read_int_val(mp, o, vty); }
+		else if k == "qwen35.full_attention_interval" { g.full_attn_iv = read_int_val(mp, o, vty); }
+		else if k == "qwen35.attention.layer_norm_rms_epsilon" && vty == 6 { g.rms_eps = r_f32(mp, o); }
+		else if k == "qwen35.rope.dimension_count" { g.rope_dims = read_int_val(mp, o, vty); }
+		else if k == "qwen35.rope.freq_base" && vty == 6 { g.rope_base = r_f32(mp, o); }
+		else if k == "qwen35.ssm.conv_kernel" { g.ssm_conv_k = read_int_val(mp, o, vty); }
+		else if k == "qwen35.ssm.group_count" { g.ssm_n_group = read_int_val(mp, o, vty); }
+		else if k == "qwen35.ssm.inner_size" { g.ssm_inner = read_int_val(mp, o, vty); }
+		else if k == "qwen35.ssm.state_size" { g.ssm_state = read_int_val(mp, o, vty); }
+		else if k == "qwen35.ssm.time_step_rank" { g.ssm_dt_rank = read_int_val(mp, o, vty); }
+		else if k == "qwen35.nextn_predict_layers" { g.nextn_layers = read_int_val(mp, o, vty); }
+		else if k == "tokenizer.ggml.bos_token_id" { g.bos_id = read_int_val(mp, o, vty); }
+		else if k == "tokenizer.ggml.eos_token_id" { g.eos_id = read_int_val(mp, o, vty); }
+		else if k == "prism.hadamard.block_size" { g.hdmd_bs = read_int_val(mp, o, vty); }
+		else if k == "prism.hadamard.gdn_v_grouped" { g.gdn_v_grouped = read_int_val(mp, o, vty) != 0; }
+		else if k == "adapter.lora.alpha" && vty == 6 { g.lora_alpha = r_f32(mp, o); }
+		else if k == "prism.hadamard.sign_widths" && vty == 9 {
+			let et = r_u32(mp, o) as int; let cnt = r_u64(mp, o) as int;
+			for _ in cnt { g.sign_widths.push(read_int_val(mp, o, et)); }
+		} else if k == "prism.hadamard.sign_values" && vty == 9 {
+			let et = r_u32(mp, o) as int; let cnt = r_u64(mp, o) as int;
+			for _ in cnt { raw_signs.push(read_int_val(mp, o, et) as! i32); }
+		} else if k == "prism.hadamard.weight_names" && vty == 9 {
+			let _ = r_u32(mp, o); let cnt = r_u64(mp, o) as int;
+			for _ in cnt { g.hdmd_names.push('\n'); g.hdmd_names.append(r_str(mp, o)); }
+			g.hdmd_names.push('\n');
+		} else if load_vocab && k == "tokenizer.ggml.tokens" && vty == 9 {
+			let _ = r_u32(mp, o); let cnt = r_u64(mp, o) as int;
+			for _ in cnt {
+				let ts = r_str(mp, o);
+				g.vocab_off.push(g.vocab_pool.len as! i32);
+				g.vocab_len.push(ts.len as! u16);
+				g.vocab_pool.append(ts);
+			}
+		} else if load_vocab && k == "tokenizer.ggml.token_type" && vty == 9 {
+			let et = r_u32(mp, o) as int; let cnt = r_u64(mp, o) as int;
+			for _ in cnt { g.vocab_type.push(read_int_val(mp, o, et) as! u8); }
+		} else if load_vocab && k == "tokenizer.ggml.merges" && vty == 9 {
+			let _ = r_u32(mp, o); let cnt = r_u64(mp, o) as int;
+			mrg_ptr = mp + o; mrg_cnt = cnt;
+			for _ in cnt { let _ = r_str(mp, o); }
+		} else {
+			skip_val(mp, o, vty);
+		}
+	}
+	var soff = 0;
+	for w in g.sign_widths { g.sign_offs.push(soff); soff += w; }
+	for sv in raw_signs { g.signs.push(if sv < 0 { -1.0 } else { 1.0 }); }
+	if load_vocab && g.vocab_type.len < g.vocab_off.len { g.vocab_type.resize(g.vocab_off.len, 1); }
+	for _ in n_tensors {
+		var ti = TensorInfo{};
+		ti.name.append(r_str(mp, o));
+		ti.ndims = r_u32(mp, o) as int;
+		if ti.ndims >= 1 { ti.ne0 = r_u64(mp, o) as int; }
+		if ti.ndims >= 2 { ti.ne1 = r_u64(mp, o) as int; }
+		if ti.ndims >= 3 { ti.ne2 = r_u64(mp, o) as int; }
+		if ti.ndims >= 4 { ti.ne3 = r_u64(mp, o) as int; }
+		ti.ttype = r_u32(mp, o) as int;
+		ti.off = r_u64(mp, o);
+		let nelem uint = (ti.ne0 as uint) * (ti.ne1 as uint) * (ti.ne2 as uint) * (ti.ne3 as uint);
+		ti.nbytes = type_nbytes(ti.ttype, nelem);
+		g.tensors.push(ti);
+	}
+	let rem = o % align;
+	g.data_off = if rem == 0 { o } else { o + (align - rem) };
+	for i in g.tensors.len { g.tensors[i].off += g.data_off; }
+	if load_vocab { build_vocab_tables(g, mrg_ptr, mrg_cnt); }
+	true
+}
+fn close_mmap(g GgufFile&) {
+	if g.base != 0 && g.size > 0 { let _ = c_munmap(g.base, g.size); g.base = 0; g.size = 0; }
+	if g.fd >= 0 { let _ = c_close(g.fd); g.fd = -1; }
+}
+fn find_tensor(g GgufFile&, name const byte[:]) int {
+	for i in g.tensors.len { if g.tensors[i].name[..] == name { return i; } }
+	-1
+}
+fn is_hdmd_weight(g GgufFile&, name const byte[:]) bool {
+	if g.hdmd_names.len == 0 { return false; }
+	var needle byte[..104] = ""; needle.push('\n'); needle.append(name); needle.push('\n');
+	let h = g.hdmd_names[..];
+	let n = needle[..];
+	if n.len > h.len { return false; }
+	for i in (h.len - n.len + 1) { if h[i..i + n.len] == n { return true; } }
+	false
+}
+fn utf8_next(s const byte[:], p int, cp int&) int {
+	let b0 = s[p] as int;
+	if b0 < 0x80 { cp = b0; return 1; }
+	if (b0 & 0xE0) == 0xC0 && p + 1 < s.len { cp = ((b0 & 0x1F) << 6) | ((s[p + 1] as int) & 0x3F); return 2; }
+	if (b0 & 0xF0) == 0xE0 && p + 2 < s.len { cp = ((b0 & 0x0F) << 12) | (((s[p + 1] as int) & 0x3F) << 6) | ((s[p + 2] as int) & 0x3F); return 3; }
+	if (b0 & 0xF8) == 0xF0 && p + 3 < s.len { cp = ((b0 & 0x07) << 18) | (((s[p + 1] as int) & 0x3F) << 12) | (((s[p + 2] as int) & 0x3F) << 6) | ((s[p + 3] as int) & 0x3F); return 4; }
+	cp = b0; 1
+}
+fn is_ws(cp int) bool { cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == 11 || cp == 12 || cp == 0xA0 || cp == 0x3000 }
+fn is_nl(cp int) bool { cp == '\n' || cp == '\r' }
+fn is_num_cp(cp int) bool {
+	(cp >= '0' && cp <= '9') || (cp >= 0x0660 && cp <= 0x0669) || (cp >= 0xFF10 && cp <= 0xFF19) || cp == 0xB2 || cp == 0xB3 || cp == 0xB9 || (cp >= 0xBC && cp <= 0xBE)
+}
+fn is_let_cp(cp int) bool {
+	if (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') { return true; }
+	if cp < 0xAA { return false; }
+	if cp == 0xAA || cp == 0xB5 || cp == 0xBA || (cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xF6) || (cp >= 0xF8 && cp <= 0x02C1) { return true; }
+	if (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x0370 && cp <= 0x1FFF) { return true; }
+	if (cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0x3400 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0xF900 && cp <= 0xFAFF) { return true; }
+	false
+}
+fn bpe_piece(g GgufFile&, raw const byte[:], out i32[>..]&) {
+	if raw.len == 0 { return; }
+	var cur i32[>..] = [];
+	for b in raw {
+		let bi = b as int;
+		var ch byte[..2] = "";
+		ch.push(g.b2u_a[bi]);
+		if g.b2u_len[bi] == 2 { ch.push(g.b2u_b[bi]); }
+		let id = tok_lookup(g, ch[..]);
+		if id >= 0 { cur.push(id as! i32); }
+	}
+	while cur.len >= 2 {
+		var best_rk = 2147483647;
+		var best_i = -1;
+		var best_out = -1;
+		for i in (cur.len - 1) {
+			var mid = -1;
+			let rk = mrg_lookup(g, cur[i] as int, cur[i + 1] as int, mid);
+			if rk >= 0 && rk < best_rk { best_rk = rk; best_i = i; best_out = mid; }
+		}
+		if best_i < 0 { break; }
+		cur[best_i] = best_out as! i32;
+		for k in (best_i + 1)..(cur.len - 1) { cur[k] = cur[k + 1]; }
+		cur.pop();
+	}
+	for id in cur { out.push(id); }
+}
+fn low_ascii(b byte) byte { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+fn encode_regular(g GgufFile&, s const byte[:], out i32[>..]&) {
+	var p = 0;
+	while p < s.len {
+		if s[p] == '\'' && p + 1 < s.len {
+			let c1 = low_ascii(s[p + 1]);
+			if c1 == 's' || c1 == 't' || c1 == 'm' || c1 == 'd' { bpe_piece(g, s[p..p + 2], out); p += 2; continue; }
+			if p + 2 < s.len {
+				let c2 = low_ascii(s[p + 2]);
+				if (c1 == 'r' && c2 == 'e') || (c1 == 'v' && c2 == 'e') || (c1 == 'l' && c2 == 'l') { bpe_piece(g, s[p..p + 3], out); p += 3; continue; }
+			}
+		}
+		var cp = 0;
+		let adv = utf8_next(s, p, cp);
+		if is_let_cp(cp) {
+			var q = p + adv;
+			while q < s.len { var c2 = 0; let a2 = utf8_next(s, q, c2); if !is_let_cp(c2) { break; } q += a2; }
+			bpe_piece(g, s[p..q], out); p = q; continue;
+		}
+		if !is_nl(cp) && !is_num_cp(cp) && p + adv < s.len {
+			var cp_next = 0;
+			let adv_next = utf8_next(s, p + adv, cp_next);
+			if is_let_cp(cp_next) {
+				var q = p + adv + adv_next;
+				while q < s.len { var c2 = 0; let a2 = utf8_next(s, q, c2); if !is_let_cp(c2) { break; } q += a2; }
+				bpe_piece(g, s[p..q], out); p = q; continue;
+			}
+		}
+		if is_num_cp(cp) { bpe_piece(g, s[p..p + adv], out); p += adv; continue; }
+		if cp == ' ' && p + 1 < s.len {
+			var cp2 = 0; let a2 = utf8_next(s, p + 1, cp2);
+			if !is_ws(cp2) && !is_let_cp(cp2) && !is_num_cp(cp2) {
+				var q = p + 1 + a2;
+				while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if is_ws(c3) || is_let_cp(c3) || is_num_cp(c3) { break; } q += a3; }
+				while q < s.len && (s[q] == '\r' || s[q] == '\n') { q++; }
+				bpe_piece(g, s[p..q], out); p = q; continue;
+			}
+		}
+		if !is_ws(cp) && !is_let_cp(cp) && !is_num_cp(cp) {
+			var q = p + adv;
+			while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if is_ws(c3) || is_let_cp(c3) || is_num_cp(c3) { break; } q += a3; }
+			while q < s.len && (s[q] == '\r' || s[q] == '\n') { q++; }
+			bpe_piece(g, s[p..q], out); p = q; continue;
+		}
+		if is_ws(cp) {
+			var q = p;
+			var last_before_last = p;
+			var saw_nl = false;
+			while q < s.len {
+				var cw = 0; let aw = utf8_next(s, q, cw);
+				if !is_ws(cw) { break; }
+				if is_nl(cw) { saw_nl = true; }
+				last_before_last = q;
+				q += aw;
+			}
+			if saw_nl {
+				var nl_end = p;
+				var r = p;
+				while r < q { var cw = 0; let aw = utf8_next(s, r, cw); r += aw; if is_nl(cw) { nl_end = r; } }
+				bpe_piece(g, s[p..nl_end], out); p = nl_end; continue;
+			}
+			if q < s.len && last_before_last > p {
+				bpe_piece(g, s[p..last_before_last], out); p = last_before_last; continue;
+			}
+			bpe_piece(g, s[p..q], out); p = q; continue;
+		}
+		bpe_piece(g, s[p..p + adv], out); p += adv;
+	}
+}
+fn encode(g GgufFile&, text const byte[:], parse_special bool, out i32[>..]&) {
+	if !parse_special || g.spec_ids.len == 0 { encode_regular(g, text, out); return; }
+	var cur = 0;
+	var p = 0;
+	while p < text.len {
+		if text[p] == '<' {
+			var matched_id = -1;
+			var matched_len = 0;
+			for sid in g.spec_ids {
+				let id = sid as int;
+				let ln = g.vocab_len[id] as int;
+				if p + ln <= text.len {
+					let off = g.vocab_off[id] as int;
+					if text[p..p + ln] == g.vocab_pool[off..off + ln] { matched_id = id; matched_len = ln; break; }
+				}
+			}
+			if matched_id >= 0 {
+				if p > cur { encode_regular(g, text[cur..p], out); }
+				out.push(matched_id as! i32);
+				p += matched_len; cur = p; continue;
+			}
+		}
+		p++;
+	}
+	if cur < text.len { encode_regular(g, text[cur..], out); }
+}
+fn decode_token(g GgufFile&, id int, skip_special bool, out byte[>..]&) {
+	if id < 0 || id >= g.vocab_off.len { return; }
+	let ty = g.vocab_type[id] as int;
+	if skip_special && ty == 3 { return; }
+	let off = g.vocab_off[id] as int;
+	let ln = g.vocab_len[id] as int;
+	let s = g.vocab_pool[off..off + ln];
+	if ty == 3 || ty == 4 { out.append(s); return; }
+	var p = 0;
+	while p < s.len {
+		var cp = 0;
+		let adv = utf8_next(s, p, cp);
+		p += adv;
+		if cp >= 0 && cp < 512 && g.u2b[cp] >= 0 { out.push(g.u2b[cp] as! byte); }
+	}
+}
+recursive fn emit_json_node(d json::Doc&, n int, out byte[>..]&) {
+	if n < 0 || n >= d.nodes.len { out.append("null"); return; }
+	let nd = d.nodes[n];
+	if nd.kind == 0 { out.append("null"); }
+	else if nd.kind == 1 { json::format_bool(out, nd.whole != 0); }
+	else if nd.kind == 2 { json::format_int(out, nd.whole); }
+	else if nd.kind == 3 { json::format_number(out, nd.num); }
+	else if nd.kind == 4 { json::format_string(out, json::text_of(d, n)); }
+	else if nd.kind == 5 {
+		out.push('[');
+		var c = nd.first; var first = true;
+		while c >= 0 { if !first { out.append(", "); } first = false; emit_json_node(d, c, out); c = d.nodes[c].next; }
+		out.push(']');
+	} else if nd.kind == 6 {
+		out.push('{');
+		var c = nd.first; var first = true;
+		while c >= 0 {
+			if !first { out.append(", "); } first = false;
+			json::format_string(out, json::key_of(d, c)); out.append(": ");
+			emit_json_node(d, c, out);
+			c = d.nodes[c].next;
+		}
+		out.push('}');
+	}
+}
+fn render_chat(d json::Doc&, root int, out byte[>..]&) {
+	let msgs = json::member(d, root, "messages");
+	let tools = json::member(d, root, "tools");
+	let kwargs = json::member(d, root, "chat_template_kwargs");
+	var no_think = false;
+	if kwargs >= 0 {
+		let et, ok = json::as_bool(d, json::member(d, kwargs, "enable_thinking"));
+		if ok && !et { no_think = true; }
+	}
+	let n_tools = if tools >= 0 { json::count(d, tools) } else { 0 };
+	let n_msgs = json::count(d, msgs);
+	var has_sys = false;
+	if n_msgs > 0 {
+		let r0, ok0 = json::as_string(d, json::member(d, json::element(d, msgs, 0), "role"));
+		has_sys = ok0 && r0 == "system";
+	}
+	if n_tools > 0 || has_sys {
+		out.append("<|im_start|>system\n");
+		if n_tools > 0 {
+			out.append("# Tools\n\nYou have access to the following functions:\n\n<tools>");
+			for ti in n_tools {
+				out.push('\n');
+				emit_json_node(d, json::element(d, tools, ti), out);
+			}
+			out.append("\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>");
+			if has_sys { out.append("\n\n"); }
+		}
+		if has_sys {
+			let c0, okc = json::as_string(d, json::member(d, json::element(d, msgs, 0), "content"));
+			if okc { out.append(c0); }
+		}
+		out.append("<|im_end|>\n");
+	}
+	let start_i = if has_sys { 1 } else { 0 };
+	for i in start_i..n_msgs {
+		let m = json::element(d, msgs, i);
+		let role, okr = json::as_string(d, json::member(d, m, "role"));
+		let cm = json::member(d, m, "content");
+		if !okr { continue; }
+		if role == "tool" {
+			var prev_tool = false;
+			if i > start_i {
+				let pr, okp = json::as_string(d, json::member(d, json::element(d, msgs, i - 1), "role"));
+				prev_tool = okp && pr == "tool";
+			}
+			if !prev_tool { out.append("<|im_start|>user"); }
+			out.append("\n<tool_response>\n");
+			let cs, okcs = json::as_string(d, cm); if okcs { out.append(cs); }
+			out.append("\n</tool_response>");
+			var next_tool = false;
+			if i + 1 < n_msgs {
+				let nr, okn = json::as_string(d, json::member(d, json::element(d, msgs, i + 1), "role"));
+				next_tool = okn && nr == "tool";
+			}
+			if !next_tool { out.append("<|im_end|>\n"); }
+		} else {
+			out.append("<|im_start|>"); out.append(role); out.push('\n');
+			let cs, okcs = json::as_string(d, cm);
+			if okcs {
+				out.append(cs);
+			} else if json::count(d, cm) > 0 {
+				for ci in json::count(d, cm) {
+					let part = json::element(d, cm, ci);
+					let tx, okt = json::as_string(d, json::member(d, part, "text"));
+					if okt { out.append(tx); }
+				}
+			}
+			out.append("<|im_end|>\n");
+		}
+	}
+	out.append("<|im_start|>assistant\n");
+	out.append(if no_think { "<think>\n\n</think>\n\n" } else { "<think>\n" });
+}

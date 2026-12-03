@@ -151,7 +151,7 @@ fn llm_take(status int, rb const byte[:], out byte[>..]&) bool {
 }
 fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out byte[>..]&, schema const byte[:] = "", temp const byte[:] = "0.6") bool {
 	var body byte[>..] = []; llm_body(llm_url, sys, convo, schema, temp, body);
-	let resp = net::http_json("POST", llm_url, "", body, 127000);
+	let resp = net::http_json("POST", llm_url, "", body, 240000);
 	llm_take(resp.status, resp.body, out)
 }
 struct Tex { base byte[..256], slot int, file byte[..128], pre byte[>..], open byte[..256], turn byte[..256], said byte[..256], stop byte[..64], p byte[>..], pn int, cn int, ms real, ready bool }
@@ -165,7 +165,7 @@ fn tex_render(base const byte[:], msgs const byte[:], out byte[>..]&, tools cons
 	out.append(p); true
 }
 fn tex_call(t Tex&, path const byte[:], body const byte[:], out byte[>..]&) bool {
-	let r = net::http_json("POST", str(t.base, path), "", body, 127000);
+	let r = net::http_json("POST", str(t.base, path), "", body, 240000);
 	out.append(r.body); r.status == 200
 }
 fn tex_slot(t Tex&, act const byte[:]) bool {

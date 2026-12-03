@@ -490,7 +490,7 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 		if pres.status == 200 && pres.body.len > 0 {
 			var d = json::Doc{}; let root, err = json::parse(pres.body, d);
 			if err.len == 0 && root >= 0 {
-				for k in ["model_alias", "model_path", "model_ftype", "build_info"] {
+				for k in ["model_alias", "model_path", "gpu_device", "model_ftype", "build_info"] {
 					let v, ok = json::as_string(d, json::member(d, root, k));
 					if ok && v.len > 0 { out.append(k); out.append(": "); out.append(v); out.push('\n'); }
 				}
@@ -508,7 +508,7 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 			mname.clear();
 			mname.append("Ternary Bonsai (Q2_0, Amni-AI)");
 		}
-		format(out, "backbone: ", mname, " on llama.cpp Vulkan, unified Amni-Ai Helium runtime\n");
+		format(out, "backbone: ", mname, " on the Amni-Ai Native Helium Vulkan Engine (bonsai_serve — 100% pure Helium + Vulkan compute shaders, zero llama.cpp), unified Amni-Ai Helium runtime\n");
 		out.append("atex3d_spine (Amni-Ai 3D ATEX TMU 7-Stage Spine — amem.spine + atex3d + combinatorial):\n");
 		out.append("  29,478 GF(17) 3D texels (6 faces x 17x17 x 17 shells, persisted .ptex3d): S1 Coord3D Triangulate -> S2 Epistemic +1/-1/0 Walk -> S3 GF(17) RGBA Guardrail -> S4/S5 Parallel Walks + Cerberus + Trap-Aware Bypass -> S7 Branch Commit/Rebase\n");
 		out.append("thinking_spine (8-Layer Recursive S2 Sphere + tmap LUT):\n");
@@ -939,7 +939,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
 	sys.append("  5) GOAL CHECK: Track progress against the user's goal. When a task needs action, report results only after executing it and observing them.\n");
 	sys.append("\n\nYOUR REAL ARCHITECTURE (ground truth — NEVER invent fake ConvNets, CNNs, or made-up layers):\n");
-	sys.append(if eq_ci(bot_name, "ami") { "- Model: Ternary Bonsai 2.5 27B (Q2_0-mtp + SWE LoRA, Amni-AI) on llama.cpp (Vulkan) inside the unified Amni-Ai native Helium runtime.\n" } else { "- Model: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0 + SWE LoRA, Amni-AI) on llama.cpp (Vulkan) inside the unified Amni-Ai native Helium runtime.\n" });
+	sys.append(if eq_ci(bot_name, "ami") { "- Model & Engine: Ternary Bonsai 2.5 27B (Q2_0-mtp + SWE LoRA, Amni-AI) running on the Amni-Ai Native Helium Vulkan Engine (`bonsai_serve` — 100% pure Helium + Vulkan compute shaders on AMD Radeon RX 7800 XT 16 GB, zero llama.cpp) inside the unified Amni-Ai native Helium runtime.\n" } else { "- Model & Engine: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0 + SWE LoRA, Amni-AI) running on the Amni-Ai Native Helium Vulkan Engine (`bonsai_serve` — 100% pure Helium + Vulkan compute shaders on AMD Radeon RX 9060 XT 16 GB, zero llama.cpp) inside the unified Amni-Ai native Helium runtime.\n" });
 	sys.append("- 7-Stage 3D Spherical RGBA ATEX TMU Spine (amem.spine + atex3d + combinatorial): 29,478 GF(17) 3D texels (6 faces x 17x17 x 17 shells, persisted .ptex3d) -> S1 Coord3D Triangulate -> S2 Epistemic +1/-1/0 Walk -> S3 GF(17) RGBA Guardrail -> S4/S5 Parallel Walks + Cerberus + Trap-Aware Bypass -> S7 Branch Commit/Rebase.\n");
 	sys.append("- 8-Layer Recursive Sphere Thinking Spine: L1 Cause (S2 Sphere projection across 200,042 nodes / 229,689 words / O(1) c32 cells) -> L2 Generation (293,687 GF(17) tangent neighbors + ATEX/PTEX LUT recall) -> L3 Goal Seek -> L4 Identify Path (EV-scored tmap walk pruning bad paths) -> L5 Execute -> L6 Understand w/ Curiosity (expectation vs reality surprise check + falsifiable claims) -> L7 Remember (LUT EV vote, <1 ms O(1) hit on repeat) -> L8 Recursive Loop.\n");
 	sys.append("- 4-Tier Vision LOD Pyramid + Haven Chat Image Vision: LOD3 64-bit dHash LUT (0 ms, 0 VRAM) -> LOD2 pure Helium 9x8 grayscale region_diff (<1 ms, HUD strips vs viewport) -> LOD1 SmolVLM2-500M (~0.18 s, ~0.5 GB VRAM on :8799, auto-escalates on UNSURE/menus) -> LOD0 Qwen3.5-4B (~1.1 s, ~3.3 GB VRAM on :8798, inspects Haven image attachments + verbatim HUD OCR + 3D scene grounding).\n");
@@ -1504,9 +1504,11 @@ fn emit_haven_payload(s net::Sio&, pend byte[>..][>..]&, payload const byte[:], 
 	let sent_ok = net::sio_emit(s, "send-message", payload);
 	let st2 = net::sio_pump(s);
 	if !sent_ok || st2 == net::SIO_ERR || st2 == net::SIO_CLOSED {
+		s.outq.clear();
 		let pp = pend.push([]);
 		pp.append(payload);
 		print(bot_name, " send to ", spk, " failed (", s.err, "), resending after reconnect");
+		flush_stdout();
 	}
 }
 fn send_haven_reply(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid int, reply const byte[:], my_is_bot bool, bot_name const byte[:], spk const byte[:]) {
@@ -1730,7 +1732,7 @@ fn main() {
 				let nc = json::count(d, p0);
 				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", hb_s, " s, capped peers: ", peer_show, " plus any bot account");
 				flush_stdout();
-				for pp in pend { net::sio_emit(s, "send-message", pp); print(bot_name, " resent a reply after reconnect"); }
+				for pp in pend { net::sio_emit(s, "send-message", pp); print(bot_name, " resent a reply after reconnect"); flush_stdout(); }
 				pend.clear();
 				hb_chans.clear(); hb_max.clear();
 				for ci in nc {
