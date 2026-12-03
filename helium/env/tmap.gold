@@ -823,4 +823,144 @@ fn chat_learn(dir const byte[:], msg const byte[:], path_used const byte[:], why
 	let wt = trim(why_note_txt);
 	if wt.len >= 6 { vote(dir, "chat_why", key[..], if wt.len > 220 { wt[..220] } else { wt }, true); }
 }
+fn sphere_tan_deg(node int) int {
+	if node < 0 || sphere::tan_src.len == 0 { return 0; }
+	var lo = 0;
+	var hi = sphere::tan_src.len;
+	while lo < hi {
+		let mid = (lo + hi) / 2;
+		if (sphere::tan_src[mid] as int) < node { lo = mid + 1; } else { hi = mid; }
+	}
+	var cnt = 0;
+	while lo < sphere::tan_src.len && (sphere::tan_src[lo] as int) == node { cnt++; lo++; }
+	return cnt;
+}
+fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, out byte[>..]&) {
+	let self_ref = any_ci(msg, "you|your|yourself|self_info") || (bot_name.len > 0 && has_ci(msg, bot_name));
+	if self_ref && any_ci(msg, "vision|lod|sphere|spheres|thinking|layer|layers|setup|architecture|model|bonsai|vram|gpu|hardware|harness|tmap|atex|ptex|headless|gamescope|self_info") {
+		out.append("self_arch");
+		return;
+	}
+	if game_live && any_ci(msg, "play|earn|buy|sell|move|walk|collect|explore|grind|fish|mine|hunt|act|start|continue") {
+		out.append("env_act");
+		return;
+	}
+	if any_ci(msg, "bash|python|helium|docker|script|function|regex|sql|dockerfile|snippet") {
+		out.append("code_synth");
+		return;
+	}
+	if any_ci(msg, "weather|forecast|price|stock|score|standings|news|latest|today|schedule|release date|who won") {
+		out.append("live_lookup");
+		return;
+	}
+	out.append("direct_reason");
+}
+fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], game_live bool, goal_out byte[>..]&, plan_tool_out byte[>..]&, trace_out byte[>..]&) int {
+	var key byte[>..] = [];
+	norm(msg, true, key);
+	if key.len == 0 {
+		goal_out.append("direct_reason");
+		return 0;
+	}
+	let has_sp = sphere::load();
+	let qw = if has_sp { skills::words(key[..], false) } else { skills::words("", false) };
+	var cat byte[>..] = [];
+	if has_sp && qw.len > 0 { skills::category(qw, cat); } else { cat.append("0.misc"); }
+	var n_nodes = 0;
+	var first_c32 = -1;
+	var tan_edges = 0;
+	if has_sp {
+		for w in qw {
+			let nd = w.node;
+			if nd >= 0 {
+				n_nodes++;
+				if first_c32 < 0 { first_c32 = sphere::cell(nd, 32); }
+				tan_edges += sphere_tan_deg(nd);
+			}
+		}
+	}
+	var seed_goal byte[>..] = [];
+	sphere_goal_seed(bot_name, msg, game_live, seed_goal);
+	var lut_goal byte[>..] = [];
+	let gpts = if seed_goal == "self_arch" || seed_goal == "env_act" { -1000 } else { near(dir, "chat_goal", key[..], 0.62, lut_goal) };
+	if gpts >= 1 && lut_goal.len > 0 { goal_out.append(lut_goal[..]); } else { goal_out.append(seed_goal[..]); }
+	var pool byte[>..] = [];
+	var rows Row[>..] = [];
+	load(dir, pool, rows);
+	var gkey byte[>..] = [];
+	gkey.append(goal_out[..]);
+	gkey.push('|');
+	gkey.append(key[..]);
+	var best_path byte[>..] = [];
+	var best_ev = -100000;
+	for i in rows.len {
+		let r = rows[i];
+		if pool[r.sa..r.sb] != "chat_next" || points(r) < 1 { continue; }
+		let rk = pool[r.ka..r.kb];
+		var bar = -1;
+		for bi in rk.len { if rk[bi] == '|' { bar = bi; break; } }
+		if bar <= 0 || rk[..bar] != goal_out[..] { continue; }
+		let sc = if rk[bar + 1..] == key[..] { 1.0 } else { sem_like_q(qw, key[..], rk[bar + 1..]) };
+		if sc < 0.52 { continue; }
+		let cand = pool[r.va..r.vb];
+		if expect_bad(pool[..], rows[..], goal_out[..], cand) { continue; }
+		let ev_tot = points(r) * 100 + r.ev;
+		if best_path.len == 0 || ev_tot > best_ev {
+			best_path.clear();
+			best_path.append(cand);
+			best_ev = ev_tot;
+		}
+	}
+	if goal_out == "self_arch" {
+		plan_tool_out.append("self_info");
+	} else if goal_out == "env_act" && game_live {
+		plan_tool_out.append("act");
+	} else if best_path.len > 0 {
+		if starts_with(best_path[..], "web_search") { plan_tool_out.append("web_search"); }
+		else if starts_with(best_path[..], "self_info") { plan_tool_out.append("self_info"); }
+		else if starts_with(best_path[..], "haven_kb") { plan_tool_out.append("haven_kb"); }
+	}
+	trace_out.append("SPHERE 8-LAYER THINKING TRACE:\n");
+	format(trace_out, "  [L1 Cause] domain=", cat, " s2_nodes=", n_nodes, " c32=", first_c32, "\n");
+	format(trace_out, "  [L2 Generation] gf17_tangents=", tan_edges);
+	var lrec byte[>..] = [];
+	let nhits = chat_recall(dir, msg, lrec);
+	format(trace_out, " lut_recalls=", nhits, "\n");
+	format(trace_out, "  [L3 Goal Seek] target=", goal_out, if gpts >= 1 { " (from LUT)\n" } else { " (from Sphere anchors)\n" });
+	format(trace_out, "  [L4 Identify Path] route=", if plan_tool_out.len > 0 { plan_tool_out[..] } else if best_path.len > 0 { best_path[..] } else { "direct_synthesis" }, "\n");
+	if lrec.len > 0 { trace_out.append(lrec[..]); }
+	return n_nodes + nhits;
+}
+fn sphere_mid_check(dir const byte[:], goal_kind const byte[:], tool_name const byte[:], ok bool, nudge_out byte[>..]&) bool {
+	var exp byte[>..] = [];
+	let pts = expect_get(dir, goal_kind, tool_name, exp);
+	let actual = if ok { "ok" } else { "fail" };
+	if dir.len > 0 && goal_kind.len > 0 && tool_name.len > 0 {
+		make_dir(dir);
+		var ek byte[>..] = [];
+		ek.append(goal_kind); ek.push('|');
+		for c in trim(tool_name) { ek.push(low(c)); }
+		vote(dir, "expect", ek[..], actual, true);
+	}
+	if !ok || (pts >= 1 && exp.len > 0 && exp != actual) {
+		format(nudge_out, "\n\n[SPHERE L6 SURPRISE -> L8 LOOP]: ", tool_name, " returned ", actual, if exp.len > 0 { " (expected " } else { "" }, exp, if exp.len > 0 { "). " } else { ". " }, "Do NOT guess or invent details — pivot to another verified source or state only confirmed facts.");
+		return true;
+	}
+	return false;
+}
+fn sphere_settle(dir const byte[:], msg const byte[:], goal_kind const byte[:], path_used const byte[:], why_txt const byte[:], won bool, ev_milli int) {
+	var key byte[>..] = [];
+	norm(msg, true, key);
+	if dir.len == 0 || key.len < 4 { return; }
+	make_dir(dir);
+	if goal_kind.len > 0 { vote_ev(dir, "chat_goal", key[..], goal_kind, won, ev_milli); }
+	let pt = trim(path_used);
+	if pt.len > 0 && goal_kind.len > 0 {
+		var gk byte[>..] = [];
+		gk.append(goal_kind); gk.push('|'); gk.append(key[..]);
+		let clipped = if pt.len > 180 { pt[..180] } else { pt };
+		vote_ev(dir, "chat_next", gk[..], clipped, won, ev_milli);
+	}
+	chat_learn(dir, msg, pt, why_txt, won);
+}
 ```

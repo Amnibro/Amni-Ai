@@ -194,6 +194,18 @@ fn main() {
 	tmap::chat_learn(dc[..], "what is the current weather in buffalo ny", "web_search buffalo weather", "verify temperature from source", true);
 	o.clear();
 	check::ok("s7 chat_recall sphere hit", tmap::chat_recall(dc[..], "check weather forecast for buffalo", o) >= 1 && find(o[..], "web_search buffalo weather") >= 0);
+	var sg byte[>..] = []; var st byte[>..] = []; var strc byte[>..] = [];
+	let sn = tmap::sphere_think(dc[..], "Adam", "I gave Adam a 3 layer mini vision setup", false, sg, st, strc);
+	check::ok("s8 sphere_think self_arch vision", sn >= 2 && sg == "self_arch" && st == "self_info");
+	check::ok("s8 sphere_think 4-layer trace", find(strc[..], "[L1 Cause]") >= 0 && find(strc[..], "[L2 Generation]") >= 0 && find(strc[..], "[L3 Goal Seek]") >= 0 && find(strc[..], "[L4 Identify Path]") >= 0);
+	tmap::sphere_settle(dc[..], "what is the current weather in buffalo ny", "live_lookup", "web_search(buffalo weather)", "check forecast", true, 500);
+	sg.clear(); st.clear(); strc.clear();
+	let _ = tmap::sphere_think(dc[..], "Adam", "check current weather in buffalo", false, sg, st, strc);
+	check::ok("s8 sphere_think learned route", sg == "live_lookup" && st == "web_search");
+	var snudge byte[>..] = [];
+	check::ok("s8 sphere_mid_check ok first", !tmap::sphere_mid_check(dc[..], "live_lookup", "web_search", true, snudge));
+	snudge.clear();
+	check::ok("s8 sphere_mid_check surprise on fail", tmap::sphere_mid_check(dc[..], "live_lookup", "web_search", false, snudge) && find(snudge[..], "SPHERE L6 SURPRISE -> L8 LOOP") >= 0);
 	check::done("tmap");
 }
 ```

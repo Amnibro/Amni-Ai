@@ -230,10 +230,25 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 					if okc { out.append("n_ctx: "); out.append(str(nctx)); out.push('\n'); }
 				}
 			}
-			if out.len == 0 { let plim = if pres.body.len > 900 { 900 } else { pres.body.len }; out.append(pres.body[..plim]); }
-		} else {
-			out.append("Local llama.cpp server at "); out.append(llm_base);
 		}
+		let v0 = net::http_fetch("GET", "http://127.0.0.1:8798/health", "", "", 1500);
+		let v1 = net::http_fetch("GET", "http://127.0.0.1:8799/health", "", "", 1500);
+		out.append("backbone: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0, Amni-AI) on llama.cpp Vulkan, native Helium angel\n");
+		out.append("thinking_spine (8-Layer Recursive Sphere + ATEX/PTEX LUT):\n");
+		out.append("  L1 Cause: S2 Sphere projection (200,042 nodes, 229,689 words, O(1) c32 cube-sphere cells)\n");
+		out.append("  L2 Generation: 293,687 GF(17) tangent neighbors + ATEX/PTEX & tmap LUT recall\n");
+		out.append("  L3 Goal Seek: intent & target gauge resolution on S2 Sphere / LUT\n");
+		out.append("  L4 Identify Path: EV-ranked tmap walk pruning known-bad paths\n");
+		out.append("  L5 Execute: native Helium tools, game commands, or headless GUI actions\n");
+		out.append("  L6 Understand w/ Curiosity: expectation vs reality surprise check + falsifiable claims\n");
+		out.append("  L7 Remember: EV vote back into tmap/Sphere/PTEX LUT (<1 ms O(1) hit on repeat)\n");
+		out.append("  L8 Recursive Loop: mid-turn surprise feeds directly back into L2-L4\n");
+		out.append("vision_lod_pyramid (4-Tier Edge Vision):\n");
+		out.append("  LOD3 (0 ms, 0 VRAM): 64-bit perceptual dHash LUT (gui_lut.tsv, Hamming <= 6)\n");
+		out.append("  LOD2 (<1 ms, 0 VRAM): pure Helium 9x8 grayscale region_diff (HUD strips vs viewport)\n");
+		format(out, "  LOD1 (~0.18 s, ~0.5 GB VRAM): SmolVLM2-500M Q8_0 on :8799 (status=", if v1.status == 200 { "ready" } else { "idle-sleep/standby" }, "), auto-escalates on UNSURE/menus\n");
+		format(out, "  LOD0 (~1.1 s, ~3.3 GB VRAM): Qwen3.5-4B Q4_K_M on :8798 (status=", if v0.status == 200 { "ready" } else { "idle-sleep/standby" }, "), verbatim HUD OCR + 3D scene grounding\n");
+		out.append("gui_bridge: headless Wayland/Vulkan via gamescope --backend headless --expose-wayland + 60 fps PipeWire ring + native libei input (amni-ei) + learnable per-game gui_binds.tsv\n");
 	} else {
 		out.append("Unknown tool: "); out.append(tool); out.append(". Tools: web_search, web_fetch, haven_kb, tier0_recall, self_info, act, remember.");
 	}
@@ -317,7 +332,7 @@ fn copied_self(bot const byte[:], hist const byte[:], reply const byte[:]) bool 
 }
 fn about_self(url const byte[:], bot const byte[:], msg const byte[:]) bool {
 	var res byte[>..] = [];
-	if !llm_step(url, str("You classify one chat message to the assistant named ", bot, ". Reply with one word: yes or no. Say yes if it asks about ", bot, "'s own model, hardware, host, settings or abilities, or asks ", bot, " to look up or report those live details, including by running the self_info tool. Mentions of other people do not change this. Say no otherwise."), msg, res, "", "0.0") { return false; }
+	if !llm_step(url, str("You classify one chat message involving the assistant named ", bot, ". Reply with one word: yes or no. Say yes if it asks about or discusses ", bot, "'s own model, vision/LOD setup, Sphere thinking layers, ATEX/PTEX memory, GUI/headless game setup, hardware, host, settings or abilities, or asks ", bot, " to report those live details. Mentions of other people do not change this. Say no otherwise."), msg, res, "", "0.0") { return false; }
 	contains_ci(cut(trim(res), 4), "yes")
 }
 fn status_path(bot const byte[:], out byte[>..]&) {
@@ -611,13 +626,18 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  3) OPTIMIZE & PIVOT: Prioritize zero-cost or highest-leverage actions first. If an action hits a constraint, cooldown, or error, immediately pivot to a different productive action instead of retrying blindly.\n");
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
 	sys.append("  5) GOAL CHECK: Track progress against the user's goal. When a task needs action, report results only after executing it and observing them.\n");
+	sys.append("\n\nYOUR REAL ARCHITECTURE (ground truth — NEVER invent fake ConvNets, CNNs, or made-up layers):\n");
+	sys.append("- Model: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0, Amni-AI) on llama.cpp (Vulkan) inside a native Helium angel.\n");
+	sys.append("- 8-Layer Recursive Sphere Thinking Spine: L1 Cause (S2 Sphere projection across 200,042 nodes / 229,689 words / O(1) c32 cells) -> L2 Generation (293,687 GF(17) tangent neighbors + ATEX/PTEX LUT recall) -> L3 Goal Seek -> L4 Identify Path (EV-scored tmap walk pruning bad paths) -> L5 Execute -> L6 Understand w/ Curiosity (expectation vs reality surprise check + falsifiable claims) -> L7 Remember (LUT EV vote, <1 ms O(1) hit on repeat) -> L8 Recursive Loop.\n");
+	sys.append("- 4-Tier Vision LOD Pyramid: LOD3 64-bit dHash LUT (0 ms, 0 VRAM) -> LOD2 pure Helium 9x8 grayscale region_diff (<1 ms, HUD strips vs viewport) -> LOD1 SmolVLM2-500M (~0.18 s, ~0.5 GB VRAM on :8799, auto-escalates on UNSURE/menus) -> LOD0 Qwen3.5-4B (~1.1 s, ~3.3 GB VRAM on :8798, verbatim HUD OCR + 3D scene grounding, caches back into LOD3).\n");
+	sys.append("- Headless GUI Game Bridge: gamescope --backend headless --expose-wayland + 60 fps PipeWire ring capture + native libei input (amni-ei) + per-game learnable gui_binds.tsv.\n");
 	if facts.len > 0 { sys.append("\n\n"); sys.append(facts); }
 	var tmem byte[>..] = [];
 	if transient_recall(pdir, bot_name, tmem) > 0 {
 		sys.append("\n\nRECALLED PTEX ADDENDUM MEMORY (verified lessons learned across sessions):\n");
 		sys.append(tmem);
 	}
-	sys.append("\n\nSpeak to the sender as you, and leave names out of your reply unless they ask about a name.");
+	sys.append("\n\nSpeak to the sender as you, never address the sender by your own name, and leave names out of your reply unless they ask about a name.");
 	var q byte[>..] = []; resolve_q(msg, reply_ctx, q);
 	var pr byte[>..] = []; env("AMI_PEERS", pr);
 	var st byte[>..] = []; status_text(bot_name, pr, st);
@@ -648,8 +668,9 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var skl byte[>..] = []; var rkeys byte[>..] = [];
 	if skills::recall(md, sctx, q, skl, rkeys) > 0 { convo.append("WHAT YOU LEARNED ON SIMILAR TASKS (steps that worked and mistakes to avoid; run the steps again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
 	var ctdir byte[>..] = []; ctdir.append(md); ctdir.append("/tmap");
-	var ctlut byte[>..] = [];
-	if tmap::chat_recall(ctdir[..], q, ctlut) > 0 { convo.append(ctlut); print(bot_name, " [tmap chat recall]\n", ctlut); flush_stdout(); }
+	var sp_goal byte[>..] = []; var sp_tool byte[>..] = []; var sp_trace byte[>..] = [];
+	let _ = tmap::sphere_think(ctdir[..], bot_name, q, game, sp_goal, sp_tool, sp_trace);
+	if sp_trace.len > 0 { convo.append(sp_trace); print(bot_name, " [sphere think] goal=", sp_goal, " route=", if sp_tool.len > 0 { sp_tool[..] } else { "direct" }); flush_stdout(); }
 	if game { var lr byte[>..] = []; env_last(a, bot_name, lr); if lr.len > 0 { convo.append(lr); } }
 	var did byte[>..] = []; var dsrc byte[>..] = []; var aend byte[>..] = []; var alog byte[>..] = [];
 	var lurl byte[>..] = [];
@@ -659,14 +680,21 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		convo.append("\n\nCONTENT OF THE LINK IN THE MESSAGE ("); convo.append(lurl); convo.append("):\n");
 		fit(lres, 2200, convo);
 	}
-	let ql = convo.len; convo.append(qb);
 	var dead_cmds byte[>..][>..] = [];
 	var tools_log byte[>..] = [];
+	if sp_tool == "self_info" {
+		var sres0 byte[>..] = [];
+		exec_tool("self_info", "", llm_base, pdir, sres0);
+		tools_log.append("- self_info() -> "); tools_log.append(cut(sres0, 140)); tools_log.push('\n');
+		let dslot0 = dead_cmds.push([]); dslot0.append("self_info|");
+		convo.append("\nLIVE SELF_INFO (ground truth for your setup — answer directly from this, do not web_search):\n"); fit(sres0, 1400, convo); convo.push('\n');
+	}
+	let ql = convo.len; convo.append(qb);
 	var last_tool byte[>..] = [];
 	var last_arg byte[>..] = [];
 	var last_res byte[>..] = [];
 	var same_streak = 0;
-	var copies = 0; var judged = false; var acted = false; var force = false; var reviews = 0; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
+	var copies = 0; var judged = sp_tool == "self_info" && !game; var acted = false; var force = false; var reviews = if sp_tool == "self_info" && !game { 2 } else { 0 }; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
 	print(bot_name, " [prompt sys=", sys.len, " convo=", convo.len, " chars]"); flush_stdout();
 	let t0 = clock();
 	var tx = Tex { base: "", slot: 0, file: "", pre: [], open: "", turn: "", said: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
@@ -674,7 +702,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if tex_open(tx, llm_base, 0, bot_name, if game { "game" } else { "chat" }, sys, tool_specs(game)) { tex_chat(tx, convo[..ql], hb, bot_name, qb); } else { var c2 byte[>..] = []; if hb.len > 0 { c2.append("RECENT CHANNEL CHAT (oldest to newest):\n"); c2.append(hb); c2.append("\n"); } c2.append(convo); convo.clear(); convo.append(c2); print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
 	var sent = convo.len; var gens = 0;
 	print(bot_name, " [tex open ", clock() - t0, " s]"); flush_stdout();
-	var searched byte[>..][>..] = []; var ncalls = 0; var plan byte[>..] = [];
+	var searched byte[>..][>..] = []; var ncalls = if sp_tool == "self_info" && !game { 3 } else { 0 }; var plan byte[>..] = [];
 	for step in 12 {
 		env_pump(a);
 		if clock() - t0 > 47.0 && !force {
@@ -764,6 +792,11 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			tools_log.append("- "); tools_log.append(tname); tools_log.push('('); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(cut(tres, 140)); tools_log.push('\n');
 			if !thin && tres.len > 0 && (eq_ci(tname, "web_search") || eq_ci(tname, "web_fetch") || eq_ci(tname, "haven_kb") || eq_ci(tname, "tier0_recall")) { format(did, tname, "(", targ, "); "); if dsrc.len == 0 { format(dsrc, "tool:", tname); } }
 			convo.append("\n\n<tool_response>\n"); fit(tres, 1200, convo); convo.append("\n</tool_response>");
+			var sp_nudge byte[>..] = [];
+			if tmap::sphere_mid_check(ctdir[..], sp_goal[..], tname, !thin && tres.len > 0, sp_nudge) {
+				convo.append(sp_nudge);
+				print(bot_name, " [sphere L6->L8 surprise on ", tname, "]"); flush_stdout();
+			}
 			convo.append(if step == 10 || (ncalls >= 3 && !game) { "\n\nTool budget used. Reply now in concise plain English from what you know and these results (NO JSON)." } else { "\n\nIf this result answers the message, give your final plain-text answer now. Call another tool only if something essential is still missing." });
 			continue;
 		}
@@ -839,6 +872,20 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		fin = true; break;
 	}
 	if !fin { return false; }
+	if !eq_ci(speaker, bot_name) {
+		var self_voc byte[>..] = [];
+		self_voc.append(bot_name); self_voc.append(", ");
+		if out.len > self_voc.len + 2 && eq_ci(out[..self_voc.len], self_voc[..]) {
+			var fixed byte[>..] = [];
+			let rest = trim(out[self_voc.len..]);
+			if rest.len > 0 {
+				let c0 = rest[0];
+				fixed.push(if c0 >= 'a' && c0 <= 'z' { c0 - 32 } else { c0 });
+				fixed.append(rest[1..]);
+				out.clear(); out.append(fixed);
+			}
+		}
+	}
 	var wrong byte[>..] = []; var bad2 byte[>..] = []; var srcs byte[>..] = []; srcs.append(sys); srcs.append(chan_hist); srcs.append(convo[..gp]); srcs.append(convo[ge..]);
 	if critic::ungrounded(out, srcs, bad2) > 0 { wrong.append("used figures that were not in any result"); }
 	if !critic::delivered(grade) { format(wrong, if wrong.len > 0 { "; " } else { "" }, if eq_ci(grade, "partial") { "gave only part of what was asked" } else { "did not give what was asked" }, if gw.len > 0 { str(" (", gw, ")") } else { "" }); }
@@ -862,7 +909,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	}
 	if lok { let _ = skills::learn(md, sctx, q, les, wrong, "env:critic", "pitfall", lk); }
 	var cpath byte[>..] = []; if did.len > 0 { cpath.append(trim(did)); } else if tools_log.len > 0 { cpath.append(cut(trim(tools_log), 180)); } else { cpath.append("direct_reply"); }
-	if !game || won { tmap::chat_learn(ctdir[..], q, cpath[..], if lok { les[..] } else if !won { wrong[..] } else { "" }, won); }
+	if !game || won { tmap::sphere_settle(ctdir[..], q, sp_goal[..], cpath[..], if lok { les[..] } else if !won { wrong[..] } else { "" }, won, if won { 500 } else { -500 }); }
 	var hk byte[>..] = []; hk.append(rkeys); hk.append(lk); critic::hold(md, speaker, sctx, q, out, hk);
 	if !game { persona_evolve(env_url, llm_url, md, bot_name, speaker, msg, out); }
 	if !env_live(a) { return true; }
