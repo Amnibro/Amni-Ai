@@ -1324,7 +1324,6 @@ fn is_game_turn(bot_name const byte[:], env_users const byte[:], recs const byte
 	}
 	var ask byte[>..] = []; ask.append(content);
 	let replied_me = starts_with(reply_ctx, str(bot_name, ": "));
-	if replied_me { ask.push('\n'); ask.append(reply_ctx); }
 	if prev_msg.len > 0 && !is_command(prev_msg) {
 		var pm_img byte[>..] = []; var pm_url byte[>..] = [];
 		if !find_img_token(prev_msg, hbase[..], pm_img) && !extract_url(prev_msg, pm_url) {
