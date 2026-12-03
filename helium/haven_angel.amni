@@ -233,7 +233,12 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 		}
 		let v0 = net::http_fetch("GET", "http://127.0.0.1:8798/health", "", "", 1500);
 		let v1 = net::http_fetch("GET", "http://127.0.0.1:8799/health", "", "", 1500);
-		out.append("backbone: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0, Amni-AI) on llama.cpp Vulkan, native Helium angel\n");
+		var mname byte[>..] = [];
+		if !env("AMI_MODEL_NAME", mname) || mname.len == 0 {
+			mname.clear();
+			mname.append("Ternary Bonsai (Q2_0, Amni-AI)");
+		}
+		format(out, "backbone: ", mname, " on llama.cpp Vulkan, native Helium angel (Amni-Ai-bonsai)\n");
 		out.append("thinking_spine (8-Layer Recursive Sphere + ATEX/PTEX LUT):\n");
 		out.append("  L1 Cause: S2 Sphere projection (200,042 nodes, 229,689 words, O(1) c32 cube-sphere cells)\n");
 		out.append("  L2 Generation: 293,687 GF(17) tangent neighbors + ATEX/PTEX & tmap LUT recall\n");
@@ -627,7 +632,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
 	sys.append("  5) GOAL CHECK: Track progress against the user's goal. When a task needs action, report results only after executing it and observing them.\n");
 	sys.append("\n\nYOUR REAL ARCHITECTURE (ground truth — NEVER invent fake ConvNets, CNNs, or made-up layers):\n");
-	sys.append("- Model: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0, Amni-AI) on llama.cpp (Vulkan) inside a native Helium angel.\n");
+	sys.append(if eq_ci(bot_name, "ami") { "- Model: Ternary Bonsai 2.5 27B (Q2_0-mtp + SWE LoRA, Amni-AI) on llama.cpp (Vulkan) inside a native Helium angel.\n" } else { "- Model: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0 + SWE LoRA, Amni-AI) on llama.cpp (Vulkan) inside a native Helium angel.\n" });
 	sys.append("- 8-Layer Recursive Sphere Thinking Spine: L1 Cause (S2 Sphere projection across 200,042 nodes / 229,689 words / O(1) c32 cells) -> L2 Generation (293,687 GF(17) tangent neighbors + ATEX/PTEX LUT recall) -> L3 Goal Seek -> L4 Identify Path (EV-scored tmap walk pruning bad paths) -> L5 Execute -> L6 Understand w/ Curiosity (expectation vs reality surprise check + falsifiable claims) -> L7 Remember (LUT EV vote, <1 ms O(1) hit on repeat) -> L8 Recursive Loop.\n");
 	sys.append("- 4-Tier Vision LOD Pyramid: LOD3 64-bit dHash LUT (0 ms, 0 VRAM) -> LOD2 pure Helium 9x8 grayscale region_diff (<1 ms, HUD strips vs viewport) -> LOD1 SmolVLM2-500M (~0.18 s, ~0.5 GB VRAM on :8799, auto-escalates on UNSURE/menus) -> LOD0 Qwen3.5-4B (~1.1 s, ~3.3 GB VRAM on :8798, verbatim HUD OCR + 3D scene grounding, caches back into LOD3).\n");
 	sys.append("- Headless GUI Game Bridge: gamescope --backend headless --expose-wayland + 60 fps PipeWire ring capture + native libei input (amni-ei) + per-game learnable gui_binds.tsv.\n");
