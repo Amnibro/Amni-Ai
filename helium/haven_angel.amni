@@ -102,17 +102,21 @@ fn inspect_chat_image(img_url const byte[:], question const byte[:], out byte[>.
 	body.append(". Identify the exact character/Pokemon/object, visible text, colors, and key details accurately without guessing unrelated items.\"}]}]}");
 	gui::post_vision(vurl[..], body[..], 25, out)
 }
-fn is_helium_code_req(q const byte[:], chan_hist const byte[:]) bool {
+fn is_helium_code_req(q const byte[:], reply_ctx const byte[:], chan_hist const byte[:]) bool {
 	if contains_ci(q, "kernel level rewrite") || contains_ci(q, "what is helium") { return false; }
+	let other_lang = contains_ci(q, "python") || contains_ci(q, "bash") || contains_ci(q, "docker") || contains_ci(q, "javascript") || contains_ci(q, "rust") || contains_ci(q, "sql") || contains_ci(q, "c++") || contains_ci(q, "in c ") || contains_ci(q, "golang");
+	if other_lang && !contains_ci(q, "helium") && !contains_ci(q, ".he") { return false; }
 	let lang = contains_ci(q, "helium") || contains_ci(q, ".he ") || contains_ci(q, ".he?") || contains_ci(q, ".amni");
-	let act = contains_ci(q, "write") || contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "function") || contains_ci(q, "code") || contains_ci(q, "calculate") || contains_ci(q, "hello world") || contains_ci(q, "implement") || contains_ci(q, "prime") || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "optimize") || contains_ci(q, "refactor");
+	let act = contains_ci(q, "generate") || contains_ci(q, "write") || contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "function") || contains_ci(q, "code") || contains_ci(q, "calculate") || contains_ci(q, "hello world") || contains_ci(q, "implement") || contains_ci(q, "prime") || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "optimize") || contains_ci(q, "refactor");
 	if lang && act { return true; }
+	let ht = tail(chan_hist, 1800);
+	let he_thread = contains(reply_ctx, "```he") || contains(reply_ctx, "```amni") || contains_ci(reply_ctx, ".he`") || contains_ci(reply_ctx, "program.he") || contains_ci(reply_ctx, "primes.he") || contains_ci(ht, "```he") || contains_ci(ht, "```amni") || contains_ci(ht, "program.he") || contains_ci(ht, "primes.he");
+	if !other_lang && he_thread && (contains_ci(q, "generate a script") || contains_ci(q, "write a script") || contains_ci(q, "write a program") || (act && (contains_ci(q, "prime") || contains_ci(q, "sieve") || contains_ci(q, "script")))) { return true; }
+	let reply_has_he = contains(reply_ctx, "```he") || contains(reply_ctx, "```amni") || contains_ci(reply_ctx, "program.he") || contains_ci(reply_ctx, "primes.he");
+	if reply_has_he && (contains_ci(q, "cap") || contains_ci(q, "ram") || contains_ci(q, "sqrt") || contains_ci(q, "divis") || contains_ci(q, "odd") || contains_ci(q, "sieve") || contains_ci(q, "faster") || contains_ci(q, "instead") || contains_ci(q, "step further") || contains_ci(q, "maybe you could") || contains_ci(q, "try ")) { return true; }
 	let follow_edit = (contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "instead of checking")) && (contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "code") || contains_ci(q, "function"));
 	let follow_bench = (contains_ci(q, "bench") || contains_ci(q, "benchmark") || contains_ci(q, "compare")) && (contains_ci(q, ".he") || contains_ci(q, "prime") || contains_ci(q, "v3") || contains_ci(q, "v4") || contains_ci(q, "script") || contains_ci(q, "version") || contains_ci(q, "helium"));
-	if follow_edit || follow_bench {
-		let ht = tail(chan_hist, 1800);
-		if contains_ci(q, ".he") || contains_ci(ht, "```he") || contains_ci(ht, "```amni") || contains_ci(ht, ".he") || contains_ci(ht, "primes.he") || contains_ci(ht, "program.he") || contains_ci(ht, "prime_numbers") { return true; }
-	}
+	if (follow_edit || follow_bench) && (he_thread || contains_ci(q, ".he") || contains_ci(ht, "prime_numbers")) { return true; }
 	false
 }
 fn strip_code_fences(src const byte[:], out byte[>..]&) {
@@ -218,6 +222,16 @@ fn he_semantic_ok(user_msg const byte[:], code const byte[:], run_out const byte
 	if contains_ci(user_msg, "prime") && (contains(run_out, "2, 3, 4") || contains(run_out, "4, 5, 6") || contains(run_out, " 4, ")) {
 		err_out.clear();
 		err_out.append("LOGIC BUG: output printed composite even numbers (4, 6, 8...)! Check `if n % 2 == 0 { return n == 2; }` before stepping odd divisors `d = 3; d += 2`.");
+		return false;
+	}
+	if contains_ci(user_msg, "prime") && (contains(code, "d = 3") || contains(code, "d ~= 3")) && !contains(code, "% 2") && !contains(code, "primes") {
+		err_out.clear();
+		err_out.append("LOGIC BUG: `d` starts at 3 (`d += 2`), so even numbers > 2 are never checked! Add `if n % 2 == 0 { return n == 2; }` right after `if n < 2`.");
+		return false;
+	}
+	if contains_ci(user_msg, "cap") && contains_ci(user_msg, "primes") && (!contains(code, ".len") || (!contains(code, "+= 2") && !contains(code, "+ 2"))) {
+		err_out.clear();
+		err_out.append("REQUIREMENT MISS: user asked to cap the length of `primes` (e.g. `if primes.len < MAX_PRIMES { primes.push(n); }`) AND when `last * last < n`, check odd numbers from `primes[primes.len - 1] + 2` up to `d * d <= n` (`d += 2`)!");
 		return false;
 	}
 	if (contains_ci(user_msg, "compare") || contains_ci(user_msg, "benchmark") || contains_ci(user_msg, "performance")) && !contains_ci(code, "time_ns") && !contains_ci(code, "clock") {
@@ -1012,13 +1026,16 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		fit(lres, 2200, convo);
 	}
 	var he_code byte[>..] = []; var he_run byte[>..] = []; var has_he = false;
-	if !game && !has_vis && is_helium_code_req(q, chan_hist) {
+	if !game && !has_vis && is_helium_code_req(q, reply_ctx, chan_hist) {
 		let want_amni = contains_ci(q, ".amni");
-		let is_edit_or_cmp = contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "tweak") || contains_ci(q, "instead of") || contains_ci(q, "step further") || contains_ci(q, "compare") || contains_ci(q, "bench") || contains_ci(q, "version") || contains_ci(q, "previous");
+		let has_reply_code = contains(reply_ctx, "```") || contains_ci(reply_ctx, ".he");
+		let is_edit_or_cmp = has_reply_code || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "tweak") || contains_ci(q, "instead of") || contains_ci(q, "step further") || contains_ci(q, "compare") || contains_ci(q, "bench") || contains_ci(q, "version") || contains_ci(q, "previous");
 		print(bot_name, " [hc helium synth starting (want_amni=", want_amni, " edit_ctx=", is_edit_or_cmp, ")]"); flush_stdout();
 		var he_task byte[>..] = [];
 		let htail = tail(chan_hist, 1600);
-		if is_edit_or_cmp && (contains(htail, "```") || contains_ci(htail, ".he")) {
+		if has_reply_code {
+			format(he_task, "EARLIER CODE BEING REPLIED TO:\n", reply_ctx, "\n\nUSER REQUEST (modify the code above to implement EVERY requested change — do NOT return the unmodified script):\n", msg);
+		} else if is_edit_or_cmp && (contains(htail, "```") || contains_ci(htail, ".he")) {
 			format(he_task, "RECENT CHANNEL CODE CONTEXT:\n", htail, "\n\nUSER REQUEST (implement the exact requested comparison/optimization — do NOT repeat an unedited earlier script):\n", msg);
 		} else {
 			he_task.append(msg);
@@ -1027,7 +1044,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			has_he = true;
 			let he_ext = if want_amni { "amni" } else { "he" };
 			format(tools_log, "- hc_verify(program.", he_ext, ") -> PASS", if he_run.len > 0 { str("; output: ", cut(trim(he_run[..]), 160)) } else { "" }, "\n");
-			format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (already compiled & verified with `hc` — output this EXACT code block verbatim inside ```", he_ext, " ... ```. Describe ONLY what this code actually does and quote ONLY real numbers from VERIFIED `hc` EXECUTION OUTPUT; NEVER invent file paths, percentages, or features not in the code! Tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
+			format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (already compiled & verified with `hc` — explain the exact solution or modification in 1-2 fresh sentences, then output this EXACT code block verbatim inside ```", he_ext, " ... ```. Quote ONLY real numbers from VERIFIED `hc` EXECUTION OUTPUT; NEVER invent file paths, percentages, or features not in the code! Tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
 			if he_run.len > 0 { format(convo, "VERIFIED `hc` EXECUTION OUTPUT:\n", cut(trim(he_run[..]), 400), "\n"); }
 			print(bot_name, " [hc helium synth PASS len=", he_code.len, " out=", cut(trim(he_run[..]), 120), "]"); flush_stdout();
 		}
@@ -1145,7 +1162,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			print(bot_name, " [step=", step, " tool:", tname, " arg=", targ, "] -> ", tres.len, " bytes");
 			flush_stdout();
 			tools_log.append("- "); tools_log.append(tname); tools_log.push('('); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(cut(tres, 140)); tools_log.push('\n');
-			if !thin && tres.len > 0 && (eq_ci(tname, "web_search") || eq_ci(tname, "web_fetch") || eq_ci(tname, "haven_kb") || eq_ci(tname, "tier0_recall")) { format(did, tname, "(", targ, "); "); if dsrc.len == 0 { format(dsrc, "tool:", tname); } }
+			if !thin && tres.len > 0 && (eq_ci(tname, "web_search") || eq_ci(tname, "web_fetch") || eq_ci(tname, "haven_kb") || eq_ci(tname, "tier0_recall") || eq_ci(tname, "hc_run")) { format(did, tname, "(", cut(targ, 80), "); "); if dsrc.len == 0 { format(dsrc, "tool:", tname); } }
+			if eq_ci(tname, "hc_run") && contains(tres, "hc build PASS") { judged = true; reviews = 2; }
 			convo.append("\n\n<tool_response>\n"); fit(tres, 1200, convo); convo.append("\n</tool_response>");
 			var sp_nudge byte[>..] = [];
 			if tmap::sphere_mid_check(ctdir[..], sp_goal[..], tname, !thin && tres.len > 0, sp_nudge) {
@@ -1199,7 +1217,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			convo.append("\n\n[HARNESS]: You only know the KNOWN LIVE TOOL STATE above. Do not invent tool activity, and do not claim you lack internet or tools. If you do not know what another bot is doing, say you do not know. Answer in plain sentences.");
 			continue;
 		}
-		if copied_self(bot_name, chan_hist, clean) && step < 10 && copies < 2 {
+		if !has_he && !contains_ci(tools_log, "hc_run(") && copied_self(bot_name, chan_hist, clean) && step < 10 && copies < 2 {
 			copies++;
 			print(bot_name, " [step=", step, " rejected copy of own earlier reply]"); flush_stdout();
 			convo.append("\n\n[HARNESS]: Do not reuse the wording of your earlier messages; say it fresh. Answer this message using the people and history already provided. If someone wrote in the chat above, they are in the chat.");
@@ -1259,7 +1277,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if has_he && he_code.len > 0 {
 		let want_amni = contains_ci(q, ".amni");
 		let f0 = at_of(out, "```");
-		if f0 < 0 || (!want_amni && (contains_ci(out, "fn ") || contains(out, "{"))) {
+		if !contains(out, trim(he_code[..])) {
 			var rebuilt byte[>..] = [];
 			if f0 > 0 { rebuilt.append(trim(out[..f0])); rebuilt.append("\n\n"); }
 			else if f0 < 0 { rebuilt.append(trim(out)); rebuilt.append("\n\n"); }
@@ -1325,7 +1343,7 @@ fn is_game_turn(bot_name const byte[:], env_users const byte[:], recs const byte
 	if extract_haven_img(content, reply_ctx, htxt[..], hbase[..], tmp_img) { return false; }
 	var tmp_url byte[>..] = [];
 	if extract_url(content, tmp_url) { return false; }
-	if is_helium_code_req(content, htxt[..]) { return false; }
+	if is_helium_code_req(content, reply_ctx, htxt[..]) { return false; }
 	if contains_ci(content, "prototype upgrade") || contains_ci(content, "what model") || contains_ci(content, "your model") || contains_ci(content, "self_info") || contains_ci(content, "vision setup") || contains_ci(content, "thinking layer") { return false; }
 	var names_chan_bot = false;
 	gm_lines(env_users) { u => { if u.len > 0 && env_word(u, content, true) { names_chan_bot = true; } } };
