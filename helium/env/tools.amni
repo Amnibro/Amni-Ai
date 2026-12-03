@@ -13,13 +13,23 @@ fn tool_add(out byte[>..]&, name const byte[:], prop const byte[:], desc const b
 fn tool_specs(game bool) byte[>..] {
 	var out byte[>..] = [];
 	out.push('[');
-	tool_add(out, "web_search", "query", "Live web search. Use it before answering about records, sports, news, weather, prices, schedules, official rules or requirements, exact figures or links, and whenever you are not sure of a fact.");
-	tool_add(out, "web_fetch", "url", "Fetch a web page or a raw GitHub file by its https URL.");
-	tool_add(out, "haven_kb", "topic", "Official Haven self-hosting docs and scripts. Use the topic selfhost.");
+	tool_add(out, "execute_code", "code", "Run sandboxed Python 3 code (math, statistics, fractions, collections, json, csv, re, datetime allowed; no OS/network/file escape). Use for exact counting, tallies, probability, stats, JSON/CSV parsing, unit conversion, or multi-step math.");
+	tool_add(out, "eval_expression", "expression", "Evaluate a single safe Python math/stats expression (math.*, statistics.*, Counter, sum, len, round, Fraction pre-imported). Instant exact calculator.");
+	tool_add(out, "hc_run", "code", "Compile and run standalone Helium (.he or .amni) code with hc in a sandbox, returning compiler status, real elapsed ms, and stdout. Use whenever writing, testing, or benchmarking Helium code.");
+	tool_add(out, "web_search", "query", "Live web search. Use before answering about records, sports, news, weather, prices, schedules, official rules, exact figures, or anything you are not sure of.");
+	tool_add(out, "web_fetch", "url", "Fetch a web page, GitHub repo (returns README + file tree), or raw GitHub source file by https URL. Append #grep=keyword to filter large files to matching lines.");
 	tool_add(out, "tier0_recall", "keywords", "Search your permanent knowledge banks by keywords.");
-	tool_add(out, "self_info", "", "Your live language model name, GPU, context size and speed. Call it before saying anything about your own model or hardware.");
-	tool_add(out, "hc_run", "code", "Compile and run standalone Helium (.he or .amni) code with hc in a sandbox, returning compiler status, real elapsed ms, and stdout. Use this for BOTH verifying/benchmarking Helium code AND exact counting, tallying lists, summing odds/percentages, win rates, expected values, or multi-step arithmetic (never count or compute in your head).");
 	tool_add(out, "remember", "fact", "Save one verified, durable lesson to your long-term memory.");
+	tool_add(out, "session_set", "kv", "Store short-lived session state as key=value for later turns.");
+	tool_add(out, "session_get", "key", "Read a key from session state (or pass empty string to list all keys).");
+	tool_add(out, "read_file", "path", "Read a file from your sandboxed scratch workspace (optional path:start-end line range).");
+	tool_add(out, "write_file", "spec", "Write a file in your sandboxed scratch workspace. Format: first line is relative filename, remaining lines are file content.");
+	tool_add(out, "list_directory", "path", "List files in your sandboxed scratch workspace (pass empty string or . for root).");
+	tool_add(out, "search_files", "query", "Search filenames and contents inside your sandboxed scratch workspace.");
+	tool_add(out, "get_time", "timezone", "Get exact current UTC and local date/time and day of week.");
+	tool_add(out, "self_info", "", "Your live language model name, GPU, context size, and speed. Call before stating your own model or hardware.");
+	tool_add(out, "haven_kb", "topic", "Official Haven self-hosting docs and scripts. Use the topic selfhost.");
+	tool_add(out, "list_tools", "", "List all available tools and their exact input formats.");
 	if game {
 		tool_add(out, "act", "goal", "Operate the game or bot in this chat channel toward a goal. It reads the game's own help, sends only commands the game printed, and returns what happened. Games here use virtual points, never real money, so play whenever asked. Give the goal in plain words and keep any command the user named.");
 	}
