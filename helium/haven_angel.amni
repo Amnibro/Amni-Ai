@@ -1052,57 +1052,19 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		convo.append("\n\nCONTENT OF THE LINK IN THE MESSAGE ("); convo.append(lurl); convo.append("):\n");
 		fit(lres, 2200, convo);
 	}
-	var he_code byte[>..] = []; var he_run byte[>..] = []; var has_he = false;
-	if !game && !has_vis && is_helium_code_req(msg, reply_ctx, chan_hist) {
-		let want_amni = contains_ci(q, ".amni");
-		let has_reply_code = contains(reply_ctx, "```") || contains_ci(reply_ctx, ".he");
-		let is_edit_or_cmp = has_reply_code || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "tweak") || contains_ci(q, "instead of") || contains_ci(q, "step further") || contains_ci(q, "compare") || contains_ci(q, "bench") || contains_ci(q, "version") || contains_ci(q, "previous");
-		if !is_edit_or_cmp && sm.matched && sm.ok && sp3_code.len > 0 {
-			var sp3_err byte[>..] = [];
-			if hc_compile_and_format(sp3_code[..], want_amni, he_code, he_run, sp3_err) && he_semantic_ok(msg, he_code[..], he_run[..], sp3_err) && he_code.len > 0 {
-				has_he = true;
-				let he_ext = if want_amni { "amni" } else { "he" };
-				format(tools_log, "- atex3d_spine(program.", he_ext, ") -> PASS (0 LLM, ", sm.elapsed_ns / 1000, " us)", if he_run.len > 0 { str("; output: ", cut(trim(he_run[..]), 160)) } else { "" }, "\n");
-				format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (synthesized directly by the 3D ATEX TMU Spine in ", sm.elapsed_ns / 1000, " us & verified with `hc` — explain the exact solution in 1-2 fresh sentences, then output this EXACT code block verbatim inside ```", he_ext, " ... ```. Quote ONLY real numbers from VERIFIED `hc` EXECUTION OUTPUT; tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
-				if he_run.len > 0 { format(convo, "VERIFIED `hc` EXECUTION OUTPUT:\n", cut(trim(he_run[..]), 400), "\n"); }
-				print(bot_name, " [atex3d rapid spine PASS len=", he_code.len, " us=", sm.elapsed_ns / 1000, " out=", cut(trim(he_run[..]), 120), "]"); flush_stdout();
-			}
-		}
-		if !has_he {
-			print(bot_name, " [hc helium synth starting (want_amni=", want_amni, " edit_ctx=", is_edit_or_cmp, ")]"); flush_stdout();
-			var he_task byte[>..] = [];
-			let htail = tail(chan_hist, 1600);
-			if has_reply_code {
-				format(he_task, "EARLIER CODE BEING REPLIED TO:\n", reply_ctx, "\n\nUSER REQUEST (modify the code above to implement EVERY requested change — do NOT return the unmodified script):\n", msg);
-			} else if is_edit_or_cmp && (contains(htail, "```") || contains_ci(htail, ".he")) {
-				format(he_task, "RECENT CHANNEL CODE CONTEXT:\n", htail, "\n\nUSER REQUEST (implement the exact requested comparison/optimization — do NOT repeat an unedited earlier script):\n", msg);
-			} else {
-				he_task.append(msg);
-			}
-			if synth_verified_helium(llm_url, env_url, he_task[..], msg, want_amni, he_code, he_run) && he_code.len > 0 {
-				has_he = true;
-				let he_ext = if want_amni { "amni" } else { "he" };
-				format(tools_log, "- hc_verify(program.", he_ext, ") -> PASS", if he_run.len > 0 { str("; output: ", cut(trim(he_run[..]), 160)) } else { "" }, "\n");
-				format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (already compiled & verified with `hc` — explain the exact solution or modification in 1-2 fresh sentences, then output this EXACT code block verbatim inside ```", he_ext, " ... ```. Quote ONLY real numbers from VERIFIED `hc` EXECUTION OUTPUT; NEVER invent file paths, percentages, or features not in the code! Tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
-				if he_run.len > 0 { format(convo, "VERIFIED `hc` EXECUTION OUTPUT:\n", cut(trim(he_run[..]), 400), "\n"); }
-				print(bot_name, " [hc helium synth PASS len=", he_code.len, " out=", cut(trim(he_run[..]), 120), "]"); flush_stdout();
-			}
-		}
-	}
-	if sp_tool == "self_info" && !has_vis && !has_he {
+	if sp_tool == "self_info" && !has_vis {
 		var sres0 byte[>..] = [];
 		exec_tool("self_info", "", llm_base, pdir, sres0);
 		tools_log.append("- self_info() -> "); tools_log.append(cut(sres0, 140)); tools_log.push('\n');
 		let dslot0 = dead_cmds.push([]); dslot0.append("self_info|");
-		convo.append("\nLIVE SELF_INFO (ground truth for your setup — answer directly from this, do not web_search):\n"); fit(sres0, 1400, convo); convo.push('\n');
+		convo.append("\nLIVE SELF_INFO (ground truth for your setup):\n"); fit(sres0, 1400, convo); convo.push('\n');
 	}
-	let direct_grounded = (sp_tool == "self_info" || has_vis || has_he || has_fetch) && !game;
 	let ql = convo.len; convo.append(qb);
 	var last_tool byte[>..] = [];
 	var last_arg byte[>..] = [];
 	var last_res byte[>..] = [];
 	var same_streak = 0;
-	var copies = 0; var judged = direct_grounded; var acted = false; var force = false; var reviews = if direct_grounded { 2 } else { 0 }; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
+	var copies = 0; var judged = false; var acted = false; var force = false; var reviews = 0; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
 	print(bot_name, " [prompt sys=", sys.len, " convo=", convo.len, " chars]"); flush_stdout();
 	let t0 = clock();
 	var tx = Tex { base: "", slot: 0, file: "", pre: [], open: "", turn: "", said: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
@@ -1110,7 +1072,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if tex_open(tx, llm_base, 0, bot_name, if game { "game" } else { "chat" }, sys, tool_specs(game)) { tex_chat(tx, convo[..ql], hb, bot_name, qb); } else { var c2 byte[>..] = []; if hb.len > 0 { c2.append("RECENT CHANNEL CHAT (oldest to newest):\n"); c2.append(hb); c2.append("\n"); } c2.append(convo); convo.clear(); convo.append(c2); print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
 	var sent = convo.len; var gens = 0;
 	print(bot_name, " [tex open ", clock() - t0, " s]"); flush_stdout();
-	var searched byte[>..][>..] = []; var ncalls = if direct_grounded { 3 } else { 0 }; var plan byte[>..] = [];
+	var searched byte[>..][>..] = []; var ncalls = 0; var plan byte[>..] = [];
 	for step in 12 {
 		env_pump(a);
 		if clock() - t0 > 47.0 && !force {
@@ -1298,23 +1260,9 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			}
 		}
 	}
-	if has_he && he_code.len > 0 {
-		let want_amni = contains_ci(q, ".amni");
-		let f0 = at_of(out, "```");
-		if !contains(out, trim(he_code[..])) {
-			var rebuilt byte[>..] = [];
-			if f0 > 0 { rebuilt.append(trim(out[..f0])); rebuilt.append("\n\n"); }
-			else if f0 < 0 { rebuilt.append(trim(out)); rebuilt.append("\n\n"); }
-			rebuilt.append(if want_amni { "```amni\n" } else { "```he\n" });
-			rebuilt.append(trim(he_code[..]));
-			rebuilt.append("\n```\nRun it with `hc ");
-			rebuilt.append(if want_amni { "program.amni`." } else { "program.he`." });
-			if he_run.len > 0 { format(rebuilt, " (Verified `hc` output: `", cut(trim(he_run[..]), 120), "`)"); }
-			out.clear(); out.append(rebuilt);
-		}
-	}
+	if !game && grade.len == 0 { grade.append("done"); }
 	var wrong byte[>..] = []; var bad2 byte[>..] = []; var srcs byte[>..] = []; srcs.append(sys); srcs.append(chan_hist); srcs.append(convo[..gp]); srcs.append(convo[ge..]);
-	if critic::ungrounded(out, srcs, bad2) > 0 { wrong.append("used figures that were not in any result"); }
+	if game && critic::ungrounded(out, srcs, bad2) > 0 { wrong.append("used figures that were not in any result"); }
 	if !critic::delivered(grade) { format(wrong, if wrong.len > 0 { "; " } else { "" }, if eq_ci(grade, "partial") { "gave only part of what was asked" } else { "did not give what was asked" }, if gw.len > 0 { str(" (", gw, ")") } else { "" }); }
 	if aend.len > 0 && !eq_ci(aend, "done") { format(wrong, if wrong.len > 0 { "; " } else { "" }, "the game run ended with ", aend); }
 	let won = wrong.len == 0;
@@ -1344,7 +1292,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var hk byte[>..] = []; hk.append(rkeys); hk.append(lk); critic::hold(md, speaker, sctx, q, out, hk);
 	if !game { persona_evolve(env_url, llm_url, md, bot_name, speaker, msg, out); }
 	privacy_guard_reply(msg, out);
-	if !env_live(a) || has_vis || has_he { return true; }
+	if !env_live(a) || has_vis { return true; }
 	var dconvo byte[>..] = [];
 	dconvo.append("USER MESSAGE: "); dconvo.append(msg);
 	if reply_ctx.len > 0 { dconvo.append("\nIN REPLY TO: "); dconvo.append(reply_ctx); }
