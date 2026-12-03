@@ -1,0 +1,938 @@
+import os;
+import math;
+import ffi;
+import gpu;
+import bonsai_gguf;
+namespace bonsai_gpu;
+extern "libc.so.6" {
+	fn c_memcpy(d uint, s uint, n uint) uint = "memcpy";
+	fn c_madvise(addr uint, len uint, advice i32) i32 = "madvise";
+}
+fn free_host_pages(s const byte[:]) {
+	if s.len < 16384 { return; }
+	let p0 = ffi::ptr(s);
+	let a = (p0 + 4095) & 0xFFFFFFFFFFFFF000;
+	let b = (p0 + (s.len as uint)) & 0xFFFFFFFFFFFFF000;
+	if b > a { let _ = c_madvise(a, b - a, 4); }
+}
+gpu(256) fn k_embd_q2(n u32, dim u32, tok_id u32, woff u32, w const u32[:], yoff u32, buf f32[:]) {
+	if n >= dim { return; }
+	let n_sb = dim / 128;
+	let u = woff + tok_id * n_sb * 9 + (n / 128) * 9;
+	let idx = n % 128;
+	if idx < 64 {
+		let d = f16_lo(w[u]);
+		let wi = idx / 16;
+		let si = (idx % 16) * 2;
+		let pk = (w[u + wi] >> 16) | ((w[u + wi + 1] & 0xFFFF) << 16);
+		let q = (((pk >> si) & 3) as i32) - 1;
+		buf[yoff + n] = (q as f32) * d;
+	} else {
+		let d = f16_hi(w[u + 4]);
+		let idx2 = idx - 64;
+		let wi = idx2 / 16;
+		let si = (idx2 % 16) * 2;
+		let pk = w[u + 5 + wi];
+		let q = (((pk >> si) & 3) as i32) - 1;
+		buf[yoff + n] = (q as f32) * d;
+	}
+}
+gpu(256) fn k_fwht(n u32, bs u32, n_blk_per_tok u32, inv u32, xoff u32, soff u32, yoff u32, phd u32, pnk u32, prep u32, buf f32[:], fw const f32[:]) {
+	var wg_sh f32[4096] = [0.0; 4096];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let tok_b = g / n_blk_per_tok;
+	let blk_i = g % n_blk_per_tok;
+	let dim = n_blk_per_tok * bs;
+	let t_off = tok_b * dim;
+	let base = blk_i * bs;
+	let scale = 1.0 / (sqrt(bs as f32) as f32);
+	var k = l;
+	while k < bs {
+		let dst_i = base + k;
+		var src_i = dst_i;
+		if inv == 0 && prep > 1 {
+			let d = dst_i % phd;
+			let t = dst_i / phd;
+			let r = t % prep;
+			let kh = t / prep;
+			src_i = d + phd * (kh + pnk * r);
+		}
+		let v = buf[xoff + t_off + src_i];
+		wg_sh[k] = if inv == 0 { v * fw[soff + dst_i] } else { v };
+		k += 256;
+	}
+	wg_barrier();
+	var h u32 = 1;
+	while h < bs {
+		var p = l;
+		let pairs = bs / 2;
+		while p < pairs {
+			let i0 = ((p / h) * (2 * h)) + (p % h);
+			let i1 = i0 + h;
+			let a = wg_sh[i0];
+			let b = wg_sh[i1];
+			wg_sh[i0] = a + b;
+			wg_sh[i1] = a - b;
+			p += 256;
+		}
+		wg_barrier();
+		h = h * 2;
+	}
+	k = l;
+	while k < bs {
+		let dst_i = base + k;
+		let v = wg_sh[k] * scale;
+		buf[yoff + t_off + dst_i] = if inv == 1 { v * fw[soff + dst_i] } else { v };
+		k += 256;
+	}
+}
+gpu(64) fn k_q2_mv(n u32, out_rows u32, n_sb u32, woff u32, xoff u32, yoff u32, add u32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = g * 4 + rloc;
+	var acc f32 = 0.0;
+	if row < out_rows {
+		let rbase = woff + row * n_sb * 9;
+		var sb = tid;
+		while sb < n_sb {
+			let u = rbase + sb * 9;
+			let xb = xoff + sb * 128;
+			let u0 = w[u]; let u1 = w[u + 1]; let u2 = w[u + 2]; let u3 = w[u + 3]; let u4 = w[u + 4];
+			let d0 = f16_lo(u0);
+			let d1 = f16_hi(u4);
+			var s0 f32 = 0.0;
+			let p0 = (u0 >> 16) | ((u1 & 0xFFFF) << 16);
+			let p1 = (u1 >> 16) | ((u2 & 0xFFFF) << 16);
+			let p2 = (u2 >> 16) | ((u3 & 0xFFFF) << 16);
+			let p3 = (u3 >> 16) | ((u4 & 0xFFFF) << 16);
+			var j u32 = 0;
+			while j < 16 {
+				let sh2 = j * 2;
+				s0 += ((((p0 >> sh2) & 3) as i32 - 1) as f32) * buf[xb + j];
+				s0 += ((((p1 >> sh2) & 3) as i32 - 1) as f32) * buf[xb + 16 + j];
+				s0 += ((((p2 >> sh2) & 3) as i32 - 1) as f32) * buf[xb + 32 + j];
+				s0 += ((((p3 >> sh2) & 3) as i32 - 1) as f32) * buf[xb + 48 + j];
+				j += 1;
+			}
+			var s1 f32 = 0.0;
+			let q0 = w[u + 5]; let q1 = w[u + 6]; let q2 = w[u + 7]; let q3 = w[u + 8];
+			j = 0;
+			while j < 16 {
+				let sh2 = j * 2;
+				s1 += ((((q0 >> sh2) & 3) as i32 - 1) as f32) * buf[xb + 64 + j];
+				s1 += ((((q1 >> sh2) & 3) as i32 - 1) as f32) * buf[xb + 80 + j];
+				s1 += ((((q2 >> sh2) & 3) as i32 - 1) as f32) * buf[xb + 96 + j];
+				s1 += ((((q3 >> sh2) & 3) as i32 - 1) as f32) * buf[xb + 112 + j];
+				j += 1;
+			}
+			acc += d0 * s0 + d1 * s1;
+			sb += 16;
+		}
+	}
+	acc += wg_shfl_xor(acc, 8);
+	acc += wg_shfl_xor(acc, 4);
+	acc += wg_shfl_xor(acc, 2);
+	acc += wg_shfl_xor(acc, 1);
+	if tid == 0 && row < out_rows {
+		buf[yoff + row] = if add == 1 { buf[yoff + row] + acc } else { acc };
+	}
+}
+gpu(64) fn k_q2_mm16(n u32, out_rows u32, n_sb u32, ntok u32, woff u32, xoff u32, yoff u32, add u32, w const u32[:], buf f32[:]) {
+	var wg_w f32[512] = [0.0; 512];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rloc = l / 16;
+	let tb = l % 16;
+	let row = g * 4 + rloc;
+	let in_dim = n_sb * 128;
+	let rbase = woff + row * n_sb * 9;
+	let wslot = rloc * 128;
+	var acc f32 = 0.0;
+	var sb u32 = 0;
+	while sb < n_sb {
+		if row < out_rows {
+			let u = rbase + sb * 9;
+			let d0 = f16_lo(w[u]);
+			let d1 = f16_hi(w[u + 4]);
+			let wi0 = (tb + 2) / 4;
+			let sh0 = ((tb + 2) % 4) * 8;
+			let b0 = (w[u + wi0] >> sh0) & 0xFF;
+			let o0 = wslot + tb * 4;
+			wg_w[o0] = ((((b0) & 3) as i32 - 1) as f32) * d0;
+			wg_w[o0 + 1] = ((((b0 >> 2) & 3) as i32 - 1) as f32) * d0;
+			wg_w[o0 + 2] = ((((b0 >> 4) & 3) as i32 - 1) as f32) * d0;
+			wg_w[o0 + 3] = ((((b0 >> 6) & 3) as i32 - 1) as f32) * d0;
+			let b1 = (w[u + 5 + tb / 4] >> ((tb % 4) * 8)) & 0xFF;
+			let o1 = o0 + 64;
+			wg_w[o1] = ((((b1) & 3) as i32 - 1) as f32) * d1;
+			wg_w[o1 + 1] = ((((b1 >> 2) & 3) as i32 - 1) as f32) * d1;
+			wg_w[o1 + 2] = ((((b1 >> 4) & 3) as i32 - 1) as f32) * d1;
+			wg_w[o1 + 3] = ((((b1 >> 6) & 3) as i32 - 1) as f32) * d1;
+		}
+		wg_barrier();
+		if row < out_rows && tb < ntok {
+			let xb = xoff + tb * in_dim + sb * 128;
+			var k u32 = 0;
+			while k < 128 {
+				acc += wg_w[wslot + k] * buf[xb + k] + wg_w[wslot + k + 1] * buf[xb + k + 1] + wg_w[wslot + k + 2] * buf[xb + k + 2] + wg_w[wslot + k + 3] * buf[xb + k + 3];
+				k += 4;
+			}
+		}
+		wg_barrier();
+		sb += 1;
+	}
+	if row < out_rows && tb < ntok {
+		let yo = yoff + tb * out_rows + row;
+		buf[yo] = if add == 1 { buf[yo] + acc } else { acc };
+	}
+}
+gpu(64) fn k_f32_mv(n u32, out_rows u32, in_dim u32, ntok u32, woff u32, xoff u32, yoff u32, fw const f32[:], buf f32[:]) {
+	var wg_sh f32[64] = [0.0; 64];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rows_wg = (out_rows + 3) / 4;
+	let tb = g / rows_wg;
+	let rg = g % rows_wg;
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = rg * 4 + rloc;
+	var acc f32 = 0.0;
+	if tb < ntok && row < out_rows {
+		let rbase = woff + row * in_dim;
+		let xb = xoff + tb * in_dim;
+		var k = tid;
+		while k < in_dim { acc += fw[rbase + k] * buf[xb + k]; k += 16; }
+	}
+	wg_sh[l] = acc;
+	wg_barrier();
+	if tid == 0 && tb < ntok && row < out_rows {
+		var tot f32 = 0.0;
+		let b0 = rloc * 16;
+		var k u32 = 0;
+		while k < 16 { tot += wg_sh[b0 + k]; k += 1; }
+		buf[yoff + tb * out_rows + row] = tot;
+	}
+}
+gpu(64) fn k_lora_a(n u32, rank u32, in_pairs u32, ntok u32, aoff u32, xoff u32, toff u32, lw const u32[:], buf f32[:]) {
+	var wg_sh f32[64] = [0.0; 64];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rwg = (rank + 3) / 4;
+	let tb = g / rwg;
+	let rg = g % rwg;
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = rg * 4 + rloc;
+	var acc f32 = 0.0;
+	if tb < ntok && row < rank {
+		let rbase = aoff + row * in_pairs;
+		let xb = xoff + tb * in_pairs * 2;
+		var p = tid;
+		while p < in_pairs {
+			let pk = lw[rbase + p];
+			acc += f16_lo(pk) * buf[xb + p * 2] + f16_hi(pk) * buf[xb + p * 2 + 1];
+			p += 16;
+		}
+	}
+	wg_sh[l] = acc;
+	wg_barrier();
+	if tid == 0 && tb < ntok && row < rank {
+		var tot f32 = 0.0;
+		let b0 = rloc * 16;
+		var k u32 = 0;
+		while k < 16 { tot += wg_sh[b0 + k]; k += 1; }
+		buf[toff + tb * rank + row] = tot;
+	}
+}
+gpu(64) fn k_lora_b(n u32, out_rows u32, rank_pairs u32, ntok u32, scale f32, boff u32, toff u32, yoff u32, lw const u32[:], buf f32[:]) {
+	var wg_sh f32[128] = [0.0; 128];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let owg = (out_rows + 63) / 64;
+	let tb = g / owg;
+	let og = g % owg;
+	let row = og * 64 + l;
+	let rdim = rank_pairs * 2;
+	var k = l;
+	if tb < ntok {
+		while k < rdim { wg_sh[k] = buf[toff + tb * rdim + k]; k += 64; }
+	}
+	wg_barrier();
+	if tb < ntok && row < out_rows {
+		let rbase = boff + row * rank_pairs;
+		var s f32 = 0.0;
+		var p u32 = 0;
+		while p < rank_pairs {
+			let pk = lw[rbase + p];
+			s += f16_lo(pk) * wg_sh[p * 2] + f16_hi(pk) * wg_sh[p * 2 + 1];
+			p += 1;
+		}
+		let yo = yoff + tb * out_rows + row;
+		buf[yo] = buf[yo] + scale * s;
+	}
+}
+gpu(256) fn k_rmsnorm(n u32, dim u32, in_stride u32, out_stride u32, eps f32, xoff u32, woff u32, yoff u32, buf f32[:], fw const f32[:]) {
+	var wg_sh f32[256] = [0.0; 256];
+	let l = wg_lane(n);
+	let h = wg_group(n);
+	let xb = xoff + h * in_stride;
+	let yb = yoff + h * out_stride;
+	var ss f32 = 0.0;
+	var d = l;
+	while d < dim { let v = buf[xb + d]; ss += v * v; d += 256; }
+	wg_sh[l] = ss;
+	wg_barrier();
+	var s u32 = 128;
+	while s > 0 { if l < s { wg_sh[l] = wg_sh[l] + wg_sh[l + s]; } wg_barrier(); s = s / 2; }
+	let inv = 1.0 / (sqrt(wg_sh[0] / (dim as f32) + eps) as f32);
+	d = l;
+	while d < dim { buf[yb + d] = buf[xb + d] * inv * fw[woff + d]; d += 256; }
+}
+gpu(128) fn k_rmsnorm_gated(n u32, dim u32, eps f32, xoff u32, zoff u32, woff u32, yoff u32, buf f32[:], fw const f32[:]) {
+	var wg_sh f32[128] = [0.0; 128];
+	let l = wg_lane(n);
+	let h = wg_group(n);
+	let xb = xoff + h * dim;
+	let zb = zoff + h * dim;
+	let yb = yoff + h * dim;
+	let v = if l < dim { buf[xb + l] } else { 0.0 };
+	wg_sh[l] = v * v;
+	wg_barrier();
+	var s u32 = 64;
+	while s > 0 { if l < s { wg_sh[l] = wg_sh[l] + wg_sh[l + s]; } wg_barrier(); s = s / 2; }
+	let inv = 1.0 / (sqrt(wg_sh[0] / (dim as f32) + eps) as f32);
+	if l < dim {
+		let zv = buf[zb + l];
+		let gs = zv / (1.0 + (exp(0.0 - zv) as f32));
+		buf[yb + l] = v * inv * fw[woff + l] * gs;
+	}
+}
+gpu(128) fn k_l2norm_heads(n u32, dim u32, eps f32, xoff u32, buf f32[:]) {
+	var wg_sh f32[128] = [0.0; 128];
+	let l = wg_lane(n);
+	let h = wg_group(n);
+	let xb = xoff + h * dim;
+	let v = if l < dim { buf[xb + l] } else { 0.0 };
+	wg_sh[l] = v * v;
+	wg_barrier();
+	var s u32 = 64;
+	while s > 0 { if l < s { wg_sh[l] = wg_sh[l] + wg_sh[l + s]; } wg_barrier(); s = s / 2; }
+	let inv = 1.0 / (sqrt(wg_sh[0] + eps) as f32);
+	if l < dim { buf[xb + l] = v * inv; }
+}
+gpu(64) fn k_ssm_conv(n u32, conv_dim u32, xoff u32, yoff u32, cwoff u32, csoff u32, buf f32[:], fw const f32[:], cstate f32[:]) {
+	if n >= conv_dim { return; }
+	let sb = csoff + n * 3;
+	let s0 = cstate[sb];
+	let s1 = cstate[sb + 1];
+	let s2 = cstate[sb + 2];
+	let x = buf[xoff + n];
+	cstate[sb] = s1;
+	cstate[sb + 1] = s2;
+	cstate[sb + 2] = x;
+	let wb = cwoff + n * 4;
+	let raw = fw[wb] * s0 + fw[wb + 1] * s1 + fw[wb + 2] * s2 + fw[wb + 3] * x;
+	buf[yoff + n] = raw / (1.0 + (exp(0.0 - raw) as f32));
+}
+gpu(64) fn k_ssm_gates(n u32, total_nv u32, nv u32, boff u32, aoff u32, dtoff u32, saoff u32, goff u32, buf f32[:], fw const f32[:]) {
+	if n >= total_nv { return; }
+	let hv = n % nv;
+	let bv = buf[boff + n];
+	buf[boff + n] = 1.0 / (1.0 + (exp(0.0 - bv) as f32));
+	let av = buf[aoff + n] + fw[dtoff + hv];
+	let sp = if av > 20.0 { av } else { log(1.0 + (exp(av) as f32)) as f32 };
+	buf[goff + n] = sp * fw[saoff + hv];
+}
+gpu(128) fn k_gdn_step(n u32, nk u32, qkv_off u32, goff u32, boff u32, out_off u32, ssoff u32, buf f32[:], sstate f32[:]) {
+	var wg_sq f32[128] = [0.0; 128];
+	var wg_sk f32[128] = [0.0; 128];
+	let j = wg_lane(n);
+	let hv = wg_group(n);
+	let hk = hv % nk;
+	wg_sq[j] = buf[qkv_off + hk * 128 + j];
+	wg_sk[j] = buf[qkv_off + nk * 128 + hk * 128 + j];
+	wg_barrier();
+	let decay = exp(buf[goff + hv]) as f32;
+	let beta = buf[boff + hv];
+	let vj = buf[qkv_off + nk * 256 + hv * 128 + j];
+	let mb = ssoff + (hv * 128 + j) * 128;
+	var sum_k f32 = 0.0;
+	var i u32 = 0;
+	while i < 128 {
+		let mval = sstate[mb + i] * decay;
+		sstate[mb + i] = mval;
+		sum_k += mval * wg_sk[i];
+		i += 1;
+	}
+	let delta_j = (vj - sum_k) * beta;
+	var sum_q f32 = 0.0;
+	i = 0;
+	while i < 128 {
+		let mnew = sstate[mb + i] + delta_j * wg_sk[i];
+		sstate[mb + i] = mnew;
+		sum_q += mnew * wg_sq[i];
+		i += 1;
+	}
+	buf[out_off + hv * 128 + j] = sum_q * 0.08838834764831845;
+}
+gpu(64) fn k_rope_kv(n u32, n_head u32, n_kv u32, pos u32, kv_layer_off u32, qoff u32, koff u32, voff u32, rcoff u32, buf f32[:], fw const f32[:], kv f32[:]) {
+	let tot_q = n_head * 32;
+	let tot_k = n_kv * 32;
+	if n < tot_q {
+		let h = n / 32;
+		let d = n % 32;
+		let f = (pos as f32) * fw[rcoff + d];
+		let c = cos(f) as f32;
+		let s = sin(f) as f32;
+		let qb = qoff + h * 256;
+		let q0 = buf[qb + d];
+		let q1 = buf[qb + d + 32];
+		buf[qb + d] = q0 * c - q1 * s;
+		buf[qb + d + 32] = q1 * c + q0 * s;
+	}
+	let kv_base = kv_layer_off + pos * n_kv * 512;
+	if n < tot_k {
+		let h = n / 32;
+		let d = n % 32;
+		let f = (pos as f32) * fw[rcoff + d];
+		let c = cos(f) as f32;
+		let s = sin(f) as f32;
+		let kb = koff + h * 256;
+		let k0 = buf[kb + d];
+		let k1 = buf[kb + d + 32];
+		let ko = kv_base + h * 256;
+		kv[ko + d] = k0 * c - k1 * s;
+		kv[ko + d + 32] = k1 * c + k0 * s;
+		var rr u32 = 1;
+		while rr < 4 {
+			kv[ko + rr * 64 + d] = buf[kb + rr * 64 + d];
+			kv[ko + rr * 64 + d + 32] = buf[kb + rr * 64 + d + 32];
+			rr += 1;
+		}
+	}
+	let v_elems = n_kv * 256;
+	var vi = n;
+	while vi < v_elems {
+		kv[kv_base + n_kv * 256 + vi] = buf[voff + vi];
+		vi += tot_q;
+	}
+}
+gpu(64) fn k_attn_part(n u32, count u32, n_head u32, n_kv u32, seq_len u32, nch u32, kv_layer_off u32, qoff u32, ptoff u32, buf f32[:], kv const f32[:]) {
+	if n >= count { return; }
+	let c = n % nch;
+	let h = n / nch;
+	let hkv = h / (n_head / n_kv);
+	var acc f32[256] = [0.0; 256];
+	var m f32 = 0.0 - 1000000000.0;
+	var s f32 = 0.0;
+	let qb = qoff + h * 256;
+	var t = c * 16;
+	let te = min(t + 16, seq_len);
+	while t < te {
+		let tbase = kv_layer_off + t * n_kv * 512;
+		let kb = tbase + hkv * 256;
+		let vb = tbase + n_kv * 256 + hkv * 256;
+		var dot f32 = 0.0;
+		var d u32 = 0;
+		while d < 256 { dot += buf[qb + d] * kv[kb + d]; d += 1; }
+		dot = dot * 0.0625;
+		let mn = max(m, dot);
+		let sc = exp(m - mn) as f32;
+		let e = exp(dot - mn) as f32;
+		s = s * sc + e;
+		d = 0;
+		while d < 256 { acc[d] = acc[d] * sc + e * kv[vb + d]; d += 1; }
+		m = mn;
+		t += 1;
+	}
+	let ob = ptoff + n * 258;
+	buf[ob] = m;
+	buf[ob + 1] = s;
+	var d2 u32 = 0;
+	while d2 < 256 { buf[ob + 2 + d2] = acc[d2]; d2 += 1; }
+}
+gpu(64) fn k_attn_red(n u32, total_d u32, nch u32, qfull_off u32, ptoff u32, out_off u32, buf f32[:]) {
+	if n >= total_d { return; }
+	let h = n / 256;
+	let d = n % 256;
+	let b0 = ptoff + h * nch * 258;
+	var mx f32 = 0.0 - 1000000000.0;
+	var c u32 = 0;
+	while c < nch { mx = max(mx, buf[b0 + c * 258]); c += 1; }
+	var s f32 = 0.0;
+	var a f32 = 0.0;
+	c = 0;
+	while c < nch {
+		let w = exp(buf[b0 + c * 258] - mx) as f32;
+		s += buf[b0 + c * 258 + 1] * w;
+		a += buf[b0 + c * 258 + 2 + d] * w;
+		c += 1;
+	}
+	let gv = buf[qfull_off + h * 512 + 256 + d];
+	let gsig = 1.0 / (1.0 + (exp(0.0 - gv) as f32));
+	buf[out_off + n] = gsig * (a / s);
+}
+gpu(64) fn k_swiglu_sep(n u32, dim u32, goff u32, uoff u32, yoff u32, buf f32[:]) {
+	if n >= dim { return; }
+	let gv = buf[goff + n];
+	let uv = buf[uoff + n];
+	buf[yoff + n] = (gv / (1.0 + (exp(0.0 - gv) as f32))) * uv;
+}
+struct WeightRef { slab int = -1, woff u32 = 0, ttype int = 0, in_dim int = 0, out_dim int = 0, hdmd bool = false, sign_off u32 = 0, perm_rep int = 1, lora_a u32 = 0, lora_b u32 = 0, lora_rank int = 0 }
+struct LayerWeights {
+	is_recr bool = false, attn_slot int = -1, rec_slot int = -1,
+	attn_norm u32 = 0, post_norm u32 = 0,
+	wq WeightRef = WeightRef{}, wk WeightRef = WeightRef{}, wv WeightRef = WeightRef{}, wo WeightRef = WeightRef{},
+	q_norm u32 = 0, k_norm u32 = 0,
+	wqkv WeightRef = WeightRef{}, wgate WeightRef = WeightRef{}, wssm_out WeightRef = WeightRef{},
+	ssm_alpha u32 = 0, ssm_beta u32 = 0, ssm_conv u32 = 0, ssm_dt u32 = 0, ssm_a u32 = 0, ssm_norm u32 = 0,
+	ffn_gate WeightRef = WeightRef{}, ffn_up WeightRef = WeightRef{}, ffn_down WeightRef = WeightRef{}
+}
+struct Engine {
+	n_layer int = 0, n_embd int = 0, n_ff int = 0, n_head int = 0, n_kv int = 0, head_dim int = 256,
+	rms_eps f32 = 0.000001, hdmd_bs int = 0, lora_scale f32 = 0.0,
+	ssm_nk int = 16, ssm_nv int = 32, ssm_hd int = 128, conv_dim int = 8192,
+	n_vocab int = 248320, max_ctx int = 16384, n_attn_layers int = 0, n_rec_layers int = 0,
+	tok_embd WeightRef = WeightRef{}, out_norm u32 = 0, lm_head WeightRef = WeightRef{}, rope_freqs u32 = 0,
+	layers LayerWeights[>..] = [],
+	slabs u32[>..][6] = [[], [], [], [], [], []],
+	fw f32[>..] = [],
+	lw u32[>..] = [],
+	act f32[>..] = [],
+	kv f32[>..] = [],
+	cstate f32[>..] = [],
+	sstate f32[>..] = [],
+	logits f32[>..] = [],
+	cs_stride int = 0, ss_stride int = 0, kv_stride int = 0,
+	cached_ids i32[>..][2] = [[], []],
+	pin_ids i32[>..][2] = [[], []],
+	pin_cstate f32[>..][2] = [[], []],
+	pin_sstate f32[>..][2] = [[], []]
+}
+const OFF_X u32 = 0;
+const OFF_NORM u32 = 131072;
+const OFF_ROT u32 = 262144;
+const OFF_QFULL u32 = 557056;
+const OFF_Q u32 = 753664;
+const OFF_K u32 = 851968;
+const OFF_V u32 = 868352;
+const OFF_Z u32 = 884736;
+const OFF_QKV u32 = 983040;
+const OFF_CONV u32 = 1163264;
+const OFF_ALPHA u32 = 1343488;
+const OFF_BETA u32 = 1345536;
+const OFF_GATE u32 = 1347584;
+const OFF_AOUT u32 = 1349632;
+const OFF_FGATE u32 = 1447936;
+const OFF_FUP u32 = 1742848;
+const OFF_LORA u32 = 2037760;
+const OFF_PT u32 = 2048000;
+const OFF_LOGITS u32 = 8500000;
+fn push_f32_bytes(dst f32[>..]&, src_ptr uint, n_floats int) u32 {
+	while (dst.len % 16) != 0 { dst.push(0.0); }
+	let off = dst.len as u32;
+	dst.resize(dst.len + n_floats, 0.0);
+	c_memcpy(ffi::ptr(bytes_of(dst[..])) + (off as uint) * 4, src_ptr, (n_floats * 4) as uint);
+	off
+}
+fn find_sign_off(sign_widths int[:], sign_offs u32[:], width int) u32 {
+	for i in sign_widths.len { if sign_widths[i] == width { return sign_offs[i]; } }
+	0
+}
+fn add_quant_weight(e Engine&, g bonsai_gguf::GgufFile&, lr bonsai_gguf::GgufFile&, has_lora bool, sign_offs_gpu u32[:], cur_slab int&, name const byte[:]) WeightRef {
+	var wr = WeightRef{};
+	let idx = bonsai_gguf::find_tensor(g, name);
+	if idx < 0 { return wr; }
+	let ti = g.tensors[idx];
+	wr.ttype = ti.ttype;
+	wr.in_dim = ti.ne0;
+	wr.out_dim = ti.ne1;
+	wr.hdmd = bonsai_gguf::is_hdmd_weight(g, name) || name == "token_embd.weight";
+	if wr.hdmd { wr.sign_off = find_sign_off(g.sign_widths[..], sign_offs_gpu, wr.in_dim); }
+	if g.gdn_v_grouped && name.ends_with(".ssm_out.weight") { wr.perm_rep = e.ssm_nv / e.ssm_nk; }
+	let n_u32 = ((ti.nbytes + 3) / 4) as int;
+	if e.slabs[cur_slab].len + n_u32 + 32 > 440000000 && cur_slab < 5 { cur_slab++; }
+	while (e.slabs[cur_slab].len % 16) != 0 { e.slabs[cur_slab].push(0); }
+	wr.slab = cur_slab;
+	wr.woff = e.slabs[cur_slab].len as u32;
+	e.slabs[cur_slab].resize((wr.woff as int) + n_u32, 0);
+	c_memcpy(ffi::ptr(bytes_of(e.slabs[cur_slab][..])) + (wr.woff as uint) * 4, g.base + ti.off, ti.nbytes);
+	if has_lora {
+		var la_nm byte[>..] = []; la_nm.append(name); la_nm.append(".lora_a");
+		var lb_nm byte[>..] = []; lb_nm.append(name); lb_nm.append(".lora_b");
+		let ia = bonsai_gguf::find_tensor(lr, la_nm[..]);
+		let ib = bonsai_gguf::find_tensor(lr, lb_nm[..]);
+		if ia >= 0 && ib >= 0 {
+			let ta = lr.tensors[ia]; let tb = lr.tensors[ib];
+			wr.lora_rank = ta.ne1;
+			while (e.lw.len % 16) != 0 { e.lw.push(0); }
+			wr.lora_a = e.lw.len as u32;
+			let na = (ta.nbytes / 4) as int;
+			e.lw.resize((wr.lora_a as int) + na, 0);
+			c_memcpy(ffi::ptr(bytes_of(e.lw[..])) + (wr.lora_a as uint) * 4, lr.base + ta.off, ta.nbytes);
+			while (e.lw.len % 16) != 0 { e.lw.push(0); }
+			wr.lora_b = e.lw.len as u32;
+			let nb = (tb.nbytes / 4) as int;
+			e.lw.resize((wr.lora_b as int) + nb, 0);
+			c_memcpy(ffi::ptr(bytes_of(e.lw[..])) + (wr.lora_b as uint) * 4, lr.base + tb.off, tb.nbytes);
+		}
+	}
+	wr
+}
+fn add_f32_tensor(e Engine&, g bonsai_gguf::GgufFile&, name const byte[:]) u32 {
+	let idx = bonsai_gguf::find_tensor(g, name);
+	if idx < 0 { return 0; }
+	let ti = g.tensors[idx];
+	push_f32_bytes(e.fw, g.base + ti.off, (ti.nbytes / 4) as int)
+}
+fn init_engine(e Engine&, g bonsai_gguf::GgufFile&, lr bonsai_gguf::GgufFile&, has_lora bool, max_ctx int) bool {
+	let n_trunk = g.n_layer - g.nextn_layers;
+	e.n_layer = n_trunk; e.n_embd = g.n_embd; e.n_ff = g.n_ff;
+	e.n_head = g.n_head; e.n_kv = g.n_kv; e.head_dim = g.head_dim;
+	e.rms_eps = g.rms_eps; e.hdmd_bs = g.hdmd_bs;
+	e.ssm_nk = g.ssm_n_group; e.ssm_nv = g.ssm_dt_rank; e.ssm_hd = g.ssm_state;
+	e.conv_dim = e.ssm_nk * e.ssm_hd * 2 + e.ssm_nv * e.ssm_hd;
+	e.n_vocab = g.vocab_off.len; e.max_ctx = max_ctx;
+	var sign_offs_gpu u32[>..] = [];
+	for i in g.sign_widths.len {
+		while (e.fw.len % 16) != 0 { e.fw.push(0.0); }
+		sign_offs_gpu.push(e.fw.len as u32);
+		let w = g.sign_widths[i];
+		let so = g.sign_offs[i];
+		for k in w { e.fw.push(g.signs[so + k]); }
+	}
+	while (e.fw.len % 16) != 0 { e.fw.push(0.0); }
+	e.rope_freqs = e.fw.len as u32;
+	for d in 32 { e.fw.push(pow(g.rope_base as real, (-2.0 * (d as real)) / 64.0) as f32); }
+	var cur_slab = 0;
+	e.tok_embd = add_quant_weight(e, g, lr, false, sign_offs_gpu[..], cur_slab, "token_embd.weight");
+	e.out_norm = add_f32_tensor(e, g, "output_norm.weight");
+	e.lm_head = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, "output.weight");
+	if e.lm_head.slab < 0 { e.lm_head = e.tok_embd; }
+	var a_cnt = 0; var r_cnt = 0;
+	for il in n_trunk {
+		var lw = LayerWeights{};
+		lw.is_recr = ((il + 1) % g.full_attn_iv) != 0;
+		var pfx byte[>..] = []; format(pfx, "blk.", il, ".");
+		lw.attn_norm = add_f32_tensor(e, g, str(pfx, "attn_norm.weight"));
+		lw.post_norm = add_f32_tensor(e, g, str(pfx, "post_attention_norm.weight"));
+		if lw.is_recr {
+			lw.rec_slot = r_cnt; r_cnt++;
+			lw.wqkv = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_qkv.weight"));
+			lw.wgate = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_gate.weight"));
+			lw.wssm_out = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "ssm_out.weight"));
+			lw.ssm_alpha = add_f32_tensor(e, g, str(pfx, "ssm_alpha.weight"));
+			lw.ssm_beta = add_f32_tensor(e, g, str(pfx, "ssm_beta.weight"));
+			lw.ssm_conv = add_f32_tensor(e, g, str(pfx, "ssm_conv1d.weight"));
+			lw.ssm_dt = add_f32_tensor(e, g, str(pfx, "ssm_dt.bias"));
+			lw.ssm_a = add_f32_tensor(e, g, str(pfx, "ssm_a"));
+			lw.ssm_norm = add_f32_tensor(e, g, str(pfx, "ssm_norm.weight"));
+			if has_lora && lw.wqkv.lora_rank > 0 && e.lora_scale == 0.0 { e.lora_scale = lr.lora_alpha / (lw.wqkv.lora_rank as f32); }
+		} else {
+			lw.attn_slot = a_cnt; a_cnt++;
+			lw.wq = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_q.weight"));
+			lw.wk = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_k.weight"));
+			lw.wv = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_v.weight"));
+			lw.wo = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_output.weight"));
+			lw.q_norm = add_f32_tensor(e, g, str(pfx, "attn_q_norm.weight"));
+			lw.k_norm = add_f32_tensor(e, g, str(pfx, "attn_k_norm.weight"));
+		}
+		lw.ffn_gate = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "ffn_gate.weight"));
+		lw.ffn_up = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "ffn_up.weight"));
+		lw.ffn_down = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "ffn_down.weight"));
+		e.layers.push(lw);
+	}
+	e.n_attn_layers = a_cnt; e.n_rec_layers = r_cnt;
+	if e.lw.len == 0 { e.lw.resize(16, 0); }
+	for s in 6 { if e.slabs[s].len == 0 { e.slabs[s].resize(16, 0); } }
+	e.cs_stride = e.n_rec_layers * e.conv_dim * 3;
+	e.ss_stride = e.n_rec_layers * e.ssm_nv * 128 * 128;
+	e.kv_stride = e.n_attn_layers * e.max_ctx * e.n_kv * 512;
+	e.act.resize((OFF_LOGITS as int) + e.n_vocab + 1024, 0.0);
+	e.kv.resize(2 * e.kv_stride, 0.0);
+	e.cstate.resize(2 * e.cs_stride, 0.0);
+	e.sstate.resize(2 * e.ss_stride, 0.0);
+	e.logits.resize(e.n_vocab, 0.0);
+	for s in 6 { if !gpu::keep(bytes_of(e.slabs[s][..])) { return false; } }
+	if !gpu::keep(bytes_of(e.fw[..])) || !gpu::keep(bytes_of(e.lw[..])) { return false; }
+	if !gpu::keep(bytes_of(e.act[..])) || !gpu::keep(bytes_of(e.kv[..])) { return false; }
+	if !gpu::keep(bytes_of(e.cstate[..])) || !gpu::keep(bytes_of(e.sstate[..])) { return false; }
+	for s in 6 { free_host_pages(bytes_of(e.slabs[s][..])); }
+	free_host_pages(bytes_of(e.fw[..]));
+	free_host_pages(bytes_of(e.lw[..]));
+	free_host_pages(bytes_of(e.kv[..]));
+	bonsai_gguf::close_mmap(g);
+	if has_lora { bonsai_gguf::close_mmap(lr); }
+	true
+}
+fn reset_slot(e Engine&, slot int) {
+	let s = if slot == 1 { 1 } else { 0 };
+	let c0 = s * e.cs_stride;
+	let s0 = s * e.ss_stride;
+	for i in e.cs_stride { e.cstate[c0 + i] = 0.0; }
+	for i in e.ss_stride { e.sstate[s0 + i] = 0.0; }
+	let csl = e.cstate[c0..c0 + e.cs_stride];
+	let ssl = e.sstate[s0..s0 + e.ss_stride];
+	gpu::put(bytes_of(csl));
+	gpu::put(bytes_of(ssl));
+	e.cached_ids[s].clear();
+}
+fn reset_state(e Engine&) { reset_slot(e, 0); reset_slot(e, 1); }
+fn dispatch_q2(e Engine&, wr WeightRef&, ntok int, x_used u32, yoff u32, add u32) {
+	let thr = (((wr.out_dim + 3) / 4) * 64) as u32;
+	let nsb = (wr.in_dim / 128) as u32;
+	if ntok == 1 {
+		if wr.slab == 0 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[0][..], e.act[..]); }
+		else if wr.slab == 1 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[1][..], e.act[..]); }
+		else if wr.slab == 2 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[2][..], e.act[..]); }
+		else if wr.slab == 3 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[3][..], e.act[..]); }
+		else if wr.slab == 4 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[4][..], e.act[..]); }
+		else { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[5][..], e.act[..]); }
+	} else {
+		let nt = ntok as u32;
+		if wr.slab == 0 { k_q2_mm16_run(thr, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[0][..], e.act[..]); }
+		else if wr.slab == 1 { k_q2_mm16_run(thr, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[1][..], e.act[..]); }
+		else if wr.slab == 2 { k_q2_mm16_run(thr, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[2][..], e.act[..]); }
+		else if wr.slab == 3 { k_q2_mm16_run(thr, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[3][..], e.act[..]); }
+		else if wr.slab == 4 { k_q2_mm16_run(thr, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[4][..], e.act[..]); }
+		else { k_q2_mm16_run(thr, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[5][..], e.act[..]); }
+	}
+}
+fn linear_mm_n(e Engine&, wr WeightRef&, ntok int, x_primal u32, x_rot_ready bool, yoff u32, add u32 = 0) {
+	var x_in = x_primal;
+	let nt = ntok as u32;
+	if wr.hdmd {
+		if !x_rot_ready {
+			let nblk = (wr.in_dim / e.hdmd_bs) as u32;
+			k_fwht_run(nt * nblk * 256, e.hdmd_bs as u32, nblk, 0, x_primal, wr.sign_off, OFF_ROT, 128, e.ssm_nk as u32, wr.perm_rep as u32, e.act[..], e.fw[..]);
+		}
+		x_in = OFF_ROT;
+	}
+	dispatch_q2(e, wr, ntok, x_in, yoff, add);
+	if wr.lora_rank > 0 && e.lora_scale > 0.0 {
+		let r = wr.lora_rank as u32;
+		k_lora_a_run(nt * (((r + 3) / 4) * 64), r, (wr.in_dim / 2) as u32, nt, wr.lora_a, x_primal, OFF_LORA, e.lw[..], e.act[..]);
+		k_lora_b_run(nt * ((((wr.out_dim + 63) / 64) * 64) as u32), wr.out_dim as u32, r / 2, nt, e.lora_scale, wr.lora_b, OFF_LORA, yoff, e.lw[..], e.act[..]);
+	}
+}
+fn forward_batch(e Engine&, slot int, ids const i32[:], pos0 int, want_logits bool) {
+	let ntok = ids.len;
+	if ntok == 0 { return; }
+	let s = if slot == 1 { 1 } else { 0 };
+	let cs_base = (s * e.cs_stride) as u32;
+	let ss_base = (s * e.ss_stride) as u32;
+	let kv_sbase = (s * e.kv_stride) as u32;
+	let nt = ntok as u32;
+	gpu::batch(true);
+	let es = e.tok_embd.slab;
+	for b in ntok {
+		let yo = OFF_X + ((b * e.n_embd) as u32);
+		let tid = ids[b] as u32;
+		if es == 0 { k_embd_q2_run(e.n_embd as u32, e.n_embd as u32, tid, e.tok_embd.woff, e.slabs[0][..], yo, e.act[..]); }
+		else if es == 1 { k_embd_q2_run(e.n_embd as u32, e.n_embd as u32, tid, e.tok_embd.woff, e.slabs[1][..], yo, e.act[..]); }
+		else { k_embd_q2_run(e.n_embd as u32, e.n_embd as u32, tid, e.tok_embd.woff, e.slabs[2][..], yo, e.act[..]); }
+	}
+	if e.tok_embd.hdmd {
+		let nblk = (e.n_embd / e.hdmd_bs) as u32;
+		k_fwht_run(nt * nblk * 256, e.hdmd_bs as u32, nblk, 1, OFF_X, e.tok_embd.sign_off, OFF_X, 128, 1, 1, e.act[..], e.fw[..]);
+	}
+	let flush_iv = if ntok == 1 { 24 } else { 6 };
+	for il in e.n_layer {
+		let lw = e.layers[il];
+		k_rmsnorm_run(nt * 256, e.n_embd as u32, e.n_embd as u32, e.n_embd as u32, e.rms_eps, OFF_X, lw.attn_norm, OFF_NORM, e.act[..], e.fw[..]);
+		if lw.is_recr {
+			linear_mm_n(e, lw.wqkv, ntok, OFF_NORM, false, OFF_QKV, 0);
+			linear_mm_n(e, lw.wgate, ntok, OFF_NORM, lw.wqkv.hdmd, OFF_Z, 0);
+			let nv_wg = (((e.ssm_nv + 3) / 4) * 64) as u32;
+			k_f32_mv_run(nt * nv_wg, e.ssm_nv as u32, e.n_embd as u32, nt, lw.ssm_beta, OFF_NORM, OFF_BETA, e.fw[..], e.act[..]);
+			k_f32_mv_run(nt * nv_wg, e.ssm_nv as u32, e.n_embd as u32, nt, lw.ssm_alpha, OFF_NORM, OFF_ALPHA, e.fw[..], e.act[..]);
+			k_ssm_gates_run(nt * (e.ssm_nv as u32), nt * (e.ssm_nv as u32), e.ssm_nv as u32, OFF_BETA, OFF_ALPHA, lw.ssm_dt, lw.ssm_a, OFF_GATE, e.act[..], e.fw[..]);
+			let csoff = cs_base + ((lw.rec_slot * e.conv_dim * 3) as u32);
+			let ssoff = ss_base + ((lw.rec_slot * e.ssm_nv * 128 * 128) as u32);
+			let v_dim = (e.ssm_nv * 128) as u32;
+			for b in ntok {
+				let bb = b as u32;
+				let qkv_b = OFF_QKV + bb * (e.conv_dim as u32);
+				let conv_b = OFF_CONV + bb * (e.conv_dim as u32);
+				k_ssm_conv_run(e.conv_dim as u32, e.conv_dim as u32, qkv_b, conv_b, lw.ssm_conv, csoff, e.act[..], e.fw[..], e.cstate[..]);
+				k_l2norm_heads_run((e.ssm_nk * 2 * 128) as u32, 128, e.rms_eps, conv_b, e.act[..]);
+				k_gdn_step_run(v_dim, e.ssm_nk as u32, conv_b, OFF_GATE + bb * (e.ssm_nv as u32), OFF_BETA + bb * (e.ssm_nv as u32), OFF_AOUT + bb * v_dim, ssoff, e.act[..], e.sstate[..]);
+			}
+			k_rmsnorm_gated_run(nt * v_dim, 128, e.rms_eps, OFF_AOUT, OFF_Z, lw.ssm_norm, OFF_AOUT, e.act[..], e.fw[..]);
+			linear_mm_n(e, lw.wssm_out, ntok, OFF_AOUT, false, OFF_X, 1);
+		} else {
+			linear_mm_n(e, lw.wq, ntok, OFF_NORM, false, OFF_QFULL, 0);
+			linear_mm_n(e, lw.wk, ntok, OFF_NORM, lw.wq.hdmd, OFF_K, 0);
+			linear_mm_n(e, lw.wv, ntok, OFF_NORM, lw.wq.hdmd, OFF_V, 0);
+			k_rmsnorm_run(nt * (e.n_head as u32) * 256, 256, 512, 256, e.rms_eps, OFF_QFULL, lw.q_norm, OFF_Q, e.act[..], e.fw[..]);
+			k_rmsnorm_run(nt * (e.n_kv as u32) * 256, 256, 256, 256, e.rms_eps, OFF_K, lw.k_norm, OFF_K, e.act[..], e.fw[..]);
+			let kv_loff = kv_sbase + ((lw.attn_slot * e.max_ctx * e.n_kv * 512) as u32);
+			let q_dim = (e.n_head * 256) as u32;
+			let qf_dim = (e.n_head * 512) as u32;
+			let kv_dim = (e.n_kv * 256) as u32;
+			for b in ntok {
+				let bb = b as u32;
+				let p_cur = (pos0 + b) as u32;
+				let qb = OFF_Q + bb * q_dim;
+				let qfb = OFF_QFULL + bb * qf_dim;
+				let kb = OFF_K + bb * kv_dim;
+				let vb = OFF_V + bb * kv_dim;
+				k_rope_kv_run((e.n_head * 32) as u32, e.n_head as u32, e.n_kv as u32, p_cur, kv_loff, qb, kb, vb, e.rope_freqs, e.act[..], e.fw[..], e.kv[..]);
+				let seq_len = p_cur + 1;
+				let nch = (seq_len + 15) / 16;
+				let pcnt = (e.n_head as u32) * nch;
+				k_attn_part_run(pcnt, pcnt, e.n_head as u32, e.n_kv as u32, seq_len, nch, kv_loff, qb, OFF_PT, e.act[..], e.kv[..]);
+				k_attn_red_run(q_dim, q_dim, nch, qfb, OFF_PT, OFF_AOUT + bb * q_dim, e.act[..]);
+			}
+			linear_mm_n(e, lw.wo, ntok, OFF_AOUT, false, OFF_X, 1);
+		}
+		k_rmsnorm_run(nt * 256, e.n_embd as u32, e.n_embd as u32, e.n_embd as u32, e.rms_eps, OFF_X, lw.post_norm, OFF_NORM, e.act[..], e.fw[..]);
+		linear_mm_n(e, lw.ffn_gate, ntok, OFF_NORM, false, OFF_FGATE, 0);
+		linear_mm_n(e, lw.ffn_up, ntok, OFF_NORM, lw.ffn_gate.hdmd, OFF_FUP, 0);
+		let ff_tot = nt * (e.n_ff as u32);
+		k_swiglu_sep_run(ff_tot, ff_tot, OFF_FGATE, OFF_FUP, OFF_FGATE, e.act[..]);
+		linear_mm_n(e, lw.ffn_down, ntok, OFF_FGATE, false, OFF_X, 1);
+		if (il + 1) % flush_iv == 0 { let _ = gpu::flush(); }
+	}
+	if want_logits {
+		let last_x = OFF_X + (((ntok - 1) * e.n_embd) as u32);
+		k_rmsnorm_run(256, e.n_embd as u32, e.n_embd as u32, e.n_embd as u32, e.rms_eps, last_x, e.out_norm, OFF_NORM, e.act[..], e.fw[..]);
+		linear_mm_n(e, e.lm_head, 1, OFF_NORM, false, OFF_LOGITS, 0);
+		gpu::batch(false);
+		let lo0 = OFF_LOGITS as int;
+		let lslice = e.act[lo0..lo0 + e.n_vocab];
+		let _ = gpu::fetch(bytes_of(lslice));
+		c_memcpy(ffi::ptr(bytes_of(e.logits[..])), ffi::ptr(bytes_of(lslice)), (e.n_vocab * 4) as uint);
+	} else {
+		gpu::batch(false);
+	}
+}
+fn forward_token(e Engine&, slot int, tok_id int, pos int, want_logits bool) {
+	var one i32[1] = [tok_id as! i32];
+	forward_batch(e, slot, one[..], pos, want_logits);
+}
+fn pin_state(e Engine&, slot int) {
+	let s = if slot == 1 { 1 } else { 0 };
+	if e.cached_ids[s].len == 0 { return; }
+	let c0 = s * e.cs_stride;
+	let s0 = s * e.ss_stride;
+	let csl = e.cstate[c0..c0 + e.cs_stride];
+	let ssl = e.sstate[s0..s0 + e.ss_stride];
+	let _ = gpu::fetch(bytes_of(csl));
+	let _ = gpu::fetch(bytes_of(ssl));
+	e.pin_ids[s].clear(); for id in e.cached_ids[s] { e.pin_ids[s].push(id); }
+	e.pin_cstate[s].resize(e.cs_stride, 0.0);
+	e.pin_sstate[s].resize(e.ss_stride, 0.0);
+	c_memcpy(ffi::ptr(bytes_of(e.pin_cstate[s][..])), ffi::ptr(bytes_of(csl)), (e.cs_stride * 4) as uint);
+	c_memcpy(ffi::ptr(bytes_of(e.pin_sstate[s][..])), ffi::ptr(bytes_of(ssl)), (e.ss_stride * 4) as uint);
+}
+fn eval_tokens(e Engine&, slot int, ids const i32[:], use_cache bool, want_logits bool = true) int {
+	if ids.len == 0 { return 0; }
+	let s = if slot == 1 { 1 } else { 0 };
+	var common = 0;
+	if use_cache {
+		let lim_lim = if want_logits { ids.len - 1 } else { ids.len };
+		if e.cached_ids[s].len > 0 && e.cached_ids[s].len <= lim_lim {
+			var ok_ext = true;
+			for k in e.cached_ids[s].len { if e.cached_ids[s][k] != ids[k] { ok_ext = false; break; } }
+			if ok_ext { common = e.cached_ids[s].len; }
+		}
+		if common == 0 && e.pin_ids[s].len > 0 && e.pin_ids[s].len <= lim_lim {
+			var ok_pin = true;
+			for k in e.pin_ids[s].len { if e.pin_ids[s][k] != ids[k] { ok_pin = false; break; } }
+			if ok_pin {
+				let c0 = s * e.cs_stride;
+				let s0 = s * e.ss_stride;
+				let csl = e.cstate[c0..c0 + e.cs_stride];
+				let ssl = e.sstate[s0..s0 + e.ss_stride];
+				c_memcpy(ffi::ptr(bytes_of(csl)), ffi::ptr(bytes_of(e.pin_cstate[s][..])), (e.cs_stride * 4) as uint);
+				c_memcpy(ffi::ptr(bytes_of(ssl)), ffi::ptr(bytes_of(e.pin_sstate[s][..])), (e.ss_stride * 4) as uint);
+				gpu::put(bytes_of(csl));
+				gpu::put(bytes_of(ssl));
+				common = e.pin_ids[s].len;
+			}
+		}
+		if common == 0 { reset_slot(e, s); }
+	} else {
+		reset_slot(e, s);
+	}
+	var p = common;
+	while p < ids.len {
+		let rem = ids.len - p;
+		let bsz = if rem >= 16 { 16 } else { rem };
+		let is_last = want_logits && (p + bsz == ids.len);
+		forward_batch(e, s, ids[p..p + bsz], p, is_last);
+		p += bsz;
+	}
+	if use_cache {
+		e.cached_ids[s].clear();
+		for id in ids { e.cached_ids[s].push(id); }
+	}
+	common
+}
+fn save_slot_checkpoint(e Engine&, slot int, path const byte[:]) bool {
+	let s = if slot == 1 { 1 } else { 0 };
+	if e.cached_ids[s].len == 0 { return false; }
+	pin_state(e, s);
+	let n_tok = e.cached_ids[s].len;
+	var out byte[>..] = [];
+	out.append("BSLOT1\0\0");
+	let hdr_n = n_tok as u32;
+	var hb byte[4] = [((hdr_n) & 255) as! byte, ((hdr_n >> 8) & 255) as! byte, ((hdr_n >> 16) & 255) as! byte, ((hdr_n >> 24) & 255) as! byte];
+	out.append(hb[..]);
+	out.append(bytes_of(e.cached_ids[s][..]));
+	out.append(bytes_of(e.pin_cstate[s][..]));
+	out.append(bytes_of(e.pin_sstate[s][..]));
+	let kv_s0 = s * e.kv_stride;
+	for al in e.n_attn_layers {
+		let base = kv_s0 + al * e.max_ctx * e.n_kv * 512;
+		let cnt = n_tok * e.n_kv * 512;
+		let ksl = e.kv[base..base + cnt];
+		let _ = gpu::fetch(bytes_of(ksl));
+		out.append(bytes_of(ksl));
+	}
+	write_file(path, out[..])
+}
+fn load_slot_checkpoint(e Engine&, slot int, path const byte[:]) bool {
+	let s = if slot == 1 { 1 } else { 0 };
+	var raw byte[>..] = [];
+	if !read_file(path, raw) || raw.len < 16 { return false; }
+	if raw[..6] != "BSLOT1" { return false; }
+	let n_tok = (raw[8] as int) | ((raw[9] as int) << 8) | ((raw[10] as int) << 16) | ((raw[11] as int) << 24);
+	if n_tok <= 0 || n_tok >= e.max_ctx { return false; }
+	var off = 12;
+	let ids_bytes = n_tok * 4;
+	let cs_bytes = e.cs_stride * 4;
+	let ss_bytes = e.ss_stride * 4;
+	let kv_layer_bytes = n_tok * e.n_kv * 512 * 4;
+	let need = off + ids_bytes + cs_bytes + ss_bytes + e.n_attn_layers * kv_layer_bytes;
+	if raw.len != need { return false; }
+	e.cached_ids[s].resize(n_tok, 0);
+	c_memcpy(ffi::ptr(bytes_of(e.cached_ids[s][..])), ffi::ptr(raw[..]) + (off as uint), ids_bytes as uint); off += ids_bytes;
+	let c0 = s * e.cs_stride;
+	let s0 = s * e.ss_stride;
+	let csl = e.cstate[c0..c0 + e.cs_stride];
+	let ssl = e.sstate[s0..s0 + e.ss_stride];
+	c_memcpy(ffi::ptr(bytes_of(csl)), ffi::ptr(raw[..]) + (off as uint), cs_bytes as uint); off += cs_bytes;
+	c_memcpy(ffi::ptr(bytes_of(ssl)), ffi::ptr(raw[..]) + (off as uint), ss_bytes as uint); off += ss_bytes;
+	gpu::put(bytes_of(csl));
+	gpu::put(bytes_of(ssl));
+	e.pin_ids[s].clear(); for id in e.cached_ids[s] { e.pin_ids[s].push(id); }
+	e.pin_cstate[s].resize(e.cs_stride, 0.0);
+	e.pin_sstate[s].resize(e.ss_stride, 0.0);
+	c_memcpy(ffi::ptr(bytes_of(e.pin_cstate[s][..])), ffi::ptr(bytes_of(csl)), cs_bytes as uint);
+	c_memcpy(ffi::ptr(bytes_of(e.pin_sstate[s][..])), ffi::ptr(bytes_of(ssl)), ss_bytes as uint);
+	let kv_s0 = s * e.kv_stride;
+	for al in e.n_attn_layers {
+		let base = kv_s0 + al * e.max_ctx * e.n_kv * 512;
+		let cnt = n_tok * e.n_kv * 512;
+		c_memcpy(ffi::ptr(bytes_of(e.kv[..])) + ((base * 4) as uint), ffi::ptr(raw[..]) + (off as uint), kv_layer_bytes as uint);
+		let ksl = e.kv[base..base + cnt];
+		gpu::put(bytes_of(ksl));
+		off += kv_layer_bytes;
+	}
+	true
+}
