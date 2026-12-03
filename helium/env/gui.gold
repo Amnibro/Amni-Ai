@@ -7,7 +7,7 @@ import json;
 import net.http;
 import amem.store;
 namespace gui;
-let GUI_HELP = "GUI ACTIONS: look | click x y|center | rclick x y | dclick x y | key name | hold name ms | type text | scroll up|down n | bind name action | unbind name | binds";
+let GUI_HELP = "GUI ACTIONS: look | click x y|center | rclick x y | dclick x y | key name | hold name ms | turn left|right|up|down | type text | scroll up|down n | bind name action | unbind name | binds";
 fn low(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
 fn eq_ci_s(a const byte[:], b const byte[:]) bool {
 	if a.len != b.len { return false; }
@@ -96,6 +96,7 @@ fn keycode(name const byte[:]) int {
 	if eq_ci_s(n, "o") { return 24; }
 	if eq_ci_s(n, "p") { return 25; }
 	if eq_ci_s(n, "enter") || eq_ci_s(n, "return") { return 28; }
+	if eq_ci_s(n, "ctrl") || eq_ci_s(n, "lctrl") { return 29; }
 	if eq_ci_s(n, "a") { return 30; }
 	if eq_ci_s(n, "s") { return 31; }
 	if eq_ci_s(n, "d") { return 32; }
@@ -105,6 +106,7 @@ fn keycode(name const byte[:]) int {
 	if eq_ci_s(n, "j") { return 36; }
 	if eq_ci_s(n, "k") { return 37; }
 	if eq_ci_s(n, "l") { return 38; }
+	if eq_ci_s(n, "shift") || eq_ci_s(n, "lshift") { return 42; }
 	if eq_ci_s(n, "z") { return 44; }
 	if eq_ci_s(n, "x") { return 45; }
 	if eq_ci_s(n, "c") { return 46; }
@@ -124,7 +126,7 @@ fn is_gui_verb(cmd const byte[:]) bool {
 	if c.len == 0 { return false; }
 	var e = 0; while e < c.len && c[e] != ' ' { e++; }
 	let v = c[..e];
-	if eq_ci_s(v, "look") || eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") || eq_ci_s(v, "key") || eq_ci_s(v, "hold") || eq_ci_s(v, "type") || eq_ci_s(v, "scroll") || eq_ci_s(v, "bind") || eq_ci_s(v, "unbind") || eq_ci_s(v, "binds") {
+	if eq_ci_s(v, "look") || eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") || eq_ci_s(v, "key") || eq_ci_s(v, "hold") || eq_ci_s(v, "turn") || eq_ci_s(v, "type") || eq_ci_s(v, "scroll") || eq_ci_s(v, "bind") || eq_ci_s(v, "unbind") || eq_ci_s(v, "binds") {
 		return true;
 	}
 	e == c.len && keycode(v) >= 0
@@ -305,12 +307,17 @@ fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 	if toks.len == 0 { status.append("empty gui action"); return false; }
 	let v = toks[0];
 	if eq_ci_s(v, "look") { status.append("looked"); return true; }
+	var eis byte[>..] = [];
+	let use_ei = !dry && env("LIBEI_SOCKET", eis) && eis.len > 0;
+	var hring byte[>..] = [];
+	let has_ring = env("AMI_GUI_HEADLESS_RING", hring) && hring.len > 0;
 	var yd byte[>..] = [];
 	yd_prefix(yd);
 	if eq_ci_s(v, "click") || eq_ci_s(v, "rclick") || eq_ci_s(v, "dclick") {
-		var x = 960; var y = 540;
+		var x = if has_ring { 640 } else { 960 };
+		var y = if has_ring { 360 } else { 540 };
 		if toks.len == 2 && eq_ci_s(toks[1], "center") {
-			if !dry { active_center(x, y); }
+			if !dry && !has_ring { active_center(x, y); }
 		} else {
 			if toks.len < 3 { status.append("click needs x y or center"); return false; }
 			let px, okx = parse_int(toks[1]);
@@ -319,8 +326,34 @@ fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 			x = px; y = py;
 		}
 		var sh byte[>..] = [];
-		format(sh, yd, "mousemove --absolute -x ", x, " -y ", y, " && ", yd, "click ", if eq_ci_s(v, "rclick") { "0xC1" } else if eq_ci_s(v, "dclick") { "-r 2 0xC0" } else { "0xC0" });
+		if use_ei {
+			format(sh, "/home/anmire/.local/bin/amni-ei click ", x, " ", y, " ", if eq_ci_s(v, "rclick") { "0x111" } else { "0x110" });
+		} else {
+			format(sh, yd, "mousemove --absolute -x ", x, " -y ", y, " && ", yd, "click ", if eq_ci_s(v, "rclick") { "0xC1" } else if eq_ci_s(v, "dclick") { "-r 2 0xC0" } else { "0xC0" });
+		}
 		status.append(if dry { sh[..] } else { "clicked" });
+		return if dry { true } else { run_command(sh[..]) == 0 };
+	}
+	if eq_ci_s(v, "turn") {
+		if toks.len < 2 { status.append("turn needs left right up or down"); return false; }
+		var amt = 260;
+		if toks.len >= 3 {
+			let av, oka = parse_int(toks[2]);
+			if oka { amt = max(40, min(av, 900)); }
+		}
+		var dx = 0; var dy = 0;
+		if eq_ci_s(toks[1], "left") { dx = -amt; }
+		else if eq_ci_s(toks[1], "right") { dx = amt; }
+		else if eq_ci_s(toks[1], "up") { dy = -amt / 2; }
+		else if eq_ci_s(toks[1], "down") { dy = amt / 2; }
+		else { status.append("turn needs left right up or down"); return false; }
+		var sh byte[>..] = [];
+		if use_ei {
+			format(sh, "/home/anmire/.local/bin/amni-ei rel ", dx, " ", dy);
+		} else {
+			format(sh, yd, "mousemove -- ", dx, " ", dy);
+		}
+		status.append(if dry { sh[..] } else { "turned" });
 		return if dry { true } else { run_command(sh[..]) == 0 };
 	}
 	if eq_ci_s(v, "key") || eq_ci_s(v, "hold") || (toks.len == 1 && keycode(v) >= 0) {
@@ -331,15 +364,19 @@ fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 		};
 		let kc = keycode(kname);
 		if kc < 0 { status.append("unsupported or blocked key"); return false; }
-		var ms = 40;
+		var ms = 90;
 		if eq_ci_s(v, "hold") {
 			if toks.len >= 3 {
 				let d, okd = parse_int(toks[2]);
-				if okd { ms = max(50, min(d, 2000)); } else { ms = 350; }
-			} else { ms = 350; }
+				if okd { ms = max(80, min(d, 3000)); } else { ms = 700; }
+			} else { ms = 700; }
 		}
 		var sh byte[>..] = [];
-		format(sh, yd, "key -d ", ms, " ", kc, ":1 ", kc, ":0");
+		if use_ei {
+			format(sh, "/home/anmire/.local/bin/amni-ei key ", kc, " ", ms);
+		} else {
+			format(sh, yd, "key -d ", ms, " ", kc, ":1 ", kc, ":0");
+		}
 		status.append(if dry { sh[..] } else { "keyed" });
 		return if dry { true } else { run_command(sh[..]) == 0 };
 	}
@@ -499,12 +536,18 @@ fn lod1_confused(txt const byte[:]) bool {
 }
 fn capture(jpg_path const byte[:], fast_jpg const byte[:], hash_out byte[>..]&, gray_out byte[>..]&) bool {
 	let tag = time_ns();
-	let png = str("/tmp/amni-gui-cap-", tag, ".png");
 	let raw = str("/tmp/amni-gui-raw-", tag, ".bin");
-	var full byte[>..] = [];
-	let mode = if env("AMI_GUI_FULL", full) && full == "1" { "-f" } else { "-a" };
+	var ring byte[>..] = [];
+	let use_ring = env("AMI_GUI_HEADLESS_RING", ring) && ring.len > 0;
+	let png = if use_ring { str("/tmp/amni-gui-cap-", tag, ".jpg") } else { str("/tmp/amni-gui-cap-", tag, ".png") };
 	var c1 byte[>..] = [];
-	format(c1, "spectacle -b -n ", mode, " -o '", png, "' </dev/null >/dev/null 2>&1");
+	if use_ring {
+		format(c1, "F=$(ls -1t '", ring, "'/f_*.jpg 2>/dev/null | sed -n '2p'); [ -z \"$F\" ] && F=$(ls -1t '", ring, "'/f_*.jpg 2>/dev/null | head -n 1); [ -n \"$F\" ] && cp \"$F\" '", png, "'");
+	} else {
+		var full byte[>..] = [];
+		let mode = if env("AMI_GUI_FULL", full) && full == "1" { "-f" } else { "-a" };
+		format(c1, "spectacle -b -n ", mode, " -o '", png, "' </dev/null >/dev/null 2>&1");
+	}
 	if run_command(c1[..]) != 0 {
 		delete_file(png[..]);
 		return false;
@@ -585,7 +628,7 @@ fn describe_vision(jpg_path const byte[:], app const byte[:], out byte[>..]&) bo
 	body.append(b64[..]);
 	body.append("\"}},{\"type\":\"text\",\"text\":\"This window is ");
 	body.append(app);
-	body.append(". Do not guess unrelated game titles. Reply in 4 concise lines: APP: <actual window title>, HUD: <exact numbers/counters printed on screen verbatim, or none>, CONTROLS: <visible buttons/prompts/keys>, SCENE: <1-sentence factual description of player position, objects, paths, and obstacles>.\"}]}]}");
+	body.append(". Do not guess unrelated game titles or copy placeholder text. Reply in 4 concise lines starting with APP:, HUD:, CONTROLS:, and SCENE: reporting the real window name, exact numbers/counters printed on screen verbatim (or none), visible prompts/buttons (or none), and a 1-sentence factual description of player position, paths, items, and obstacles.\"}]}]}");
 	post_vision(vurl[..], body[..], 25, out)
 }
 fn append_help_and_binds(dir const byte[:], obs byte[>..]&) {

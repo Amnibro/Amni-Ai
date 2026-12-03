@@ -36,7 +36,9 @@ fn main() {
 	st.clear();
 	check::ok("dry click rejects bad coords", !gui::exec_action("click -5 99999", true, st));
 	st.clear();
-	check::ok("dry hold clamps ms", gui::exec_action("hold w 9999", true, st) && find(st[..], "-d 2000 17:1 17:0") >= 0);
+	check::ok("dry hold clamps ms", gui::exec_action("hold w 9999", true, st) && find(st[..], "-d 3000 17:1 17:0") >= 0);
+	st.clear();
+	check::ok("dry turn right", gui::is_gui_verb("turn right 300") && gui::exec_action("turn right 300", true, st) && find(st[..], "300 0") >= 0);
 	st.clear();
 	check::ok("dry key blocked", !gui::exec_action("key alt+f4", true, st));
 	st.clear();
