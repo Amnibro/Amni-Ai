@@ -244,6 +244,17 @@ fn run_selfcheck(model_path const byte[:], lora_path const byte[:]) int {
 	generate_from_ids(g, e, first_ch[..], ids2[..], opts, stops, out2, st2);
 	print("P2 prefill_ms=", st2.prompt_ms, " out=", out2);
 	if out2 != "4" { print("FAIL expected '4', got: ", out2); return 1; }
+	var bp byte[>..] = [];
+	bp.append("<|im_start|>system\nYou are Adam.<|im_end|>\n<|im_start|>user\n");
+	for bi in 40 { bp.append("The quick brown fox jumps over the lazy dog near the river bank in spring. "); }
+	bp.append("Summarize in one short sentence.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
+	var idsb i32[>..] = []; bonsai_gguf::encode(g, bp[..], true, idsb);
+	var bopts = GenOpts { slot: 0, max_tok: 32, temp: 0.0, top_k: 1, top_p: 1.0, pres_pen: 0.0, cache_prompt: false, gram_mode: 0 };
+	var outb byte[>..] = []; var stb = GenStats{};
+	generate_from_ids(g, e, first_ch[..], idsb[..], bopts, stops, outb, stb);
+	let ptps = if stb.prompt_ms > 0.0 { ((stb.prompt_n as real) * 1000.0) / stb.prompt_ms } else { 0.0 };
+	let dtps = if stb.gen_ms > 0.0 { ((stb.gen_n as real) * 1000.0) / stb.gen_ms } else { 0.0 };
+	print("BENCH n=", stb.prompt_n, " prefill_ms=", stb.prompt_ms, " prefill_tok_s=", ptps, " gen_n=", stb.gen_n, " decode_tok_s=", dtps);
 	print("SELFCHECK PASS");
 	0
 }
