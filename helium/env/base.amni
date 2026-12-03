@@ -202,7 +202,7 @@ fn tex_begin(t Tex&, user const byte[:]) { t.p.clear(); t.p.append(t.pre); t.p.a
 fn tex_user(t Tex&, user const byte[:]) { t.p.append(t.turn); t.p.append(user); t.p.append(t.open); }
 fn tex_gen(t Tex&, out byte[>..]&, gram const byte[:] = "", temp const byte[:] = "0.6") bool {
 	var b byte[>..] = []; b.append("{\"prompt\":\""); esc_json(t.p, b);
-	format(b, "\",\"n_predict\":-1,\"cache_prompt\":true,\"temperature\":", temp, ",\"id_slot\":", t.slot, ",\"stop\":[\""); esc_json(t.stop, b); b.append("\"]");
+	format(b, "\",\"n_predict\":1536,\"repeat_penalty\":1.12,\"repeat_last_n\":128,\"cache_prompt\":true,\"temperature\":", temp, ",\"id_slot\":", t.slot, ",\"stop\":[\""); esc_json(t.stop, b); b.append("\"]");
 	if gram.len > 0 { b.append(",\"grammar\":\""); esc_json(gram, b); b.push('"'); }
 	b.push('}');
 	var o byte[>..] = [];
