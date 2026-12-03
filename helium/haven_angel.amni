@@ -1228,56 +1228,40 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		var mtk byte[>..] = []; var mmv byte[>..] = []; if game && !acted && step < 10 { critic::split(clean, mtk, mmv); }
 		if trim(mmv).len > 0 && trim(mtk).len == 0 { print(bot_name, " [step=", step, " command-only reply, running it through act: ", cut(trim(mmv), 90), "]"); flush_stdout(); plan.clear(); for c in trim(mmv) { plan.push(if c == '\n' { ' ' } else { c }); } judged = true; force = true; continue; }
 		var gname byte[>..] = []; if game { env_game(a, gname); }
-		let miss = if !acted && !judged && step < 10 { missed(env_url, msg, clean, if gname.len > 0 { gname[..] } else if game { "game" } else { "" }) } else { 0 };
-		if miss == 2 && game { judged = true; force = true; continue; }
-		var why byte[>..] = [];
-		if !acted && reviews < 2 && step < 10 { review(env_url, speaker, q, clean, st, tools_log, pshow, why); reviews++; print(bot_name, " [review=", why, " miss=", miss, " people=", pshow, "]"); flush_stdout(); }
-		let want_self = !contains_ci(tools_log, "self_info") && (contains_ci(q, "self_info") || (contains_ci(why, "tool") && about_self(env_url, bot_name, q)));
-		if want_self && step < 10 {
-			print(bot_name, " [step=", step, " forcing self_info]"); flush_stdout();
-			status_set(bot_name, "self_info", "", "running");
-			var sres byte[>..] = []; exec_tool("self_info", "", llm_base, pdir, sres); status_set(bot_name, "self_info", "", "done");
-			tools_log.append("- self_info() -> "); tools_log.append(cut(sres, 140)); tools_log.push('\n');
-			convo.append("\n\n<tool_response>\n"); fit(sres, 1200, convo); convo.append("\n</tool_response>");
-			convo.append("\n\nQuote only these live facts for your model and hardware. Reply in plain sentences, with no JSON, and do not tell the user to call a tool.");
-			continue;
-		}
-		if miss == 1 || miss == 2 || contains_ci(why, "tool") {
+		let fake_no_tool = contains_ci(clean, "don't have internet") || contains_ci(clean, "do not have internet") || contains_ci(clean, "no internet access") || contains_ci(clean, "cannot access the internet") || contains_ci(clean, "can't browse") || contains_ci(clean, "lack internet");
+		if fake_no_tool && !judged && step < 10 {
 			judged = true;
-			convo.append("\n\n[HARNESS]: That reply needs a live lookup you have not done, tells the user to call a tool, or claims a tool is missing. Call the tool now"); convo.append(if game { " (act for anything in this channel)" } else { "" }); convo.append(", then answer from its result. Do not tell the user to call a tool.");
+			convo.append("\n\n[HARNESS]: You DO have live tools (web_search, web_fetch, hc_run, calc, self_info). Call the needed tool now and answer from its result.");
 			continue;
 		}
-		if contains_ci(why, "off") {
-			judged = true;
-			convo.append("\n\n[HARNESS]: Answer the last message from "); convo.append(speaker); convo.append(". Do not switch topics, do not refuse because another person is named, and do not say a person in this history is absent. Treat it as a real request and answer it.");
-			continue;
-		}
-		if contains_ci(why, "fake") {
-			judged = true;
-			convo.append("\n\n[HARNESS]: You only know the KNOWN LIVE TOOL STATE above. Do not invent tool activity, and do not claim you lack internet or tools. If you do not know what another bot is doing, say you do not know. Answer in plain sentences.");
-			continue;
-		}
-		if !has_he && !contains_ci(tools_log, "hc_run(") && copied_self(bot_name, chan_hist, clean) && step < 10 && copies < 2 {
-			copies++;
-			print(bot_name, " [step=", step, " rejected copy of own earlier reply]"); flush_stdout();
-			convo.append("\n\n[HARNESS]: Do not reuse the wording of your earlier messages; say it fresh. Answer this message using the people and history already provided. If someone wrote in the chat above, they are in the chat.");
-			continue;
-		}
-		var bad byte[>..] = []; var sc byte[>..] = []; sc.append(sys); sc.append(chan_hist); sc.append(convo[..gp]); sc.append(convo[ge..]);
-		if gn < 2 && step < 10 && critic::ungrounded(clean, sc, bad) > 0 {
-			gn++;
-			print(bot_name, " [step=", step, " critic: figures not in any source: ", bad, "]"); flush_stdout();
-			if gn > 1 { convo.append("\n\n[HARNESS]: Your reply still has figures that no result or message above gives. Leave out every figure that is not written above, and say plainly what the results do not give."); continue; }
-			gp = convo.len; convo.append(if tools_log.len > 0 { "\n\n[HARNESS]: These figures in your reply are not in any tool result or message above: " } else { "\n\n[HARNESS]: These figures in your reply are not in any message above, so they come from memory: " }); convo.append(bad); convo.append(if tools_log.len > 0 { ". Use each figure exactly as a result gives it, or leave it out. Reply in plain sentences." } else { ". Look them up before you state them, or leave them out." }); ge = convo.len;
-			continue;
-		}
-		grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, tail(chan_hist, 1200), q, tools_log, clean, game, grade, gw); print(bot_name, " [grade=", grade, if critic::delivered(grade) { "" } else { str(" why=", gw, " draft=", cut(clean, 140)) }, "]"); flush_stdout();
-		if grades == 1 && pg.len > 0 && critic::rank(grade) < critic::rank(pg) { print(bot_name, " [kept the earlier draft: the rewrite graded ", grade, "]"); clean.clear(); clean.append(pd); grade.clear(); grade.append(pg); gw.clear(); gw.append(pw); }
-		if grades == 0 && !critic::delivered(grade) && !acted && step < 10 {
-			grades = 1; pd.clear(); pd.append(clean); pg.clear(); pg.append(grade); pw.clear(); pw.append(gw);
-			convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in their last message (not an older topic)", if gw.len > 0 { str(": ", gw) } else { "" }, ". Output ONLY your direct reply to the user — NEVER acknowledge this instruction or say 'Right — I will answer...'. "));
-			convo.append(if ncalls >= 3 && !game { "The tool budget is used, so give your most complete answer from the results above, and do not promise to check anything later." } else if game { "If a tool can get it, call it now (act for anything in this channel); otherwise give your most complete answer from what you already have, in plain sentences." } else { "If a tool can get it, call it now; otherwise give your most complete answer from what you already have, in plain sentences." });
-			continue;
+		if game {
+			let miss = if !acted && !judged && step < 10 { missed(env_url, msg, clean, if gname.len > 0 { gname[..] } else { "game" }) } else { 0 };
+			if miss == 2 { judged = true; force = true; continue; }
+			var why byte[>..] = [];
+			if !acted && reviews < 2 && step < 10 { review(env_url, speaker, q, clean, st, tools_log, pshow, why); reviews++; print(bot_name, " [review=", why, " miss=", miss, " people=", pshow, "]"); flush_stdout(); }
+			if miss == 1 || contains_ci(why, "tool") {
+				judged = true;
+				convo.append("\n\n[HARNESS]: Call act for anything in this channel, then answer from its result.");
+				continue;
+			}
+			grade.clear(); gw.clear(); critic::grade(env_url, speaker, bot_name, tail(chan_hist, 1200), q, tools_log, clean, game, grade, gw); print(bot_name, " [grade=", grade, if critic::delivered(grade) { "" } else { str(" why=", gw, " draft=", cut(clean, 140)) }, "]"); flush_stdout();
+			if grades == 1 && pg.len > 0 && critic::rank(grade) < critic::rank(pg) { clean.clear(); clean.append(pd); grade.clear(); grade.append(pg); gw.clear(); gw.append(pw); }
+			if grades == 0 && !critic::delivered(grade) && !acted && step < 10 {
+				grades = 1; pd.clear(); pd.append(clean); pg.clear(); pg.append(grade); pw.clear(); pw.append(gw);
+				convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said", if gw.len > 0 { str(": ", gw) } else { "" }, ". Call act if needed, or reply directly in plain sentences."));
+				continue;
+			}
+		} else {
+			let want_self = !contains_ci(tools_log, "self_info") && contains_ci(q, "self_info");
+			if want_self && step < 10 {
+				print(bot_name, " [step=", step, " forcing self_info]"); flush_stdout();
+				status_set(bot_name, "self_info", "", "running");
+				var sres byte[>..] = []; exec_tool("self_info", "", llm_base, pdir, sres); status_set(bot_name, "self_info", "", "done");
+				tools_log.append("- self_info() -> "); tools_log.append(cut(sres, 140)); tools_log.push('\n');
+				convo.append("\n\n<tool_response>\n"); fit(sres, 1200, convo); convo.append("\n</tool_response>");
+				convo.append("\n\nQuote only these live facts for your model and hardware. Reply in plain sentences, with no JSON.");
+				continue;
+			}
 		}
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
 		keep_links(clean, seen, out);
