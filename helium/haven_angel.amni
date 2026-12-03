@@ -103,8 +103,9 @@ fn inspect_chat_image(img_url const byte[:], question const byte[:], out byte[>.
 	gui::post_vision(vurl[..], body[..], 25, out)
 }
 fn is_helium_code_req(q const byte[:], reply_ctx const byte[:], chan_hist const byte[:]) bool {
-	if contains_ci(q, "kernel level rewrite") || contains_ci(q, "what is helium") { return false; }
+	if contains_ci(q, "kernel level rewrite") || contains_ci(q, "what is helium") || contains_ci(q, "chart") || contains_ci(q, "graph") || contains_ci(q, "screenshot") { return false; }
 	let other_lang = contains_ci(q, "python") || contains_ci(q, "bash") || contains_ci(q, "docker") || contains_ci(q, "javascript") || contains_ci(q, "rust") || contains_ci(q, "sql") || contains_ci(q, "c++") || contains_ci(q, "in c ") || contains_ci(q, "golang");
+	if other_lang && !contains_ci(q, "write") && !contains_ci(q, "script") && !contains_ci(q, "program") && !contains_ci(q, "code") && !contains_ci(q, "implement") { return false; }
 	if other_lang && !contains_ci(q, "helium") && !contains_ci(q, ".he") { return false; }
 	let lang = contains_ci(q, "helium") || contains_ci(q, ".he ") || contains_ci(q, ".he?") || contains_ci(q, ".amni");
 	let act = contains_ci(q, "generate") || contains_ci(q, "write") || contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "function") || contains_ci(q, "code") || contains_ci(q, "calculate") || contains_ci(q, "hello world") || contains_ci(q, "implement") || contains_ci(q, "prime") || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "optimize") || contains_ci(q, "refactor");
@@ -113,9 +114,9 @@ fn is_helium_code_req(q const byte[:], reply_ctx const byte[:], chan_hist const 
 	let he_thread = contains(reply_ctx, "```he") || contains(reply_ctx, "```amni") || contains_ci(reply_ctx, ".he`") || contains_ci(reply_ctx, "program.he") || contains_ci(reply_ctx, "primes.he") || contains_ci(ht, "```he") || contains_ci(ht, "```amni") || contains_ci(ht, "program.he") || contains_ci(ht, "primes.he");
 	if !other_lang && he_thread && (contains_ci(q, "generate a script") || contains_ci(q, "write a script") || contains_ci(q, "write a program") || (act && (contains_ci(q, "prime") || contains_ci(q, "sieve") || contains_ci(q, "script")))) { return true; }
 	let reply_has_he = contains(reply_ctx, "```he") || contains(reply_ctx, "```amni") || contains_ci(reply_ctx, "program.he") || contains_ci(reply_ctx, "primes.he");
-	if reply_has_he && (contains_ci(q, "cap") || contains_ci(q, "ram") || contains_ci(q, "sqrt") || contains_ci(q, "divis") || contains_ci(q, "odd") || contains_ci(q, "sieve") || contains_ci(q, "faster") || contains_ci(q, "instead") || contains_ci(q, "step further") || contains_ci(q, "maybe you could") || contains_ci(q, "try ")) { return true; }
+	if !other_lang && reply_has_he && (contains_ci(q, "cap") || contains_ci(q, "ram") || contains_ci(q, "sqrt") || contains_ci(q, "divis") || contains_ci(q, "odd") || contains_ci(q, "sieve") || contains_ci(q, "instead") || contains_ci(q, "step further") || contains_ci(q, "maybe you could") || contains_ci(q, "try ")) { return true; }
 	let follow_edit = (contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "instead of checking")) && (contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "code") || contains_ci(q, "function"));
-	let follow_bench = (contains_ci(q, "bench") || contains_ci(q, "benchmark") || contains_ci(q, "compare")) && (contains_ci(q, ".he") || contains_ci(q, "prime") || contains_ci(q, "v3") || contains_ci(q, "v4") || contains_ci(q, "script") || contains_ci(q, "version") || contains_ci(q, "helium"));
+	let follow_bench = (contains_ci(q, "bench") || contains_ci(q, "benchmark") || contains_ci(q, "compare")) && (contains_ci(q, ".he") || contains_ci(q, "prime") || contains_ci(q, "v3") || contains_ci(q, "v4") || contains_ci(q, "script") || contains_ci(q, "version"));
 	if (follow_edit || follow_bench) && (he_thread || contains_ci(q, ".he") || contains_ci(ht, "prime_numbers")) { return true; }
 	false
 }
@@ -1052,7 +1053,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		fit(lres, 2200, convo);
 	}
 	var he_code byte[>..] = []; var he_run byte[>..] = []; var has_he = false;
-	if !game && !has_vis && is_helium_code_req(q, reply_ctx, chan_hist) {
+	if !game && !has_vis && is_helium_code_req(msg, reply_ctx, chan_hist) {
 		let want_amni = contains_ci(q, ".amni");
 		let has_reply_code = contains(reply_ctx, "```") || contains_ci(reply_ctx, ".he");
 		let is_edit_or_cmp = has_reply_code || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "tweak") || contains_ci(q, "instead of") || contains_ci(q, "step further") || contains_ci(q, "compare") || contains_ci(q, "bench") || contains_ci(q, "version") || contains_ci(q, "previous");
