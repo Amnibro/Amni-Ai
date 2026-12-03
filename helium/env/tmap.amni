@@ -833,7 +833,7 @@ fn sphere_tan_deg(node int) int {
 }
 fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, out byte[>..]&) {
 	let self_ref = any_ci(msg, "you|your|yourself|self_info") || (bot_name.len > 0 && has_ci(msg, bot_name));
-	if self_ref && any_ci(msg, "vision|lod|sphere|spheres|thinking|layer|layers|setup|architecture|model|bonsai|vram|gpu|hardware|harness|tmap|atex|ptex|headless|gamescope|self_info|engine|runtime|backend|llama|vulkan|running on|helium base") {
+	if self_ref && any_ci(msg, "vision|lod|sphere|spheres|thinking|layer|layers|setup|architecture|codebase|modules|source code|model|bonsai|vram|gpu|hardware|harness|tmap|atex|ptex|headless|gamescope|self_info|engine|runtime|backend|llama|vulkan|running on|helium base") {
 		out.append("self_arch");
 		return;
 	}
