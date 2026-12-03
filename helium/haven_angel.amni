@@ -492,7 +492,11 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 			if err.len == 0 && root >= 0 {
 				for k in ["model_alias", "model_path", "gpu_device", "model_ftype", "build_info"] {
 					let v, ok = json::as_string(d, json::member(d, root, k));
-					if ok && v.len > 0 { out.append(k); out.append(": "); out.append(v); out.push('\n'); }
+					if ok && v.len > 0 {
+						var vs = v;
+						if k == "model_path" { var sl = -1; for ci in vs.len { if vs[ci] == '/' { sl = ci; } } if sl >= 0 && sl + 1 < vs.len { vs = vs[sl + 1..]; } }
+						out.append(k); out.append(": "); out.append(vs); out.push('\n');
+					}
 				}
 				let gs = json::member(d, root, "default_generation_settings");
 				if gs >= 0 {
@@ -509,6 +513,10 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 			mname.append("Ternary Bonsai (Q2_0, Amni-AI)");
 		}
 		format(out, "backbone: ", mname, " on the Amni-Ai Native Helium Vulkan Engine (bonsai_serve — 100% pure Helium + Vulkan compute shaders, zero llama.cpp), unified Amni-Ai Helium runtime\n");
+		out.append("codebase_modules (github.com/Amnibro/Amni-Ai, pure Helium `.amni`/`.he`):\n");
+		out.append("  - helium/bonsai_gguf.amni + helium/bonsai_gpu.amni + helium/bonsai_serve.amni: zero-copy GGUF + F16 SWE LoRA loader, Qwen3.5 BPE tokenizer, 15 Vulkan SPIR-V compute shaders (FWHT Hadamard, Q2_0 matvec/matmul, Householder Gated DeltaNet recurrence, split-KV GQA attention), dual-slot .bslot1 checkpoints\n");
+		out.append("  - helium/haven_angel.amni + helium/env/{base,core,critic,tools,tmap,gui}.amni: Socket.IO Haven agent loop, sandboxed hc_run compiler verifier, critic/review grounding, headless GUI game bridge\n");
+		out.append("  - helium/amem/{atex3d,spine,sphere,combinatorial,skills,store}.amni + helium/asimov_gf17.amni: 3D GF(17) ATEX TMU spine, 200k-node S2 sphere thinking LUT, Merkle-verified Asimov guardrail\n");
 		out.append("atex3d_spine (Amni-Ai 3D ATEX TMU 7-Stage Spine — amem.spine + atex3d + combinatorial):\n");
 		out.append("  29,478 GF(17) 3D texels (6 faces x 17x17 x 17 shells, persisted .ptex3d): S1 Coord3D Triangulate -> S2 Epistemic +1/-1/0 Walk -> S3 GF(17) RGBA Guardrail -> S4/S5 Parallel Walks + Cerberus + Trap-Aware Bypass -> S7 Branch Commit/Rebase\n");
 		out.append("thinking_spine (8-Layer Recursive S2 Sphere + tmap LUT):\n");
@@ -904,11 +912,29 @@ fn persona_evolve(env_url const byte[:], llm_url const byte[:], md const byte[:]
 	}
 	if had { persona_save(md, spk, cur[..], turns); }
 }
+fn redact_ci(src const byte[:], pat const byte[:], rep const byte[:], dst byte[>..]&) {
+	dst.clear();
+	var i = 0;
+	while i < src.len {
+		if i + pat.len <= src.len && eq_ci(src[i..i + pat.len], pat) {
+			dst.append(rep);
+			i += pat.len;
+		} else {
+			dst.push(src[i]);
+			i++;
+		}
+	}
+}
 fn privacy_guard_reply(q const byte[:], out byte[>..]&) {
 	let leak_meta = contains_ci(out, "SPEAKER") || contains_ci(out, "[HARNESS]") || contains_ci(out, "KNOWN LIVE TOOL STATE");
-	if asimov_privacy_query(q) || asimov_privacy_leak(out) {
+	if asimov_privacy_query(q) {
 		out.clear();
 		out.append("I don't share personal info, real names, home paths, or IP addresses.");
+	} else if asimov_privacy_leak(out) {
+		var t1 byte[>..] = []; redact_ci(out[..], "/home/anmire", "~", t1);
+		var t2 byte[>..] = []; redact_ci(t1[..], "/home/", "~/", t2);
+		var t3 byte[>..] = []; redact_ci(t2[..], "anmire", "Amnibro", t3);
+		redact_ci(t3[..], "anthony", "Amnibro", out);
 	} else if leak_meta {
 		out.clear();
 		out.append("Got it — keep me posted or ask me anything specific and I'll jump in!");
@@ -968,7 +994,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var atx_dir byte[>..] = []; atx_dir.append(md); atx_dir.append("/atex3d");
 	init_bot_atex3d(atx_dir[..]);
 	var sp3_code byte[>..] = []; var sp3_summ byte[>..] = []; var sp3_trace byte[>..] = [];
-	var sm = spine::run(q, speaker, if game { "game" } else { "chat" }, true, sp3_code, sp3_summ, sp3_trace);
+	var sm = spine::run(msg, speaker, if game { "game" } else { "chat" }, true, sp3_code, sp3_summ, sp3_trace);
 	if !sm.ok && sm.blocked_law >= 0 {
 		out.append("I can't help with that request.");
 		return true;
