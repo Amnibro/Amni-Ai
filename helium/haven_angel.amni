@@ -108,9 +108,10 @@ fn is_helium_code_req(q const byte[:], chan_hist const byte[:]) bool {
 	let act = contains_ci(q, "write") || contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "function") || contains_ci(q, "code") || contains_ci(q, "calculate") || contains_ci(q, "hello world") || contains_ci(q, "implement") || contains_ci(q, "prime") || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "optimize") || contains_ci(q, "refactor");
 	if lang && act { return true; }
 	let follow_edit = (contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "instead of checking")) && (contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "code") || contains_ci(q, "function"));
-	if follow_edit {
+	let follow_bench = (contains_ci(q, "bench") || contains_ci(q, "benchmark") || contains_ci(q, "compare")) && (contains_ci(q, ".he") || contains_ci(q, "prime") || contains_ci(q, "v3") || contains_ci(q, "v4") || contains_ci(q, "script") || contains_ci(q, "version") || contains_ci(q, "helium"));
+	if follow_edit || follow_bench {
 		let ht = tail(chan_hist, 1800);
-		if contains_ci(ht, "```he") || contains_ci(ht, "```amni") || contains_ci(ht, ".he`") || contains_ci(ht, "primes.he") || contains_ci(ht, "program.he") { return true; }
+		if contains_ci(q, ".he") || contains_ci(ht, "```he") || contains_ci(ht, "```amni") || contains_ci(ht, ".he") || contains_ci(ht, "primes.he") || contains_ci(ht, "program.he") || contains_ci(ht, "prime_numbers") { return true; }
 	}
 	false
 }
@@ -504,8 +505,38 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 		format(out, "  LOD1 (~0.18 s, ~0.5 GB VRAM): SmolVLM2-500M Q8_0 on :8799 (status=", if v1.status == 200 { "ready" } else { "idle-sleep/standby" }, "), auto-escalates on UNSURE/menus\n");
 		format(out, "  LOD0 (~1.1 s, ~3.3 GB VRAM): Qwen3.5-4B Q4_K_M on :8798 (status=", if v0.status == 200 { "ready" } else { "idle-sleep/standby" }, "), Haven attachment vision + verbatim HUD OCR + 3D scene grounding\n");
 		out.append("gui_bridge: headless Wayland/Vulkan via gamescope --backend headless --expose-wayland + 60 fps PipeWire ring + native libei input (amni-ei) + learnable per-game gui_binds.tsv\n");
+	} else if eq_ci(tool, "hc_run") {
+		var code byte[>..] = []; strip_code_fences(arg, code);
+		if code.len == 0 { out.append("hc_run error: empty Helium code."); return; }
+		if contains_ci(code[..], "run_command") || contains_ci(code[..], "write_file") || contains_ci(code[..], "delete_file") || contains_ci(code[..], "append_file") || contains_ci(code[..], "import net.") || contains_ci(code[..], "use net.") || contains_ci(code[..], "import ffi") || contains_ci(code[..], "use ffi") {
+			out.append("hc_run refused: sandboxed Helium execution does not allow shell, filesystem write, FFI, or network calls.");
+			return;
+		}
+		let is_amni = contains(code[..], "fn main()") && contains(code[..], "{");
+		let tmp = str("/tmp/amni-hcrun-", time_ns());
+		make_dir(tmp);
+		let sp = str(tmp, if is_amni { "/prog.amni" } else { "/prog.he" });
+		let bp = str(tmp, "/prog_bin");
+		let ep = str(tmp, "/err.txt");
+		let op = str(tmp, "/out.txt");
+		write_file(sp, code[..]);
+		let hc = "/home/anmire/ai/amni-lang/helium/build/hc";
+		let hlib = "/home/anmire/ai/amni-lang/helium/hc/lib";
+		let rc_c = run_command(str("HC_LIB='", hlib, "' '", hc, "' build '", sp, "' -o '", bp, "' >'", ep, "' 2>&1"));
+		if rc_c != 0 {
+			var eb byte[>..] = []; read_file(ep, eb);
+			format(out, "hc build FAILED:\n", cut(trim(eb[..]), 900));
+			run_command(str("rm -rf '", tmp, "'"));
+			return;
+		}
+		let t_start = time_ns();
+		let rc_r = run_command(str("timeout 3 '", bp, "' >'", op, "' 2>&1"));
+		let ms = (time_ns() - t_start) / 1000000;
+		var ob byte[>..] = []; read_file(op, ob);
+		format(out, "hc build PASS | run exit=", rc_r, " | elapsed_ms=", ms, "\nstdout:\n", cut(trim(ob[..]), 1200));
+		run_command(str("rm -rf '", tmp, "'"));
 	} else {
-		out.append("Unknown tool: "); out.append(tool); out.append(". Tools: web_search, web_fetch, haven_kb, tier0_recall, self_info, act, remember.");
+		out.append("Unknown tool: "); out.append(tool); out.append(". Tools: web_search, web_fetch, haven_kb, tier0_recall, self_info, hc_run, act, remember.");
 	}
 }
 fn word_hits(a const byte[:], b const byte[:], w int = 3) int, int {
@@ -888,6 +919,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  0) KNOWLEDGE OR LOOKUP: Answer explanations, opinions and casual chat from what you already know. Call web_search first for records, sports, weather, news, prices, schedules, official rules or requirements, exact figures, links, or anything you are not sure of.\n");
 	if game { sys.append("  0b) GAMES: A game is running in this channel. When someone asks you to play, earn, buy, sell, grow or improve anything in it, call act with that goal; you operate the game by sending it messages, so never say you cannot click or change it. Do the same when someone points out what you have not done in it yet or asks how you will get somewhere in it: go do it with act and report what happened, never a plan alone. Only act knows this game; a web search does not.\n"); }
 	sys.append("  1) GROUNDING: Never invent numbers, balances, tool outputs, or pretend you ran a command. Only state facts observed in tool responses.\n");
+	sys.append("  1b) HELIUM CODE & FILES: When asked to run, test, or benchmark Helium code, call `hc_run` with the full Helium program to get real measured stdout and milliseconds. Never invent filenames (like `prime_numbers_v4.he`), git commits, or `lesson: ...` footers. In Haven chat you cannot write files to the user's disk or share local file paths; if asked for a `.md` report, output the complete Markdown right in chat inside a ```markdown block.\n");
 	sys.append("  2) DISCOVER ONCE: Inspect help/docs/state once; do not re-fetch identical info already in context. When you learn a durable fact about an environment or bot, save it with `remember`.\n");
 	sys.append("  3) OPTIMIZE & PIVOT: Prioritize zero-cost or highest-leverage actions first. If an action hits a constraint, cooldown, or error, immediately pivot to a different productive action instead of retrying blindly.\n");
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
@@ -982,7 +1014,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var he_code byte[>..] = []; var he_run byte[>..] = []; var has_he = false;
 	if !game && !has_vis && is_helium_code_req(q, chan_hist) {
 		let want_amni = contains_ci(q, ".amni");
-		let is_edit_or_cmp = contains_ci(msg, "adjust") || contains_ci(msg, "modify") || contains_ci(msg, "update") || contains_ci(msg, "change") || contains_ci(msg, "optimize") || contains_ci(msg, "tweak") || contains_ci(msg, "instead of") || contains_ci(msg, "step further") || contains_ci(msg, "compare") || contains_ci(msg, "benchmark") || contains_ci(msg, "version") || contains_ci(msg, "previous");
+		let is_edit_or_cmp = contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "tweak") || contains_ci(q, "instead of") || contains_ci(q, "step further") || contains_ci(q, "compare") || contains_ci(q, "bench") || contains_ci(q, "version") || contains_ci(q, "previous");
 		print(bot_name, " [hc helium synth starting (want_amni=", want_amni, " edit_ctx=", is_edit_or_cmp, ")]"); flush_stdout();
 		var he_task byte[>..] = [];
 		let htail = tail(chan_hist, 1600);
@@ -1050,7 +1082,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		let call = (draft.len == 0 && tname.len > 0) || (step < 11 && (native_call(draft, tname, targ) || parse_tool_call(draft, tname, targ)));
 		if call && eq_ci(tname, "act") && (!game || acted) {
 			print(bot_name, " [step=", step, " act refused: ", if acted { "already ran" } else { "not a game session" }, "]"); flush_stdout();
-			convo.append(if acted { "\n\n[HARNESS]: act already ran for this message. Answer from its result in plain sentences." } else { "\n\n[HARNESS]: act is only for a game session (a game account in this channel, or someone asking to play), and this message is not one. Words or paths people typed are not commands. Answer in plain sentences." });
+			if !game { ncalls++; }
+			convo.append(if acted { "\n\n[HARNESS]: act already ran for this message. Answer from its result in plain sentences." } else { "\n\n[HARNESS]: act is only for a game session. Use hc_run to compile/benchmark Helium code, or answer directly in plain sentences." });
 			continue;
 		} else if call && eq_ci(tname, "act") {
 			var r = Run { end: "", secs: 0.0, sent: 0, state: "", log: [], facts: [] };
@@ -1078,18 +1111,21 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var is_dead = false;
 			for di in dead_cmds.len { if eq_ci(dead_cmds[di], sig) { is_dead = true; break; } }
 			if is_dead || (eq_ci(tname, last_tool) && eq_ci(targ, last_arg) && same_streak >= 1) {
+				ncalls++;
 				convo.append("\n\n[HARNESS GUARD]: Action ("); convo.append(tname); convo.append(" "); convo.append(targ);
 				convo.append(") already ran with no new info. Pivot to a DIFFERENT action or answer in plain English.");
 				continue;
 			}
 			var twin = false;
 			if eq_ci(tname, "self_info") && !contains_ci(q, "self_info") && !about_self(env_url, bot_name, q) {
+				ncalls++;
 				print(bot_name, " [step=", step, " self_info refused: message is not about the bot]"); flush_stdout();
-				convo.append("\n\n[HARNESS GUARD]: self_info reports your live model and hardware. This question is not asking for that. Answer the question to answer, without inventing setup details and without telling the user to ask something else.");
+				convo.append("\n\n[HARNESS GUARD]: self_info reports your live model and hardware. This question is not asking for that. Answer the question directly, without inventing setup details and without telling the user to ask something else.");
 				continue;
 			}
 			if eq_ci(tname, "web_search") { for q in searched { if near_same(q, targ, 6) { twin = true; } } if !twin { let qs = searched.push([]); qs.append(targ); } }
 			if twin {
+				ncalls++;
 				print(bot_name, " [step=", step, " near-duplicate search skipped: ", targ, "]"); flush_stdout();
 				convo.append("\n\n[HARNESS GUARD]: You already searched for nearly the same thing. Use what you found, try a clearly different source, or answer now.");
 				continue;

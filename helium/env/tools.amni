@@ -18,6 +18,7 @@ fn tool_specs(game bool) byte[>..] {
 	tool_add(out, "haven_kb", "topic", "Official Haven self-hosting docs and scripts. Use the topic selfhost.");
 	tool_add(out, "tier0_recall", "keywords", "Search your permanent knowledge banks by keywords.");
 	tool_add(out, "self_info", "", "Your live language model name, GPU, context size and speed. Call it before saying anything about your own model or hardware.");
+	tool_add(out, "hc_run", "code", "Compile and run standalone Helium (.he or .amni) code with hc in a sandbox, returning compiler status, real elapsed ms, and stdout. Use this whenever asked to test, verify, or benchmark Helium code.");
 	tool_add(out, "remember", "fact", "Save one verified, durable lesson to your long-term memory.");
 	if game {
 		tool_add(out, "act", "goal", "Operate the game or bot in this chat channel toward a goal. It reads the game's own help, sends only commands the game printed, and returns what happened. Games here use virtual points, never real money, so play whenever asked. Give the goal in plain words and keep any command the user named.");
