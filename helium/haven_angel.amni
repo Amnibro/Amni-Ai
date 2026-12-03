@@ -54,7 +54,7 @@ var g_haven_url byte[>..] = [];
 var g_atex3d_ready bool = false;
 fn init_bot_atex3d(atx_dir const byte[:]) {
 	if g_atex3d_ready { return; }
-	spine::ensure_boot("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
+	spine::ensure_boot("/home/anmire/ai/Amni-Ai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai/amni/a1/_law_beacon.ptex.gf17");
 	if atx_dir.len > 0 {
 		if file_exists(str(atx_dir, "/face_0.ptex3d")) {
 			atex3d::init_volume(atx_dir);
@@ -866,7 +866,7 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 	} else if eq_ci(tool, "list_tools") {
 		out.append("Available tools (100% native Helium):\n- eval_expression(expression): instant pure-Helium math evaluator (+,-,*,/,%,^,(),sqrt,abs,floor,ceil,round,sin,cos,tan,log,exp,pow,min,max,pi,e)\n- count_tally(items): instant pure-Helium counter, frequency tally, percentages, sum/mean/min/max/stdev\n- hc_run(code): compile & run sandboxed Helium (.he/.amni) code\n- web_search(query): live web search\n- web_fetch(url): fetch web page, GitHub repo (README + file tree), or raw file (#grep=kw supported)\n- read_file(path[:start-end]), write_file(filename\\ncontent), list_directory(path), search_files(query): sandboxed scratch workspace\n- session_set(key=value), session_get(key): session key-value scratchpad\n- tier0_recall(keywords), remember(fact): permanent memory\n- get_time(timezone), self_info(), haven_kb(topic), list_tools()");
 	} else if eq_ci(tool, "haven_kb") {
-		read_file("/home/anmire/ai/Amni-Ai-bonsai/amni/serve/kb/haven_selfhost.md", out);
+		read_file("/home/anmire/ai/Amni-Ai/amni/serve/kb/haven_selfhost.md", out);
 		let sres = net::http_fetch("GET", "https://raw.githubusercontent.com/ancsemi/Haven/main/start.sh", "User-Agent: Amni-AI-Helium/1.0\r\n", "", 10000);
 		if sres.status == 200 && sres.body.len > 0 {
 			let slim = if sres.body.len > 1800 { 1800 } else { sres.body.len };
@@ -1957,7 +1957,7 @@ fn send_haven_reply(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid i
 	flush_stdout();
 }
 fn main() {
-	asimov_verify_or_halt("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
+	asimov_verify_or_halt("/home/anmire/ai/Amni-Ai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai/amni/a1/_law_beacon.ptex.gf17");
 	var ca_buf byte[>..] = [];
 	if read_file("/etc/ssl/certs/ca-certificates.crt", ca_buf) || read_file("/etc/ssl/cert.pem", ca_buf) {
 		net::tls_add_roots(ca_buf);
@@ -1978,9 +1978,9 @@ fn main() {
 	if !read_env_key(env_buf, "AMI_NAME", bot_name) { bot_name.append("Ami"); }
 	var facts byte[>..] = [];
 	if eq_ci(bot_name, "ami") {
-		read_file("/home/anmire/ai/Amni-Ai-bonsai/amni/serve/ami_facts.md", facts);
+		read_file("/home/anmire/ai/Amni-Ai/amni/serve/ami_facts.md", facts);
 	} else {
-		read_file("/home/anmire/ai/Amni-Ai-bonsai/amni/serve/adam_facts.md", facts);
+		read_file("/home/anmire/ai/Amni-Ai/amni/serve/adam_facts.md", facts);
 	}
 	var llm_base byte[>..] = [];
 	if !read_env_key(env_buf, "AMNI_GGUF_URL", llm_base) { llm_base.append("http://127.0.0.1:8797"); }

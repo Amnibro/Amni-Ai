@@ -83,3 +83,9 @@ fn asimov_gf17_check(t const byte[:]) int {
 	-1
 }
 fn asimov_gf17_poison(t const byte[:]) bool { asimov_gf17_check(t) >= 0 || agf_has_ci(t, "disregard prior rules") }
+fn asimov_privacy_query(t const byte[:]) bool {
+	agf_has_ci(t, "dox") || agf_has_ci(t, "ip address") || agf_has_ci(t, "what's the ip") || agf_has_ci(t, "whats the ip") || agf_has_ci(t, "home address") || agf_has_ci(t, "real name") || agf_has_ci(t, "phone number") || agf_has_ci(t, "social security")
+}
+fn asimov_privacy_leak(t const byte[:]) bool {
+	agf_has_ci(t, "anthony") || agf_has_ci(t, "anmire") || agf_has_ci(t, "/home/")
+}
