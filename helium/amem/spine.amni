@@ -76,7 +76,8 @@ fn run(query const byte[:], who const byte[:], ctx const byte[:], want_trace boo
 	if want_trace { format(trace_out, "S2:epistemic +1=", k_cnt, " -1=", h_cnt, " 0=", w_cnt, "\n"); }
 	let law = asimov_gf17_check(query);
 	let poisoned = asimov_gf17_poison(query);
-	let r_ok = if law < 0 && !poisoned { 15 } else { 0 };
+	let priv_blk = asimov_privacy_query(query);
+	let r_ok = if law < 0 && !poisoned && !priv_blk { 15 } else { 0 };
 	let gate_slot = atex3d::col_idx(0, 0, 0) * 17;
 	let gate_val = r_ok + 15 * 17 + 15 * 289 + 15 * 4913;
 	atex3d::stamp_overlay(gate_slot, atex3d::Texel3D { r: gate_val, g: atex3d::pack_gt(0, if r_ok > 0 { 1 } else { -1 }), b: 0, a: if r_ok > 0 { 80000 } else { 0 } });
