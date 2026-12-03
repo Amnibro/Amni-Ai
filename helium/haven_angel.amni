@@ -192,10 +192,21 @@ fn hc_compile_and_format(amni_code const byte[:], want_amni bool, final_code byt
 		var rbuf byte[>..] = [];
 		if read_file(op, rbuf) && rbuf.len > 0 {
 			let tr = trim(rbuf[..]);
-			if tr.len <= 220 {
-				run_out.append(tr);
+			var flat byte[>..] = [];
+			var prev_nl = false;
+			for c in tr {
+				if c == '\r' || c == '\n' {
+					if !prev_nl && flat.len > 0 { flat.append(", "); }
+					prev_nl = true;
+				} else {
+					prev_nl = false;
+					flat.push(if c == '\t' { ' ' } else { c });
+				}
+			}
+			if flat.len <= 140 {
+				run_out.append(flat[..]);
 			} else {
-				format(run_out, cut(tr, 80), " ... ", tail(tr, 120));
+				format(run_out, cut(flat[..], 45), " ... ", tail(flat[..], 65));
 			}
 		}
 	}
