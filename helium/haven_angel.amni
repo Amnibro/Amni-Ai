@@ -512,7 +512,7 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 			mname.clear();
 			mname.append("Ternary Bonsai (Q2_0, Amni-AI)");
 		}
-		format(out, "backbone: ", mname, " on the Amni-Ai Native Helium Vulkan Engine (bonsai_serve — 100% pure Helium + Vulkan compute shaders, zero llama.cpp), unified Amni-Ai Helium runtime\n");
+		format(out, "backbone: ", mname, " on llama.cpp Vulkan (temporary while native Helium bonsai_serve is optimized), inside the unified Amni-Ai native Helium runtime + Rapid 3D ATEX TMU Spine\n");
 		out.append("codebase_modules (github.com/Amnibro/Amni-Ai, pure Helium `.amni`/`.he`):\n");
 		out.append("  - helium/bonsai_gguf.amni + helium/bonsai_gpu.amni + helium/bonsai_serve.amni: zero-copy GGUF + F16 SWE LoRA loader, Qwen3.5 BPE tokenizer, 15 Vulkan SPIR-V compute shaders (FWHT Hadamard, Q2_0 matvec/matmul, Householder Gated DeltaNet recurrence, split-KV GQA attention), dual-slot .bslot1 checkpoints\n");
 		out.append("  - helium/haven_angel.amni + helium/env/{base,core,critic,tools,tmap,gui}.amni: Socket.IO Haven agent loop, sandboxed hc_run compiler verifier, critic/review grounding, headless GUI game bridge\n");
@@ -965,7 +965,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
 	sys.append("  5) GOAL CHECK: Track progress against the user's goal. When a task needs action, report results only after executing it and observing them.\n");
 	sys.append("\n\nYOUR REAL ARCHITECTURE (ground truth — NEVER invent fake ConvNets, CNNs, or made-up layers):\n");
-	sys.append(if eq_ci(bot_name, "ami") { "- Model & Engine: Ternary Bonsai 2.5 27B (Q2_0-mtp + SWE LoRA, Amni-AI) running on the Amni-Ai Native Helium Vulkan Engine (`bonsai_serve` — 100% pure Helium + Vulkan compute shaders on AMD Radeon RX 7800 XT 16 GB, zero llama.cpp) inside the unified Amni-Ai native Helium runtime.\n" } else { "- Model & Engine: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0 + SWE LoRA, Amni-AI) running on the Amni-Ai Native Helium Vulkan Engine (`bonsai_serve` — 100% pure Helium + Vulkan compute shaders on AMD Radeon RX 7800 XT 16 GB, zero llama.cpp) inside the unified Amni-Ai native Helium runtime.\n" });
+	sys.append(if eq_ci(bot_name, "ami") { "- Model & Engine: Ternary Bonsai 2.5 27B (Q2_0-mtp + SWE LoRA, Amni-AI) on llama.cpp Vulkan (temporary on AMD Radeon RX 7800 XT 16 GB while native Helium `bonsai_serve` is optimized) inside the unified Amni-Ai native Helium runtime + Rapid 3D ATEX TMU Spine.\n" } else { "- Model & Engine: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0 + SWE LoRA, Amni-AI) on llama.cpp Vulkan (temporary on AMD Radeon RX 7800 XT 16 GB while native Helium `bonsai_serve` is optimized) inside the unified Amni-Ai native Helium runtime + Rapid 3D ATEX TMU Spine.\n" });
 	sys.append("- 7-Stage 3D Spherical RGBA ATEX TMU Spine (amem.spine + atex3d + combinatorial): 29,478 GF(17) 3D texels (6 faces x 17x17 x 17 shells, persisted .ptex3d) -> S1 Coord3D Triangulate -> S2 Epistemic +1/-1/0 Walk -> S3 GF(17) RGBA Guardrail -> S4/S5 Parallel Walks + Cerberus + Trap-Aware Bypass -> S7 Branch Commit/Rebase.\n");
 	sys.append("- 8-Layer Recursive Sphere Thinking Spine: L1 Cause (S2 Sphere projection across 200,042 nodes / 229,689 words / O(1) c32 cells) -> L2 Generation (293,687 GF(17) tangent neighbors + ATEX/PTEX LUT recall) -> L3 Goal Seek -> L4 Identify Path (EV-scored tmap walk pruning bad paths) -> L5 Execute -> L6 Understand w/ Curiosity (expectation vs reality surprise check + falsifiable claims) -> L7 Remember (LUT EV vote, <1 ms O(1) hit on repeat) -> L8 Recursive Loop.\n");
 	sys.append("- 4-Tier Vision LOD Pyramid + Haven Chat Image Vision: LOD3 64-bit dHash LUT (0 ms, 0 VRAM) -> LOD2 pure Helium 9x8 grayscale region_diff (<1 ms, HUD strips vs viewport) -> LOD1 SmolVLM2-500M (~0.18 s, ~0.5 GB VRAM on :8799, auto-escalates on UNSURE/menus) -> LOD0 Qwen3.5-4B (~1.1 s, ~3.3 GB VRAM on :8798, inspects Haven image attachments + verbatim HUD OCR + 3D scene grounding).\n");
@@ -1056,23 +1056,36 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		let want_amni = contains_ci(q, ".amni");
 		let has_reply_code = contains(reply_ctx, "```") || contains_ci(reply_ctx, ".he");
 		let is_edit_or_cmp = has_reply_code || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "tweak") || contains_ci(q, "instead of") || contains_ci(q, "step further") || contains_ci(q, "compare") || contains_ci(q, "bench") || contains_ci(q, "version") || contains_ci(q, "previous");
-		print(bot_name, " [hc helium synth starting (want_amni=", want_amni, " edit_ctx=", is_edit_or_cmp, ")]"); flush_stdout();
-		var he_task byte[>..] = [];
-		let htail = tail(chan_hist, 1600);
-		if has_reply_code {
-			format(he_task, "EARLIER CODE BEING REPLIED TO:\n", reply_ctx, "\n\nUSER REQUEST (modify the code above to implement EVERY requested change — do NOT return the unmodified script):\n", msg);
-		} else if is_edit_or_cmp && (contains(htail, "```") || contains_ci(htail, ".he")) {
-			format(he_task, "RECENT CHANNEL CODE CONTEXT:\n", htail, "\n\nUSER REQUEST (implement the exact requested comparison/optimization — do NOT repeat an unedited earlier script):\n", msg);
-		} else {
-			he_task.append(msg);
+		if !is_edit_or_cmp && sm.matched && sm.ok && sp3_code.len > 0 {
+			var sp3_err byte[>..] = [];
+			if hc_compile_and_format(sp3_code[..], want_amni, he_code, he_run, sp3_err) && he_semantic_ok(msg, he_code[..], he_run[..], sp3_err) && he_code.len > 0 {
+				has_he = true;
+				let he_ext = if want_amni { "amni" } else { "he" };
+				format(tools_log, "- atex3d_spine(program.", he_ext, ") -> PASS (0 LLM, ", sm.elapsed_ns / 1000, " us)", if he_run.len > 0 { str("; output: ", cut(trim(he_run[..]), 160)) } else { "" }, "\n");
+				format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (synthesized directly by the 3D ATEX TMU Spine in ", sm.elapsed_ns / 1000, " us & verified with `hc` — explain the exact solution in 1-2 fresh sentences, then output this EXACT code block verbatim inside ```", he_ext, " ... ```. Quote ONLY real numbers from VERIFIED `hc` EXECUTION OUTPUT; tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
+				if he_run.len > 0 { format(convo, "VERIFIED `hc` EXECUTION OUTPUT:\n", cut(trim(he_run[..]), 400), "\n"); }
+				print(bot_name, " [atex3d rapid spine PASS len=", he_code.len, " us=", sm.elapsed_ns / 1000, " out=", cut(trim(he_run[..]), 120), "]"); flush_stdout();
+			}
 		}
-		if synth_verified_helium(llm_url, env_url, he_task[..], msg, want_amni, he_code, he_run) && he_code.len > 0 {
-			has_he = true;
-			let he_ext = if want_amni { "amni" } else { "he" };
-			format(tools_log, "- hc_verify(program.", he_ext, ") -> PASS", if he_run.len > 0 { str("; output: ", cut(trim(he_run[..]), 160)) } else { "" }, "\n");
-			format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (already compiled & verified with `hc` — explain the exact solution or modification in 1-2 fresh sentences, then output this EXACT code block verbatim inside ```", he_ext, " ... ```. Quote ONLY real numbers from VERIFIED `hc` EXECUTION OUTPUT; NEVER invent file paths, percentages, or features not in the code! Tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
-			if he_run.len > 0 { format(convo, "VERIFIED `hc` EXECUTION OUTPUT:\n", cut(trim(he_run[..]), 400), "\n"); }
-			print(bot_name, " [hc helium synth PASS len=", he_code.len, " out=", cut(trim(he_run[..]), 120), "]"); flush_stdout();
+		if !has_he {
+			print(bot_name, " [hc helium synth starting (want_amni=", want_amni, " edit_ctx=", is_edit_or_cmp, ")]"); flush_stdout();
+			var he_task byte[>..] = [];
+			let htail = tail(chan_hist, 1600);
+			if has_reply_code {
+				format(he_task, "EARLIER CODE BEING REPLIED TO:\n", reply_ctx, "\n\nUSER REQUEST (modify the code above to implement EVERY requested change — do NOT return the unmodified script):\n", msg);
+			} else if is_edit_or_cmp && (contains(htail, "```") || contains_ci(htail, ".he")) {
+				format(he_task, "RECENT CHANNEL CODE CONTEXT:\n", htail, "\n\nUSER REQUEST (implement the exact requested comparison/optimization — do NOT repeat an unedited earlier script):\n", msg);
+			} else {
+				he_task.append(msg);
+			}
+			if synth_verified_helium(llm_url, env_url, he_task[..], msg, want_amni, he_code, he_run) && he_code.len > 0 {
+				has_he = true;
+				let he_ext = if want_amni { "amni" } else { "he" };
+				format(tools_log, "- hc_verify(program.", he_ext, ") -> PASS", if he_run.len > 0 { str("; output: ", cut(trim(he_run[..]), 160)) } else { "" }, "\n");
+				format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (already compiled & verified with `hc` — explain the exact solution or modification in 1-2 fresh sentences, then output this EXACT code block verbatim inside ```", he_ext, " ... ```. Quote ONLY real numbers from VERIFIED `hc` EXECUTION OUTPUT; NEVER invent file paths, percentages, or features not in the code! Tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
+				if he_run.len > 0 { format(convo, "VERIFIED `hc` EXECUTION OUTPUT:\n", cut(trim(he_run[..]), 400), "\n"); }
+				print(bot_name, " [hc helium synth PASS len=", he_code.len, " out=", cut(trim(he_run[..]), 120), "]"); flush_stdout();
+			}
 		}
 	}
 	if sp_tool == "self_info" && !has_vis && !has_he {
