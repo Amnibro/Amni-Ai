@@ -1,4 +1,5 @@
 import os;
+import math;
 import json;
 import net.tls;
 import net.http;
@@ -507,63 +508,182 @@ fn filter_grep_lines(body const byte[:], kw const byte[:], out byte[>..]&) {
 	}
 	if matched == 0 { format(out, "(no lines matching '", kw, "' in ", lines.len, " lines)\n"); }
 }
-fn py_sandbox_run(code const byte[:], is_expr bool, out byte[>..]&) bool {
-	var src byte[>..] = []; strip_code_fences(code, src);
-	let sc = trim(src[..]);
-	if sc.len == 0 { out.append("error: empty code/expression"); return false; }
-	let tmp = str("/tmp/amni-py-", time_ns());
-	make_dir(tmp);
-	let ufile = str(tmp, "/user.py");
-	let rfile = str(tmp, "/runner.py");
-	let ofile = str(tmp, "/out.txt");
-	write_file(ufile, sc);
-	var runner byte[>..] = [];
-	runner.append("import ast, io, sys, math, statistics, json, csv, re, datetime, itertools, collections, fractions, decimal, functools, operator, string, heapq, bisect, random\n");
-	runner.append("ALLOWED={'math','statistics','json','csv','re','datetime','itertools','collections','fractions','decimal','functools','operator','string','heapq','bisect','random','sympy','numpy'}\n");
-	runner.append("BAD_ATTR={'__subclasses__','__globals__','__builtins__','__class__','__bases__','__mro__','__code__','__import__','__loader__','__spec__','__dict__','__closure__','gi_frame','cr_frame','f_globals','f_builtins','f_locals'}\n");
-	runner.append("src=open(sys.argv[1],'r',encoding='utf-8').read()\n");
-	runner.append("mode='eval' if sys.argv[2]=='1' else 'exec'\n");
-	runner.append("try:\n tree=ast.parse(src,mode=mode)\nexcept SyntaxError as e:\n print(f'SyntaxError: {e}'); sys.exit(2)\n");
-	runner.append("for node in ast.walk(tree):\n");
-	runner.append(" if isinstance(node,ast.Import):\n  for a in node.names:\n   if a.name.split('.')[0] not in ALLOWED: print(f'SandboxError: import {a.name} not allowed'); sys.exit(3)\n");
-	runner.append(" elif isinstance(node,ast.ImportFrom):\n  if not node.module or node.module.split('.')[0] not in ALLOWED: print(f'SandboxError: import {node.module} not allowed'); sys.exit(3)\n");
-	runner.append(" elif isinstance(node,ast.Attribute) and node.attr in BAD_ATTR: print(f'SandboxError: attribute {node.attr} blocked'); sys.exit(3)\n");
-	runner.append(" elif isinstance(node,ast.Name) and node.id in BAD_ATTR: print(f'SandboxError: name {node.id} blocked'); sys.exit(3)\n");
-	runner.append("def safe_import(name,globals=None,locals=None,fromlist=(),level=0):\n");
-	runner.append(" if name.split('.')[0] not in ALLOWED: raise ImportError(f'blocked: {name}')\n");
-	runner.append(" return __import__(name,globals,locals,fromlist,level)\n");
-	runner.append("SB={'__import__':safe_import,'abs':abs,'all':all,'any':any,'bin':bin,'bool':bool,'chr':chr,'complex':complex,'dict':dict,'divmod':divmod,'enumerate':enumerate,'filter':filter,'float':float,'format':format,'frozenset':frozenset,'hex':hex,'int':int,'isinstance':isinstance,'len':len,'list':list,'map':map,'max':max,'min':min,'oct':oct,'ord':ord,'pow':pow,'print':print,'range':range,'repr':repr,'reversed':reversed,'round':round,'set':set,'slice':slice,'sorted':sorted,'str':str,'sum':sum,'tuple':tuple,'type':type,'zip':zip}\n");
-	runner.append("env={'__builtins__':SB,'math':math,'statistics':statistics,'json':json,'csv':csv,'re':re,'datetime':datetime,'itertools':itertools,'collections':collections,'Counter':collections.Counter,'defaultdict':collections.defaultdict,'Fraction':fractions.Fraction,'Decimal':decimal.Decimal,'mean':statistics.mean,'median':statistics.median,'stdev':statistics.stdev,'pstdev':statistics.pstdev,'sqrt':math.sqrt,'log':math.log,'log2':math.log2,'log10':math.log10,'exp':math.exp,'sin':math.sin,'cos':math.cos,'tan':math.tan,'pi':math.pi,'e':math.e,'comb':math.comb,'perm':math.perm,'factorial':math.factorial,'gcd':math.gcd,'lcm':math.lcm,'ceil':math.ceil,'floor':math.floor}\n");
-	runner.append("buf=io.StringIO(); old=sys.stdout; sys.stdout=buf\n");
-	runner.append("try:\n");
-	runner.append(" if mode=='eval':\n  val=eval(compile(tree,'<expr>','eval'),env,env)\n  print(repr(val) if isinstance(val,str) else val)\n");
-	runner.append(" else:\n  exec(compile(tree,'<code>','exec'),env,env)\n");
-	runner.append("except Exception as ex:\n sys.stdout=old; print(f'{type(ex).__name__}: {ex}'); sys.exit(4)\n");
-	runner.append("sys.stdout=old; s=buf.getvalue().strip()\n");
-	runner.append("print(s if s else '(ok, no stdout)')\n");
-	write_file(rfile, runner[..]);
-	let t0 = time_ns();
-	let rc = run_command(str("timeout 3 python3 -I '", rfile, "' '", ufile, "' ", if is_expr { "1" } else { "0" }, " >'", ofile, "' 2>&1"));
-	let ms = (time_ns() - t0) / 1000000;
-	var ob byte[>..] = []; read_file(ofile, ob);
-	run_command(str("rm -rf '", tmp, "'"));
-	let body = trim(ob[..]);
-	if rc == 0 {
-		format(out, "ok (", ms, " ms):\n", cut(body, 2200));
-		return true;
+fn parse_num(s const byte[:]) real, bool {
+	if s.len == 0 { return 0.0, false; }
+	var i = 0; var neg = false;
+	if s[i] == '-' { neg = true; i++; } else if s[i] == '+' { i++; }
+	var digits = 0; var v = 0.0;
+	while i < s.len && s[i] >= '0' && s[i] <= '9' { v = v * 10.0 + ((s[i] - '0') as real); i++; digits++; }
+	if i < s.len && s[i] == '.' {
+		i++;
+		var sc = 0.1;
+		while i < s.len && s[i] >= '0' && s[i] <= '9' { v += ((s[i] - '0') as real) * sc; sc *= 0.1; i++; digits++; }
 	}
-	format(out, "error (exit=", rc, ", ", ms, " ms): ", cut(body, 600));
-	false
+	if digits == 0 { return 0.0, false; }
+	if i < s.len && (s[i] == 'e' || s[i] == 'E') {
+		i++;
+		var eneg = false;
+		if i < s.len && s[i] == '-' { eneg = true; i++; } else if i < s.len && s[i] == '+' { i++; }
+		var ed = 0; var ev = 0;
+		while i < s.len && s[i] >= '0' && s[i] <= '9' { ev = ev * 10 + ((s[i] - '0') as int); i++; ed++; }
+		if ed == 0 { return 0.0, false; }
+		v *= pow(10.0, (if eneg { 0 - ev } else { ev }) as real);
+	}
+	if i != s.len { return 0.0, false; }
+	return if neg { 0.0 - v } else { v }, true;
+}
+struct ExprP { s byte[>..] = [], pos int = 0, ok bool = true, err byte[>..] = [] }
+fn ep_ws(p ExprP&) { while p.pos < p.s.len && (p.s[p.pos] == ' ' || p.s[p.pos] == '\t' || p.s[p.pos] == '\n' || p.s[p.pos] == '\r') { p.pos++; } }
+fn ep_peek(p ExprP&) byte { ep_ws(p); if p.pos < p.s.len { p.s[p.pos] } else { 0 } }
+fn ep_atom(p ExprP&) real {
+	let c = ep_peek(p);
+	if c == '(' {
+		p.pos++;
+		let v = ep_expr(p);
+		if ep_peek(p) == ')' { p.pos++; } else { p.ok = false; p.err.append("missing ')'"); }
+		return v;
+	}
+	if (c >= '0' && c <= '9') || c == '.' {
+		let s0 = p.pos;
+		while p.pos < p.s.len && ((p.s[p.pos] >= '0' && p.s[p.pos] <= '9') || p.s[p.pos] == '.') { p.pos++; }
+		if p.pos < p.s.len && (p.s[p.pos] == 'e' || p.s[p.pos] == 'E') {
+			p.pos++;
+			if p.pos < p.s.len && (p.s[p.pos] == '+' || p.s[p.pos] == '-') { p.pos++; }
+			while p.pos < p.s.len && p.s[p.pos] >= '0' && p.s[p.pos] <= '9' { p.pos++; }
+		}
+		let v, okv = parse_num(p.s[s0..p.pos]);
+		if !okv { p.ok = false; p.err.append("bad number"); return 0.0; }
+		return v;
+	}
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+		let s0 = p.pos;
+		while p.pos < p.s.len && ((p.s[p.pos] >= 'a' && p.s[p.pos] <= 'z') || (p.s[p.pos] >= 'A' && p.s[p.pos] <= 'Z') || (p.s[p.pos] >= '0' && p.s[p.pos] <= '9') || p.s[p.pos] == '_') { p.pos++; }
+		let id = p.s[s0..p.pos];
+		if eq_ci(id, "pi") { return 3.141592653589793; }
+		if eq_ci(id, "e") { return 2.718281828459045; }
+		if ep_peek(p) != '(' { p.ok = false; format(p.err, "unknown id: ", id); return 0.0; }
+		p.pos++;
+		let a = ep_expr(p);
+		var b = 0.0; var has_b = false;
+		if ep_peek(p) == ',' { p.pos++; b = ep_expr(p); has_b = true; }
+		if ep_peek(p) == ')' { p.pos++; } else { p.ok = false; p.err.append("missing ')'"); }
+		if eq_ci(id, "sqrt") { return sqrt(a); }
+		if eq_ci(id, "abs") { return if a < 0.0 { 0.0 - a } else { a }; }
+		if eq_ci(id, "floor") { return floor(a); }
+		if eq_ci(id, "ceil") { return ceil(a); }
+		if eq_ci(id, "round") { return floor(a + 0.5); }
+		if eq_ci(id, "sin") { return sin(a); }
+		if eq_ci(id, "cos") { return cos(a); }
+		if eq_ci(id, "tan") { return tan(a); }
+		if eq_ci(id, "log") { return log(a); }
+		if eq_ci(id, "log10") { return log(a) / 2.302585092994046; }
+		if eq_ci(id, "log2") { return log(a) / 0.6931471805599453; }
+		if eq_ci(id, "exp") { return exp(a); }
+		if eq_ci(id, "pow") && has_b { return pow(a, b); }
+		if eq_ci(id, "min") && has_b { return if a < b { a } else { b }; }
+		if eq_ci(id, "max") && has_b { return if a > b { a } else { b }; }
+		p.ok = false; format(p.err, "unknown fn: ", id);
+		return 0.0;
+	}
+	p.ok = false; p.err.append("unexpected token");
+	0.0
+}
+fn ep_unary(p ExprP&) real {
+	let c = ep_peek(p);
+	if c == '-' { p.pos++; return 0.0 - ep_unary(p); }
+	if c == '+' { p.pos++; return ep_unary(p); }
+	ep_atom(p)
+}
+fn ep_pow(p ExprP&) real {
+	var v = ep_unary(p);
+	let c = ep_peek(p);
+	if c == '^' { p.pos++; v = pow(v, ep_pow(p)); }
+	else if c == '*' && p.pos + 1 < p.s.len && p.s[p.pos + 1] == '*' { p.pos += 2; v = pow(v, ep_pow(p)); }
+	v
+}
+fn ep_term(p ExprP&) real {
+	var v = ep_pow(p);
+	while p.ok {
+		let c = ep_peek(p);
+		if c == '*' && !(p.pos + 1 < p.s.len && p.s[p.pos + 1] == '*') { p.pos++; v = v * ep_pow(p); }
+		else if c == '/' { p.pos++; let d = ep_pow(p); if d == 0.0 { p.ok = false; p.err.append("div by zero"); return 0.0; } v = v / d; }
+		else if c == '%' { p.pos++; let d = ep_pow(p); if d == 0.0 { p.ok = false; p.err.append("mod by zero"); return 0.0; } v = v - floor(v / d) * d; }
+		else { break; }
+	}
+	v
+}
+fn ep_expr(p ExprP&) real {
+	var v = ep_term(p);
+	while p.ok {
+		let c = ep_peek(p);
+		if c == '+' { p.pos++; v = v + ep_term(p); }
+		else if c == '-' { p.pos++; v = v - ep_term(p); }
+		else { break; }
+	}
+	v
+}
+fn he_eval_expr(raw const byte[:], out byte[>..]&) bool {
+	let sc = trim(raw);
+	if sc.len == 0 { out.append("error: empty expression"); return false; }
+	var p = ExprP{}; p.s.append(sc);
+	let v = ep_expr(p);
+	if !p.ok || ep_peek(p) != 0 {
+		format(out, "error: ", if p.err.len > 0 { p.err[..] } else { "trailing characters" });
+		return false;
+	}
+	format(out, v);
+	true
+}
+fn he_count_tally(raw const byte[:], out byte[>..]&) {
+	var keys byte[>..][>..] = [];
+	var cnts int[>..] = [];
+	var nums real[>..] = [];
+	var total = 0;
+	var i = 0;
+	while i < raw.len {
+		while i < raw.len && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == ',' || raw[i] == ';') { i++; }
+		if i >= raw.len { break; }
+		let s0 = i;
+		while i < raw.len && raw[i] != ' ' && raw[i] != '\t' && raw[i] != '\n' && raw[i] != '\r' && raw[i] != ',' && raw[i] != ';' { i++; }
+		var tok byte[>..] = [];
+		for k in s0..i {
+			let c = raw[k];
+			if c >= 'A' && c <= 'Z' { tok.push((c + 32) as! byte); } else if c != '%' { tok.push(c); }
+		}
+		if tok.len == 0 { continue; }
+		total++;
+		let nv, okn = parse_num(tok[..]);
+		if okn { nums.push(nv); }
+		var fi = -1;
+		for ki in keys.len { if keys[ki][..] == tok[..] { fi = ki; break; } }
+		if fi >= 0 { cnts[fi]++; }
+		else { let ks = keys.push([]); ks.append(tok[..]); cnts.push(1); }
+	}
+	if total == 0 { out.append("total=0"); return; }
+	format(out, "total=", total);
+	for ki in keys.len {
+		let pct = ((cnts[ki] as real) * 100.0) / (total as real);
+		format(out, " | ", keys[ki][..], ": ", cnts[ki], " (", pct, "%)");
+	}
+	if nums.len > 0 {
+		var sm = 0.0; var mn = nums[0]; var mx = nums[0];
+		for v in nums { sm += v; if v < mn { mn = v; } if v > mx { mx = v; } }
+		let avg = sm / (nums.len as real);
+		var vsum = 0.0;
+		for v in nums { let df = v - avg; vsum += df * df; }
+		let sd = sqrt(vsum / (nums.len as real));
+		format(out, "\nnumeric(n=", nums.len, "): sum=", sm, " mean=", avg, " min=", mn, " max=", mx, " pstdev=", sd);
+	}
 }
 fn ws_dir(pdir const byte[:], out byte[>..]&) {
 	out.clear(); out.append(pdir); out.append("/workspace");
 	make_dir(out[..]);
 }
 fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir const byte[:], out byte[>..]&) {
-	if eq_ci(tool, "execute_code") {
-		let _ = py_sandbox_run(arg, false, out);
-	} else if eq_ci(tool, "eval_expression") {
-		let _ = py_sandbox_run(arg, true, out);
+	if eq_ci(tool, "eval_expression") {
+		let _ = he_eval_expr(arg, out);
+	} else if eq_ci(tool, "count_tally") {
+		he_count_tally(arg, out);
 	} else if eq_ci(tool, "web_search") {
 		if !web_search_ddg(arg, out) { out.append("No web search results returned."); }
 	} else if eq_ci(tool, "web_fetch") {
@@ -744,7 +864,7 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 		run_command(str("rm -f '", tmp, "'"));
 		out.append(trim(ob[..]));
 	} else if eq_ci(tool, "list_tools") {
-		out.append("Available tools:\n- execute_code(code): sandboxed Python 3 (math, statistics, collections, json, csv, re, fractions)\n- eval_expression(expression): 1-line safe Python math/stats/Counter evaluator\n- hc_run(code): compile & run sandboxed Helium (.he/.amni) code\n- web_search(query): live web search\n- web_fetch(url): fetch web page, GitHub repo (README + file tree), or raw file (#grep=kw supported)\n- read_file(path[:start-end]), write_file(filename\\ncontent), list_directory(path), search_files(query): sandboxed scratch workspace\n- session_set(key=value), session_get(key): session key-value scratchpad\n- tier0_recall(keywords), remember(fact): permanent memory\n- get_time(timezone), self_info(), haven_kb(topic), list_tools()");
+		out.append("Available tools (100% native Helium):\n- eval_expression(expression): instant pure-Helium math evaluator (+,-,*,/,%,^,(),sqrt,abs,floor,ceil,round,sin,cos,tan,log,exp,pow,min,max,pi,e)\n- count_tally(items): instant pure-Helium counter, frequency tally, percentages, sum/mean/min/max/stdev\n- hc_run(code): compile & run sandboxed Helium (.he/.amni) code\n- web_search(query): live web search\n- web_fetch(url): fetch web page, GitHub repo (README + file tree), or raw file (#grep=kw supported)\n- read_file(path[:start-end]), write_file(filename\\ncontent), list_directory(path), search_files(query): sandboxed scratch workspace\n- session_set(key=value), session_get(key): session key-value scratchpad\n- tier0_recall(keywords), remember(fact): permanent memory\n- get_time(timezone), self_info(), haven_kb(topic), list_tools()");
 	} else if eq_ci(tool, "haven_kb") {
 		read_file("/home/anmire/ai/Amni-Ai-bonsai/amni/serve/kb/haven_selfhost.md", out);
 		let sres = net::http_fetch("GET", "https://raw.githubusercontent.com/ancsemi/Haven/main/start.sh", "User-Agent: Amni-AI-Helium/1.0\r\n", "", 10000);
@@ -837,12 +957,14 @@ fn tools_selftest() bool {
 	let td = str("/tmp/amni-tselftest-", time_ns());
 	make_dir(td);
 	var o byte[>..] = [];
-	exec_tool("eval_expression", "5/20*100", "", td, o);
-	if !contains(o[..], "25.0") { print("tools_selftest FAIL eval_expression: ", o); run_command(str("rm -rf '", td, "'")); return false; }
-	o.clear(); exec_tool("execute_code", "c=Counter('win win lose lose neither'.split()); print(c['win'], c['lose'], c['neither'])", "", td, o);
-	if !contains(o[..], "2 2 1") { print("tools_selftest FAIL execute_code: ", o); run_command(str("rm -rf '", td, "'")); return false; }
-	o.clear(); exec_tool("execute_code", "import os\nprint(os.listdir('/'))", "", td, o);
-	if !contains(o[..], "SandboxError") { print("tools_selftest FAIL sandbox import: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	exec_tool("eval_expression", "5/20*100 + sqrt(144)", "", td, o);
+	if !contains(o[..], "37") { print("tools_selftest FAIL eval_expression: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("count_tally", "win win lose lose neither", "", td, o);
+	if !contains(o[..], "total=5") || !contains(o[..], "win: 2 (40") { print("tools_selftest FAIL count_tally words: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("count_tally", "5, 5, 15, 10", "", td, o);
+	if !contains(o[..], "sum=35") { print("tools_selftest FAIL count_tally nums: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("hc_run", "import os;\nfn main() { run_command(\"id\"); }", "", td, o);
+	if !contains(o[..], "refused") { print("tools_selftest FAIL hc_run sandbox: ", o); run_command(str("rm -rf '", td, "'")); return false; }
 	o.clear(); exec_tool("write_file", "notes.txt\nline1\nline2", "", td, o);
 	if !contains(o[..], "ok:") { print("tools_selftest FAIL write_file: ", o); run_command(str("rm -rf '", td, "'")); return false; }
 	o.clear(); exec_tool("read_file", "notes.txt:2-2", "", td, o);
@@ -855,7 +977,7 @@ fn tools_selftest() bool {
 	o.clear(); exec_tool("get_time", "UTC", "", td, o);
 	if !contains(o[..], "UTC:") { print("tools_selftest FAIL get_time: ", o); run_command(str("rm -rf '", td, "'")); return false; }
 	run_command(str("rm -rf '", td, "'"));
-	print("tools selftest: 8/8 checks ok (eval_expression, execute_code, sandbox guard, workspace read/write, path guard, session, get_time)");
+	print("tools selftest: 9/9 pure-Helium checks ok (eval_expression, count_tally words+nums, hc_run sandbox, workspace read/write, path guard, session, get_time)");
 	true
 }
 fn word_hits(a const byte[:], b const byte[:], w int = 3) int, int {
@@ -1256,7 +1378,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  0) KNOWLEDGE OR LOOKUP: Answer explanations, opinions and casual chat from what you already know. Call web_search first for records, sports, weather, news, prices, schedules, official rules or requirements, exact figures, links, or anything you are not sure of.\n");
 	if game { sys.append("  0b) GAMES: A game is running in this channel. When someone asks you to play, earn, buy, sell, grow or improve anything in it, call act with that goal; you operate the game by sending it messages, so never say you cannot click or change it. Do the same when someone points out what you have not done in it yet or asks how you will get somewhere in it: go do it with act and report what happened, never a plan alone. Only act knows this game; a web search does not.\n"); }
 	sys.append("  1) GROUNDING: Never invent numbers, balances, tool outputs, or pretend you ran a command. Only state facts observed in tool responses.\n");
-	sys.append("  1b) EXACT COMPUTATION, COUNTING & CODE (`execute_code` / `eval_expression` / `hc_run`): NEVER count items, tally lists (e.g. win/lose sequences), sum odds/percentages, compute win rates/expected values, parse JSON/CSV, or do multi-step arithmetic in your head — call `eval_expression` for 1-line math/stats or `execute_code` (sandboxed Python 3 with math, statistics, Counter, json, csv, re, fractions) so the CPU computes exact numbers! Use `hc_run` whenever writing, testing, or benchmarking Helium code. When checking a GitHub repo, call `web_fetch` on the repo URL first to see its file tree, then fetch the exact source file (append `#grep=keyword` to jump straight to relevant lines). Use `get_time` for current date/time. When the user asks for code, include the verified code block; when they only ask for a count, rate, or math answer, report the verified numbers cleanly. Never invent filenames, git commits, or `lesson: ...` footers.\n");
+	sys.append("  1b) EXACT COMPUTATION, COUNTING & HELIUM CODE (`count_tally` / `eval_expression` / `hc_run`): NEVER count items, tally lists (e.g. win/lose sequences), sum odds/percentages, compute win rates/expected values, or do multi-step arithmetic in your head — call `count_tally` to count/tally words or numbers with exact percentages and stats, `eval_expression` for exact math formulas, or `hc_run` for full Helium programs! When checking a GitHub repo, call `web_fetch` on the repo URL first to see its file tree, then fetch the exact source file (append `#grep=keyword` to jump straight to relevant lines). Use `get_time` for current date/time. When the user asks for code, include the verified code block; when they only ask for a count, rate, or math answer, report the verified numbers cleanly. Never invent filenames, git commits, or `lesson: ...` footers.\n");
 	sys.append("  2) DISCOVER ONCE: Inspect help/docs/state once; do not re-fetch identical info already in context. When you learn a durable fact about an environment or bot, save it with `remember`.\n");
 	sys.append("  3) OPTIMIZE & PIVOT: Prioritize zero-cost or highest-leverage actions first. If an action hits a constraint, cooldown, or error, immediately pivot to a different productive action instead of retrying blindly.\n");
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
@@ -1347,6 +1469,12 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		format(tools_log, "- web_fetch(", lurl, ") -> ", cut(trim(lres), 140), "\n");
 		convo.append("\n\nCONTENT OF THE LINK IN THE MESSAGE ("); convo.append(lurl); convo.append("):\n");
 		fit(lres, 2200, convo);
+	}
+	if sp_tool == "get_time" {
+		var dt0 byte[>..] = [];
+		exec_tool("get_time", "", llm_base, pdir, dt0);
+		tools_log.append("- get_time() -> "); tools_log.append(dt0); tools_log.push('\n');
+		convo.append("\n\nCURRENT VERIFIED TIME: "); convo.append(dt0);
 	}
 	if sp_tool == "self_info" && !has_vis {
 		var sres0 byte[>..] = [];
@@ -1489,7 +1617,14 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		let fake_no_tool = contains_ci(clean, "don't have internet") || contains_ci(clean, "do not have internet") || contains_ci(clean, "no internet access") || contains_ci(clean, "cannot access the internet") || contains_ci(clean, "can't browse") || contains_ci(clean, "lack internet");
 		if fake_no_tool && !judged && step < 10 {
 			judged = true;
-			convo.append("\n\n[HARNESS]: You DO have live tools (web_search, web_fetch, hc_run, calc, self_info). Call the needed tool now and answer from its result.");
+			convo.append("\n\n[HARNESS]: You DO have live tools (web_search, web_fetch, count_tally, eval_expression, hc_run, self_info). Call the needed tool now and answer from its result.");
+			continue;
+		}
+		let used_calc = contains_ci(tools_log, "count_tally") || contains_ci(tools_log, "eval_expression") || contains_ci(tools_log, "hc_run");
+		if sp_goal == "exact_calc" && !used_calc && !judged && step < 10 {
+			judged = true;
+			print(bot_name, " [step=", step, " sphere L6 calc gate: forcing ", sp_tool, "]"); flush_stdout();
+			convo.append("\n\n[SPHERE L6 CALC GATE]: Do NOT count, tally, or compute percentages/odds/math in your head. Call `count_tally` (for lists/sequences/numbers), `eval_expression` (for formulas), or `hc_run` (for Helium code) NOW so the CPU verifies the exact numbers.");
 			continue;
 		}
 		if game {

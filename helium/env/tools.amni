@@ -13,9 +13,9 @@ fn tool_add(out byte[>..]&, name const byte[:], prop const byte[:], desc const b
 fn tool_specs(game bool) byte[>..] {
 	var out byte[>..] = [];
 	out.push('[');
-	tool_add(out, "execute_code", "code", "Run sandboxed Python 3 code (math, statistics, fractions, collections, json, csv, re, datetime allowed; no OS/network/file escape). Use for exact counting, tallies, probability, stats, JSON/CSV parsing, unit conversion, or multi-step math.");
-	tool_add(out, "eval_expression", "expression", "Evaluate a single safe Python math/stats expression (math.*, statistics.*, Counter, sum, len, round, Fraction pre-imported). Instant exact calculator.");
-	tool_add(out, "hc_run", "code", "Compile and run standalone Helium (.he or .amni) code with hc in a sandbox, returning compiler status, real elapsed ms, and stdout. Use whenever writing, testing, or benchmarking Helium code.");
+	tool_add(out, "eval_expression", "expression", "Pure native Helium math evaluator (+, -, *, /, %, ^, (), sqrt, abs, round, floor, ceil, log, exp, sin, cos, pow, min, max, pi, e). Instant exact calculator.");
+	tool_add(out, "count_tally", "items", "Pure native Helium exact counter, frequency tally, percentage, and stats tool. Pass space/comma-separated words (e.g. win/lose list) or numbers to get exact total, counts, percentages, sum, mean, min, max, and stdev.");
+	tool_add(out, "hc_run", "code", "Compile and run standalone Helium (.he or .amni) code with hc in a sandbox, returning compiler status, real elapsed ms, and stdout. Use for custom scripts, simulations, JSON/CSV parsing, or verifying/benchmarking Helium code.");
 	tool_add(out, "web_search", "query", "Live web search. Use before answering about records, sports, news, weather, prices, schedules, official rules, exact figures, or anything you are not sure of.");
 	tool_add(out, "web_fetch", "url", "Fetch a web page, GitHub repo (returns README + file tree), or raw GitHub source file by https URL. Append #grep=keyword to filter large files to matching lines.");
 	tool_add(out, "tier0_recall", "keywords", "Search your permanent knowledge banks by keywords.");
