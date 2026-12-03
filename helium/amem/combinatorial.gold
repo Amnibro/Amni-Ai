@@ -1,0 +1,246 @@
+use amni-ai
+into amem/combinatorial.amni
+
+```amni
+import os;
+import .sphere;
+import .atex3d;
+namespace combinatorial;
+struct SigAtom { id int, name byte[>..], params byte[>..], ret byte[>..] }
+struct CoreAtom { id int, hue int, anchor byte[>..], label byte[>..], body_std byte[>..], body_tight byte[>..], debt int, naive_ops int }
+struct GuardAtom { id int, label byte[>..], prefix byte[>..], safe_empty bool, safe_zero bool }
+struct VerifyAtom { id int, core_id int, call_expr byte[>..] }
+struct RouteDecision { matched bool, hue int, core_id int, sig_id int, guard_id int, verify_id int, bypass_guard_id int, bypass_obl_atom int, help_mode int, tree_checks int, origin atex3d::Coord3D }
+var sigs SigAtom[>..];
+var cores CoreAtom[>..];
+var guards GuardAtom[>..];
+var verifies VerifyAtom[>..];
+var seeded bool = false;
+fn low_b(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn has_kw(hay const byte[:], kw const byte[:]) bool {
+	if kw.len == 0 || kw.len > hay.len { return false; }
+	for i in (hay.len - kw.len + 1) {
+		var ok = true;
+		for j in kw.len { if low_b(hay[i + j]) != low_b(kw[j]) { ok = false; break; } }
+		if ok { return true; }
+	}
+	false
+}
+fn add_sig(id int, nm const byte[:], prm const byte[:], rt const byte[:]) { sigs.push(SigAtom { id: id, name: str(nm), params: str(prm), ret: str(rt) }); }
+fn add_core(id int, hue int, anc const byte[:], lbl const byte[:], b_std const byte[:], b_tight const byte[:], debt int, nops int) {
+	cores.push(CoreAtom { id: id, hue: hue, anchor: str(anc), label: str(lbl), body_std: str(b_std), body_tight: str(b_tight), debt: debt, naive_ops: nops });
+}
+fn add_guard(id int, lbl const byte[:], pfx const byte[:], se bool, sz bool) { guards.push(GuardAtom { id: id, label: str(lbl), prefix: str(pfx), safe_empty: se, safe_zero: sz }); }
+fn add_verify(id int, cid int, expr const byte[:]) { verifies.push(VerifyAtom { id: id, core_id: cid, call_expr: str(expr) }); }
+fn init_atoms() {
+	if seeded { return; }
+	seeded = true;
+	sigs.clear(); cores.clear(); guards.clear(); verifies.clear();
+	add_sig(1, "solve_int", "x int", "int");
+	add_sig(2, "solve_pair", "a int, b int", "int");
+	add_sig(3, "solve_triple", "x int, lo int, hi int", "int");
+	add_sig(4, "solve_bytes", "s const byte[:]", "int");
+	add_sig(5, "solve_bpair", "a const byte[:], b const byte[:]", "bool");
+	add_sig(7, "solve_pred", "s const byte[:]", "bool");
+	add_sig(8, "solve_slice", "xs const int[:]", "int");
+	add_sig(9, "solve_slice_k", "xs const int[:], target int", "int");
+	add_guard(1, "none_needed", "", true, true);
+	add_guard(2, "clamp_gf17_bounds", "let v = if x < 0 { 0 } else if x > 83520 { 83520 } else { x }; ", true, true);
+	add_guard(3, "div_zero_guard", "if b == 0 { return 0; } ", true, true);
+	add_guard(4, "empty_bytes_zero", "if s.len == 0 { return 0; } ", true, true);
+	add_guard(5, "empty_bytes_true", "if s.len <= 1 { return true; } ", true, true);
+	add_guard(7, "empty_slice_zero", "if xs.len == 0 { return 0; } ", true, true);
+	add_guard(8, "empty_slice_neg1", "if xs.len == 0 { return -1; } ", true, true);
+	add_guard(9, "unsafe_no_zero_guard", "", true, false);
+	add_guard(10, "non_neg_clamp", "let nx = if x < 0 { 0 } else { x }; ", true, true);
+	add_core(101, 0, "digit", "gf17_tier3_digit", "var r = v; r = r / 4913; let out = r % 17; return out;", "(v / 4913) % 17", 10, 45);
+	add_core(102, 0, "encode", "gf17_pack_pair", "let d0 = a % 17; let d1 = b % 17; let res = d0 + d1 * 17; return res;", "(a % 17) + (b % 17) * 17", 10, 40);
+	add_core(103, 0, "trit", "trit_balance_step", "if x > 0 { return 1; } if x < 0 { return -1; } return 0;", "if x > 0 { 1 } else if x < 0 { -1 } else { 0 }", 10, 35);
+	add_core(104, 1, "clamp", "clamp_range_int", "if x < lo { return lo; } if x > hi { return hi; } return x;", "if x < lo { lo } else if x > hi { hi } else { x }", 12, 30);
+	add_core(105, 1, "modulo", "safe_mod_pos", "var m = b; if m < 0 { m = -m; } let r = a % m; if r < 0 { return r + m; } return r;", "let m = if b < 0 { -b } else { b }; let r = a % m; if r < 0 { r + m } else { r }", 15, 50);
+	add_core(107, 1, "divisor", "euclid_gcd", "var u = a; if u < 0 { u = -u; } var v = b; if v < 0 { v = -v; } while v != 0 { let t = u % v; u = v; v = t; } return u;", "var u = if a < 0 { -a } else { a }; var v = if b < 0 { -b } else { b }; while v != 0 { let t = u % v; u = v; v = t; } u", 14, 95);
+	add_core(108, 1, "power", "int_pow_pos", "var res = 1; var base = a; var e = b; if e < 0 { e = 0; } while e > 0 { if (e & 1) == 1 { res = res * base; } base = base * base; e = e >> 1; } return res;", "var res = 1; var bs = a; var e = if b < 0 { 0 } else { b }; while e > 0 { res = if (e & 1) == 1 { res * bs } else { res }; bs *= bs; e >>= 1; } res", 15, 180);
+	add_core(109, 1, "distance", "abs_diff_int", "let d = a - b; if d < 0 { return -d; } return d;", "if a >= b { a - b } else { b - a }", 8, 25);
+	add_core(110, 2, "vowel", "count_ascii_vowels", "var n = 0; for i in s.len { var l = s[i]; if l >= 'A' && l <= 'Z' { l = l + 32; } if l == 'a' || l == 'e' || l == 'i' || l == 'o' || l == 'u' { n = n + 1; } } return n;", "var n = 0; for c in s { let l = if c >= 'A' && c <= 'Z' { c + 32 } else { c }; n += if l == 'a' || l == 'e' || l == 'i' || l == 'o' || l == 'u' { 1 } else { 0 }; } n", 12, 240);
+	add_core(111, 2, "digits", "count_ascii_digits", "var n = 0; for i in s.len { let c = s[i]; if c >= '0' && c <= '9' { n = n + 1; } } return n;", "var n = 0; for c in s { n += if c >= '0' && c <= '9' { 1 } else { 0 }; } n", 10, 190);
+	add_core(112, 2, "palindrome", "is_byte_palindrome", "var i = 0; var j = s.len - 1; while i < j { if s[i] != s[j] { return false; } i = i + 1; j = j - 1; } return true;", "var i = 0; var j = s.len - 1; while i < j { if s[i] != s[j] { return false; } i++; j--; } true", 12, 310);
+	add_core(113, 2, "prefix", "has_ascii_prefix_ci", "if b.len > a.len { return false; } for i in b.len { var ca = a[i]; if ca >= 'A' && ca <= 'Z' { ca = ca + 32; } var cb = b[i]; if cb >= 'A' && cb <= 'Z' { cb = cb + 32; } if ca != cb { return false; } } return true;", "if b.len > a.len { return false; } for i in b.len { let ca = if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] }; let cb = if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }; if ca != cb { return false; } } true", 14, 220);
+	add_core(114, 2, "words", "count_space_words", "var n = 0; var in_w = false; for i in s.len { let c = s[i]; let sp = c == ' ' || c == '\\t' || c == '\\n'; if !sp && !in_w { n = n + 1; in_w = true; } else if sp { in_w = false; } } return n;", "var n = 0; var w = false; for c in s { let sp = c == ' ' || c == '\\t' || c == '\\n'; n += if !sp && !w { 1 } else { 0 }; w = !sp; } n", 12, 380);
+	add_core(115, 2, "hash", "whash_prime17", "var h = 0; for i in s.len { let c = s[i] as int; h = (h * 17 + c + 1) % 83521; } return h;", "var h = 0; for c in s { h = (h * 17 + (c as int) + 1) % 83521; } h", 11, 140);
+	add_core(117, 2, "runs", "count_char_runs", "var r = 1; for i in 1..s.len { let diff = s[i] != s[i - 1]; if diff { r = r + 1; } } return r;", "var r = 1; for i in 1..s.len { r += if s[i] != s[i - 1] { 1 } else { 0 }; } r", 12, 210);
+	add_core(118, 3, "sum", "sum_int_slice", "var total = 0; for i in xs.len { total = total + xs[i]; } return total;", "var t = 0; for v in xs { t += v; } t", 9, 120);
+	add_core(119, 3, "maximum", "max_int_slice", "var m = xs[0]; for i in 1..xs.len { let v = xs[i]; if v > m { m = v; } } return m;", "var m = xs[0]; for i in 1..xs.len { m = if xs[i] > m { xs[i] } else { m }; } m", 10, 420);
+	add_core(120, 3, "minimum", "min_int_slice", "var m = xs[0]; for i in 1..xs.len { let v = xs[i]; if v < m { m = v; } } return m;", "var m = xs[0]; for i in 1..xs.len { m = if xs[i] < m { xs[i] } else { m }; } m", 10, 420);
+	add_core(121, 3, "sorted", "is_non_increasing", "for i in 1..xs.len { let bad = xs[i] > xs[i - 1]; if bad { return 0; } } return 1;", "for i in 1..xs.len { if xs[i] > xs[i - 1] { return 0; } } 1", 10, 510);
+	add_core(122, 3, "threshold", "count_at_least", "var count = 0; for i in xs.len { if xs[i] >= target { count = count + 1; } } return count;", "var c = 0; for v in xs { c += if v >= target { 1 } else { 0 }; } c", 10, 340);
+	add_core(123, 3, "search", "binary_search_desc", "var lo = 0; var hi = xs.len; while lo < hi { let mid = (lo + hi) / 2; if xs[mid] == target { return mid; } if xs[mid] > target { lo = mid + 1; } else { hi = mid; } } return -1;", "var lo = 0; var hi = xs.len; while lo < hi { let m = (lo + hi) / 2; if xs[m] == target { return m; } lo = if xs[m] > target { m + 1 } else { lo }; hi = if xs[m] > target { hi } else { m }; } -1", 14, 390);
+	add_core(124, 4, "bits", "popcount_pos_int", "var u = x; if u < 0 { u = -u; } var count = 0; while u > 0 { count = count + (u & 1); u = u >> 1; } return count;", "var u = if x < 0 { -x } else { x }; var c = 0; while u > 0 { c += u & 1; u >>= 1; } c", 11, 130);
+	add_core(125, 4, "xor", "xor_fold_slice", "var accum = 0; for i in xs.len { accum = accum ^ xs[i]; } return accum;", "var acc = 0; for v in xs { acc ^= v; } acc", 9, 110);
+	add_core(127, 5, "wrap", "ring_wrap_17", "let rem = x % 17; if rem < 0 { return rem + 17; } return rem;", "let r = x % 17; if r < 0 { r + 17 } else { r }", 9, 45);
+	add_core(128, 5, "shell", "early_exit_depth", "for idx in xs.len { let stop = xs[idx] < target; if stop { return idx; } } return xs.len;", "for i in xs.len { if xs[i] < target { return i; } } xs.len", 10, 480);
+	add_verify(1, 101, "solve_int(4913 * 7 + 34) == 7 && solve_int(0) == 0 && solve_int(99999) == (17 - 1)");
+	add_verify(2, 102, "solve_pair(5, 3) == 5 + 3 * 17 && solve_pair(17, 1) == 17");
+	add_verify(3, 103, "solve_int(42) == 1 && solve_int(-9) == -1 && solve_int(0) == 0");
+	add_verify(4, 104, "solve_triple(25, 0, 17) == 17 && solve_triple(-4, 0, 17) == 0 && solve_triple(9, 0, 17) == 9");
+	add_verify(5, 105, "solve_pair(-3, 17) == 14 && solve_pair(20, 17) == 3 && solve_pair(10, 0) == 0");
+	add_verify(7, 107, "solve_pair(34, 51) == 17 && solve_pair(17, 0) == 17");
+	add_verify(8, 108, "solve_pair(17, 3) == 4913 && solve_pair(3, 4) == 81 && solve_pair(5, 0) == 1");
+	add_verify(9, 109, "solve_pair(10, 27) == 17 && solve_pair(27, 10) == 17");
+	add_verify(10, 110, "solve_bytes(\"AmniSphere\") == 4 && solve_bytes(\"\") == 0");
+	add_verify(11, 111, "solve_bytes(\"gf17_tier4_2027\") == 7 && solve_bytes(\"abc\") == 0");
+	add_verify(12, 112, "solve_pred(\"level\") && !solve_pred(\"helium\") && solve_pred(\"\")");
+	add_verify(13, 113, "solve_bpair(\"AmniSphere\", \"amni\") && !solve_bpair(\"Hi\", \"High\")");
+	add_verify(14, 114, "solve_bytes(\"one  two\\tthree\") == 3 && solve_bytes(\"   \") == 0");
+	add_verify(15, 115, "solve_bytes(\"atex\") > 0 && solve_bytes(\"\") == 0");
+	add_verify(17, 117, "solve_bytes(\"aaabbccccd\") == 4 && solve_bytes(\"\") == 0");
+	add_verify(18, 118, "solve_slice([4, 5, 8]) == 17 && solve_slice(empty) == 0");
+	add_verify(19, 119, "solve_slice([3, 17, 9, 2]) == 17 && solve_slice(empty) == 0");
+	add_verify(20, 120, "solve_slice([9, 3, 17, 5]) == 3 && solve_slice(empty) == 0");
+	add_verify(21, 121, "solve_slice([50, 30, 30, 7]) == 1 && solve_slice([10, 20]) == 0");
+	add_verify(22, 122, "solve_slice_k([90, 75, 40, 12], 50) == 2 && solve_slice_k(empty, 10) == 0");
+	add_verify(23, 123, "solve_slice_k([90, 70, 50, 30, 10], 50) == 2 && solve_slice_k([90, 50], 17) == -1");
+	add_verify(24, 124, "solve_int(17) == 2 && solve_int(31) == 5 && solve_int(0) == 0");
+	add_verify(25, 125, "solve_slice([17, 9, 17]) == 9 && solve_slice(empty) == 0");
+	add_verify(27, 127, "solve_int(-3) == 14 && solve_int(35) == 1");
+	add_verify(28, 128, "solve_slice_k([95, 80, 70, 20, 10], 50) == 3 && solve_slice_k(empty, 50) == 0");
+}
+fn find_core(id int) int {
+	for i in cores.len { if cores[i].id == id { return i; } }
+	0
+}
+fn find_sig(id int) int {
+	for i in sigs.len { if sigs[i].id == id { return i; } }
+	0
+}
+fn find_guard(id int) int {
+	for i in guards.len { if guards[i].id == id { return i; } }
+	0
+}
+fn find_verify_for_core(cid int) int {
+	for i in verifies.len { if verifies[i].core_id == cid { return i; } }
+	0
+}
+fn combinatorial_capacity() int { init_atoms(); sigs.len * cores.len * guards.len * verifies.len }
+fn stored_atom_count() int { init_atoms(); sigs.len + cores.len + guards.len + verifies.len }
+fn core_naive_ops(cid int) int { init_atoms(); cores[find_core(cid)].naive_ops }
+fn seed_coding_atlas() {
+	init_atoms();
+	let pit_col = atex3d::col_idx(5, 15, 15);
+	atex3d::insert_presorted(atex3d::Coord3D { face: 5, u: 15, v: 15, z: 0 }, 9, 1, -1, 0, 9, 79000);
+	let clean_col = atex3d::col_idx(0, 8, 8);
+	atex3d::insert_presorted(atex3d::Coord3D { face: 0, u: 8, v: 8, z: 0 }, 1, 0, 1, 0, 1, 80500);
+	for i in cores.len {
+		let cid = cores[i].id;
+		let chu = cores[i].hue;
+		let cdebt = cores[i].debt;
+		let p = atex3d::coord_of_word(cores[i].anchor[..], chu);
+		let base_int = 78000 - cdebt * 120;
+		let needs_trap = cid == 105;
+		let jump_c = if needs_trap { pit_col } else { clean_col };
+		let obl = if needs_trap { 9 } else { 1 };
+		atex3d::insert_presorted(p, cid, chu, 1, jump_c, obl, base_int);
+		atex3d::insert_presorted(p, cid + 1000, (chu + 3) % 17, 1, clean_col, 1, 31000 - i * 200);
+	}
+}
+fn route_query(q const byte[:]) RouteDecision {
+	init_atoms();
+	var checks = 1;
+	let hmode = if has_kw(q, "test") || has_kw(q, "verify") { 2 } else { 1 };
+	var cid = 104;
+	var sid = 3;
+	var gid = 1;
+	var bgid = 1;
+	var bobl = 1;
+	var hit = true;
+	checks += 1;
+	if has_kw(q, "gf17") || has_kw(q, "reffelt") || has_kw(q, "trit") {
+		checks += 2;
+		if has_kw(q, "trit") { cid = 103; sid = 1; gid = 1; }
+		else if has_kw(q, "pair") || has_kw(q, "pack") { cid = 102; sid = 2; gid = 1; }
+		else { cid = 101; sid = 1; gid = 2; bgid = 2; }
+	} else if has_kw(q, "vowel") || has_kw(q, "digit") || has_kw(q, "palindrome") || has_kw(q, "prefix") || has_kw(q, "word") || has_kw(q, "run") || has_kw(q, "whash") || has_kw(q, "ascii") {
+		checks += 3;
+		if has_kw(q, "vowel") { cid = 110; sid = 4; gid = 4; bgid = 1; }
+		else if has_kw(q, "digit") { cid = 111; sid = 4; gid = 4; bgid = 1; }
+		else if has_kw(q, "palindrome") { cid = 112; sid = 7; gid = 5; bgid = 5; }
+		else if has_kw(q, "prefix") { cid = 113; sid = 5; gid = 1; bgid = 1; }
+		else if has_kw(q, "word") { cid = 114; sid = 4; gid = 4; bgid = 1; }
+		else if has_kw(q, "run") { cid = 117; sid = 4; gid = 4; bgid = 4; }
+		else { cid = 115; sid = 4; gid = 4; bgid = 1; }
+	} else if has_kw(q, "slice") || has_kw(q, "array") || has_kw(q, "sum") || has_kw(q, "max") || has_kw(q, "min") || has_kw(q, "sort") || has_kw(q, "non-increasing") || has_kw(q, "threshold") || has_kw(q, "binary search") || has_kw(q, "early exit") {
+		checks += 3;
+		if has_kw(q, "early exit") || has_kw(q, "cutoff") { cid = 128; sid = 9; gid = 7; bgid = 1; }
+		else if has_kw(q, "binary search") { cid = 123; sid = 9; gid = 8; bgid = 1; }
+		else if has_kw(q, "threshold") || has_kw(q, "at least") { cid = 122; sid = 9; gid = 7; bgid = 1; }
+		else if has_kw(q, "sort") || has_kw(q, "non-increasing") { cid = 121; sid = 8; gid = 1; bgid = 1; }
+		else if has_kw(q, "max") { cid = 119; sid = 8; gid = 7; bgid = 7; }
+		else if has_kw(q, "min") { cid = 120; sid = 8; gid = 7; bgid = 7; }
+		else if has_kw(q, "xor") { cid = 125; sid = 8; gid = 7; bgid = 1; }
+		else { cid = 118; sid = 8; gid = 7; bgid = 1; }
+	} else if has_kw(q, "popcount") || has_kw(q, "bit") || has_kw(q, "xor") {
+		checks += 2;
+		if has_kw(q, "xor") { cid = 125; sid = 8; gid = 7; bgid = 1; }
+		else { cid = 124; sid = 1; gid = 1; bgid = 1; }
+	} else if has_kw(q, "wrap") || has_kw(q, "ring") {
+		checks += 1;
+		cid = 127; sid = 1; gid = 1; bgid = 1;
+	} else {
+		checks += 3;
+		if has_kw(q, "gcd") || has_kw(q, "divisor") { cid = 107; sid = 2; gid = 1; bgid = 1; }
+		else if has_kw(q, "pow") || has_kw(q, "exponent") { cid = 108; sid = 2; gid = 1; bgid = 1; }
+		else if has_kw(q, "mod") { cid = 105; sid = 2; gid = 3; bgid = 9; bobl = 9; }
+		else if has_kw(q, "diff") || has_kw(q, "distance") { cid = 109; sid = 2; gid = 1; bgid = 1; }
+		else if has_kw(q, "clamp") { cid = 104; sid = 3; gid = 1; bgid = 1; }
+		else { hit = false; }
+	}
+	let ci = find_core(cid);
+	let hu = cores[ci].hue;
+	let orig = atex3d::coord_of_word(cores[ci].anchor[..], hu);
+	let vid = verifies[find_verify_for_core(cid)].id;
+	RouteDecision { matched: hit, hue: hu, core_id: cid, sig_id: sid, guard_id: gid, verify_id: vid, bypass_guard_id: bgid, bypass_obl_atom: bobl, help_mode: hmode, tree_checks: checks, origin: orig }
+}
+fn blend_helium_fn(sig_id int, guard_id int, core_id int, use_tight bool, out byte[>..]&) {
+	let si = find_sig(sig_id);
+	let gi = find_guard(guard_id);
+	let ci = find_core(core_id);
+	out.append("fn ");
+	out.append(sigs[si].name[..]);
+	out.push('(');
+	out.append(sigs[si].params[..]);
+	out.append(") ");
+	out.append(sigs[si].ret[..]);
+	out.append(" { ");
+	out.append(guards[gi].prefix[..]);
+	out.append(if use_tight { cores[ci].body_tight[..] } else { cores[ci].body_std[..] });
+	out.append(" }\n");
+}
+fn blend_helium_program(sig_id int, guard_id int, core_id int, use_tight bool, out byte[>..]&) {
+	out.clear();
+	out.append("import os;\n");
+	blend_helium_fn(sig_id, guard_id, core_id, use_tight, out);
+	let vi = find_verify_for_core(core_id);
+	out.append("fn main() { ");
+	if sig_id >= 8 { out.append("let empty int[>..] = []; "); }
+	out.append("if !(");
+	out.append(verifies[vi].call_expr[..]);
+	out.append(") { write_stderr(\"FAIL\\n\"); exit(1); } write_stdout(\"OK\\n\"); }\n");
+}
+fn code_complexity(code const byte[:]) int {
+	var score = code.len;
+	for i in code.len { if code[i] == ';' { score += 5; } else if code[i] == '\n' { score += 9; } }
+	score
+}
+fn style_clean(code const byte[:]) bool {
+	if code.len == 0 { return false; }
+	for i in (code.len - 1) {
+		if code[i] == '/' && (code[i + 1] == '/' || code[i + 1] == '*') { return false; }
+		if code[i] == '\n' && code[i + 1] == '\n' { return false; }
+	}
+	true
+}
+fn blend_summary(core_id int, bypassed bool, simplified bool, fetches int, out byte[>..]&) {
+	let ci = find_core(core_id);
+	out.clear();
+	format(out, "[", cores[ci].label[..], " | hue=", cores[ci].hue, " | bypass=", bypassed, " | simplified=", simplified, " | tmu_fetches=", fetches, "]");
+}
+```

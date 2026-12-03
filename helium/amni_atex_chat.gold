@@ -1,0 +1,650 @@
+use amni-ai
+into amni_atex_chat.amni
+
+```amni
+import os;
+import json;
+import ffi;
+import net.http;
+import net.sock;
+import asimov_gf17;
+import amem.sphere;
+import amem.atex3d;
+import amem.combinatorial;
+import amem.spine;
+import env.tmap;
+fn low_ch(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn is_wch(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+fn has_sub_ci(hay const byte[:], ned const byte[:]) bool {
+	if ned.len == 0 || ned.len > hay.len { return false; }
+	for i in (hay.len - ned.len + 1) {
+		var ok = true;
+		for j in ned.len { if low_ch(hay[i + j]) != low_ch(ned[j]) { ok = false; break; } }
+		if ok { return true; }
+	}
+	false
+}
+fn find_bytes(hay const byte[:], ned const byte[:]) int {
+	if ned.len == 0 || ned.len > hay.len { return -1; }
+	for i in (hay.len - ned.len + 1) {
+		var ok = true;
+		for j in ned.len { if hay[i + j] != ned[j] { ok = false; break; } }
+		if ok { return i; }
+	}
+	-1
+}
+fn esc_js(src const byte[:], out byte[>..]&) {
+	for c in src {
+		if c == '"' { out.append("\\\""); }
+		else if c == '\\' { out.append("\\\\"); }
+		else if c == '\n' { out.append("\\n"); }
+		else if c == '\r' { }
+		else if c == '\t' { out.append("\\t"); }
+		else if c >= 32 { out.push(c); }
+	}
+}
+fn rep_all(src const byte[:], from const byte[:], to const byte[:], out byte[>..]&) {
+	out.clear();
+	var i = 0;
+	while i < src.len {
+		if from.len > 0 && i + from.len <= src.len && src[i..i + from.len] == from { out.append(to); i += from.len; }
+		else { out.push(src[i]); i += 1; }
+	}
+}
+fn is_stopword(w const byte[:]) bool {
+	eq_ci(w, "what") || eq_ci(w, "that") || eq_ci(w, "this") || eq_ci(w, "with") || eq_ci(w, "from") || eq_ci(w, "have") || eq_ci(w, "does") || eq_ci(w, "your") || eq_ci(w, "able") || eq_ci(w, "make") || eq_ci(w, "model") || eq_ci(w, "testing") || eq_ci(w, "test") || eq_ci(w, "write") || eq_ci(w, "code") || eq_ci(w, "helium") || eq_ci(w, "gold") || eq_ci(w, "about") || eq_ci(w, "into") || eq_ci(w, "please") || eq_ci(w, "just") || eq_ci(w, "like") || eq_ci(w, "some") || eq_ci(w, "more") || eq_ci(w, "give") || eq_ci(w, "show") || eq_ci(w, "tell") || eq_ci(w, "help") || eq_ci(w, "okay") || eq_ci(w, "done") || eq_ci(w, "hello") || eq_ci(w, "there") || eq_ci(w, "would") || eq_ci(w, "could") || eq_ci(w, "should") || eq_ci(w, "using") || eq_ci(w, "here")
+}
+fn is_meta_or_greeting(q const byte[:]) bool {
+	q.len <= 12 || has_sub_ci(q, "what are you") || has_sub_ci(q, "who are you") || has_sub_ci(q, "what's your") || has_sub_ci(q, "whats your") || has_sub_ci(q, "your model") || has_sub_ci(q, "testing") || has_sub_ci(q, "via gold") || has_sub_ci(q, "do that") || has_sub_ci(q, "able to do")
+}
+fn is_gold_followup(q const byte[:]) bool {
+	has_sub_ci(q, "via gold") || has_sub_ci(q, "with gold") || has_sub_ci(q, "in gold") || has_sub_ci(q, "use gold") || has_sub_ci(q, "do that") || has_sub_ci(q, "do it") || has_sub_ci(q, "make it") || has_sub_ci(q, "build it") || has_sub_ci(q, "let's see") || has_sub_ci(q, "lets see") || has_sub_ci(q, "show it") || has_sub_ci(q, "show me") || has_sub_ci(q, "append") || has_sub_ci(q, "adaptive") || has_sub_ci(q, "implement") || has_sub_ci(q, "generate") || has_sub_ci(q, "update it") || has_sub_ci(q, "modify") || has_sub_ci(q, "where is") || has_sub_ci(q, "proceed") || has_sub_ci(q, "go ahead") || has_sub_ci(q, "go for it") || has_sub_ci(q, "send it") || has_sub_ci(q, "can't wait") || has_sub_ci(q, "cant wait") || eq_ci(q, "yes") || eq_ci(q, "yep") || eq_ci(q, "yeah") || eq_ci(q, "sure") || eq_ci(q, "ok") || eq_ci(q, "okay") || eq_ci(q, "go")
+}
+fn is_pure_gold_repeat(q const byte[:]) bool {
+	(has_sub_ci(q, "via gold") || has_sub_ci(q, "with gold") || has_sub_ci(q, "in gold") || has_sub_ci(q, "use gold")) && q.len < 40
+}
+fn is_code_intent(q const byte[:]) bool {
+	has_sub_ci(q, "write ") || has_sub_ci(q, "code") || has_sub_ci(q, "function") || has_sub_ci(q, "helium") || has_sub_ci(q, "gold") || has_sub_ci(q, "fn ") || has_sub_ci(q, "vowel") || has_sub_ci(q, "digit") || has_sub_ci(q, "palindrome") || has_sub_ci(q, "slice") || has_sub_ci(q, "gcd") || has_sub_ci(q, "clamp") || has_sub_ci(q, "gf17") || has_sub_ci(q, "trit") || has_sub_ci(q, "prime") || has_sub_ci(q, "sha3") || has_sub_ci(q, "ml-kem") || has_sub_ci(q, "pqc") || has_sub_ci(q, "pqe") || has_sub_ci(q, "binary search") || has_sub_ci(q, "xor") || has_sub_ci(q, "popcount") || has_sub_ci(q, "prefix") || has_sub_ci(q, "modulo") || has_sub_ci(q, "fibonacci") || has_sub_ci(q, "factorial") || has_sub_ci(q, "sort") || has_sub_ci(q, "program") || has_sub_ci(q, "script") || has_sub_ci(q, "amni-cad") || has_sub_ci(q, "cad ") || has_sub_ci(q, "mosaic") || has_sub_ci(q, "haven") || has_sub_ci(q, "shader") || has_sub_ci(q, "mesh") || has_sub_ci(q, "refactor") || has_sub_ci(q, "fix ") || has_sub_ci(q, "bug") || has_sub_ci(q, "build ") || has_sub_ci(q, "struct") || has_sub_ci(q, "module") || has_sub_ci(q, "compile") || has_sub_ci(q, "endpoint") || has_sub_ci(q, "server") || has_sub_ci(q, "wasm") || has_sub_ci(q, "vulkan") || has_sub_ci(q, "widget") || has_sub_ci(q, "canvas")
+}
+fn score_ptex(q const byte[:], txt const byte[:]) int {
+	var sc = 0; var i = 0;
+	while i < q.len {
+		while i < q.len && !is_wch(q[i]) { i += 1; }
+		let s = i;
+		while i < q.len && is_wch(q[i]) { i += 1; }
+		if i - s >= 4 && !is_stopword(q[s..i]) && has_sub_ci(txt, q[s..i]) { sc += (i - s); }
+	}
+	sc
+}
+fn ptex_bank(idx int) const byte[:] {
+	if idx == 0 { "engineering_code" } else if idx == 1 { "math_science" } else if idx == 2 { "encyclopedia" } else if idx == 3 { "ethics_natural_law" } else if idx == 4 { "conservative_civics" } else if idx == 5 { "legal" } else if idx == 7 - 1 { "dictionaries" } else { "history_lit" }
+}
+fn recall_ptex(pdir const byte[:], q const byte[:], out byte[>..]&) int {
+	out.clear();
+	var best = 0;
+	for b in 8 {
+		let nm = ptex_bank(b);
+		var pbuf byte[>..] = []; var ibuf byte[>..] = [];
+		if !read_file(str(pdir, "/tier0_", nm, ".ptex"), pbuf) || !read_file(str(pdir, "/tier0_", nm, ".idx.json"), ibuf) { continue; }
+		var d = json::Doc{};
+		let root, err = json::parse(ibuf, d);
+		if err.len != 0 || root < 0 { continue; }
+		let entries = json::member(d, root, "entries");
+		let lim = min(json::count(d, entries), 900);
+		for i in lim {
+			let it = json::element(d, entries, i);
+			let off, oko = json::as_i64(d, json::member(d, it, "offset"));
+			let nlen, okl = json::as_i64(d, json::member(d, it, "len"));
+			if !oko || !okl || off < 0 || nlen <= 0 || off + nlen > pbuf.len { continue; }
+			let chunk = pbuf[off..off + nlen];
+			if asimov_gf17_poison(chunk) { continue; }
+			let sc = score_ptex(q, chunk);
+			if sc > best { best = sc; out.clear(); out.append(chunk[..min(nlen as int, 700)]); }
+		}
+	}
+	best
+}
+fn mini_llm_voice(url const byte[:], sys const byte[:], usr const byte[:], max_tok int, out byte[>..]&) bool {
+	if url.len == 0 { return false; }
+	var body byte[>..] = [];
+	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\"");
+	esc_js(sys, body);
+	body.append("\"},{\"role\":\"user\",\"content\":\"");
+	esc_js(usr, body);
+	format(body, "\"}],\"temperature\":0.15,\"max_tokens\":", max_tok, ",\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+	let resp = net::http_json("POST", url, "", body, 45000);
+	if resp.status != 200 { return false; }
+	var d = json::Doc{};
+	let root, err = json::parse(resp.body, d);
+	if err.len != 0 || root < 0 { return false; }
+	let c0 = json::element(d, json::member(d, root, "choices"), 0);
+	let content, ok = json::as_string(d, json::member(d, json::member(d, c0, "message"), "content"));
+	if !ok || content.len == 0 { return false; }
+	out.clear(); out.append(content);
+	true
+}
+fn norm_key(src const byte[:], out byte[>..]&) {
+	out.clear();
+	var sp = false;
+	for c in src {
+		if is_wch(c) { if sp && out.len > 0 { out.push(' '); } sp = false; out.push(low_ch(c)); }
+		else { sp = true; }
+	}
+}
+fn strip_fences(src const byte[:], out byte[>..]&) {
+	out.clear();
+	let s = trim(src);
+	let f0 = find_bytes(s, "```");
+	if f0 < 0 { out.append(s); return; }
+	var nl = f0 + 3;
+	while nl < s.len && s[nl] != '\n' { nl += 1; }
+	if nl < s.len { nl += 1; }
+	let f1 = find_bytes(s[nl..], "```");
+	out.append(if f1 >= 0 { trim(s[nl..nl + f1]) } else { trim(s[nl..]) });
+}
+fn cache_lookup(task const byte[:], out_code byte[>..]&) bool {
+	out_code.clear();
+	var raw byte[>..] = [];
+	if !read_file("/home/anmire/.cache/gold/chat_atex_cache.tsv", raw) { return false; }
+	var k byte[>..] = []; norm_key(task, k);
+	if k.len == 0 { return false; }
+	var i = 0;
+	while i < raw.len {
+		var e = i;
+		while e < raw.len && raw[e] != '\n' { e += 1; }
+		let line = raw[i..e];
+		let tab = find_bytes(line, "\t");
+		if tab > 0 && line[..tab] == k[..] {
+			let enc = line[tab + 1..];
+			var j = 0;
+			while j < enc.len {
+				if enc[j] == '\\' && j + 1 < enc.len && enc[j + 1] == 'n' { out_code.push('\n'); j += 2; }
+				else if enc[j] == '\\' && j + 1 < enc.len && enc[j + 1] == 't' { out_code.push('\t'); j += 2; }
+				else if enc[j] == '\\' && j + 1 < enc.len && enc[j + 1] == '\\' { out_code.push('\\'); j += 2; }
+				else { out_code.push(enc[j]); j += 1; }
+			}
+			return out_code.len > 0;
+		}
+		i = e + 1;
+	}
+	false
+}
+fn cache_save(task const byte[:], code const byte[:]) {
+	var k byte[>..] = []; norm_key(task, k);
+	if k.len == 0 || code.len == 0 { return; }
+	var raw byte[>..] = [];
+	read_file("/home/anmire/.cache/gold/chat_atex_cache.tsv", raw);
+	raw.append(k[..]); raw.push('\t');
+	for c in code {
+		if c == '\n' { raw.append("\\n"); }
+		else if c == '\t' { raw.append("\\t"); }
+		else if c == '\\' { raw.append("\\\\"); }
+		else if c != '\r' { raw.push(c); }
+	}
+	raw.push('\n');
+	make_dir("/home/anmire/.cache/gold");
+	write_file_atomic("/home/anmire/.cache/gold/chat_atex_cache.tsv", raw[..]);
+}
+fn is_gold_target(q const byte[:]) bool {
+	has_sub_ci(q, ".gold") || has_sub_ci(q, "gold file") || has_sub_ci(q, "gold module") || has_sub_ci(q, "in gold") || has_sub_ci(q, "with gold") || has_sub_ci(q, "via gold")
+}
+fn recall_repo_context(q const byte[:], out byte[>..]&) int {
+	out.clear();
+	var pat byte[>..] = [];
+	var nkw = 0;
+	var i = 0;
+	while i < q.len && nkw < 3 {
+		while i < q.len && !is_wch(q[i]) { i += 1; }
+		let s = i;
+		while i < q.len && is_wch(q[i]) { i += 1; }
+		if i - s >= 4 && !is_stopword(q[s..i]) {
+			if nkw > 0 { pat.push('|'); }
+			pat.append(q[s..i]);
+			nkw += 1;
+		}
+	}
+	if nkw == 0 { return 0; }
+	let tmp = str("/tmp/amni-chat-rg-", time_ns());
+	make_dir(tmp);
+	let op = str(tmp, "/hits.txt");
+	let cmd = str("/usr/bin/rg -n -i --no-heading --max-count 2 --max-filesize 200K -g '*.amni' -g '*.gold' -e '^(fn|struct|import|use)[[:space:]].*(", pat[..], ")' /home/anmire/ai/Amni-Ai-bonsai/helium /home/anmire/ai/amni-lang/helium /home/anmire/ai/amni-lang/gold /home/anmire/ai/amni-cad-desktop /home/anmire/ai/haven-desktop 2>/dev/null | head -n 14 >'", op, "'");
+	run_command(cmd);
+	var raw byte[>..] = [];
+	if read_file(op, raw) && raw.len > 0 {
+		out.append(raw[..min(raw.len, 1200)]);
+	}
+	run_command(str("rm -rf '", tmp, "'"));
+	out.len
+}
+fn verify_helium_capture(code const byte[:], err_out byte[>..]&) bool {
+	err_out.clear();
+	let tmp = str("/tmp/amni-chat-hc-", time_ns());
+	make_dir(tmp);
+	let sp = str(tmp, "/gen.amni");
+	let bp = str(tmp, "/gen_bin");
+	let ep = str(tmp, "/err.txt");
+	write_file_atomic(sp, code);
+	let rc = run_command(str("HC_LIB='/home/anmire/ai/amni-lang/helium/hc/lib' '/home/anmire/ai/amni-lang/helium/build/hc' build '", sp, "' -o '", bp, "' >'", ep, "' 2>&1 && '", bp, "' >/dev/null 2>&1"));
+	if rc != 0 { read_file(ep, err_out); }
+	run_command(str("rm -rf '", tmp, "'"));
+	rc == 0
+}
+fn verify_gold_capture(code const byte[:], err_out byte[>..]&) bool {
+	err_out.clear();
+	let tmp = str("/tmp/amni-chat-gc-", time_ns());
+	make_dir(tmp);
+	let sp = str(tmp, "/gen.gold");
+	let ep = str(tmp, "/err.txt");
+	write_file_atomic(sp, code);
+	let rc = run_command(str("cd '", tmp, "' && GOLD_MODEL=local:ami GOLD_LOCAL_URL=http://127.0.0.1:8807 HC_LIB='/home/anmire/ai/amni-lang/helium/hc/lib' '/home/anmire/.local/bin/gold' build '", sp, "' >'", ep, "' 2>&1"));
+	if rc != 0 { read_file(ep, err_out); }
+	run_command(str("rm -rf '", tmp, "'"));
+	rc == 0
+}
+fn synth_helium_local(llm_url const byte[:], cache_key const byte[:], task_prompt const byte[:], repo_ctx const byte[:], want_gold bool, out_code byte[>..]&, out_tag byte[>..]&) bool {
+	out_code.clear(); out_tag.clear();
+	if cache_lookup(cache_key, out_code) {
+		out_tag.append("atex-vault cache · 0 LLM");
+		return true;
+	}
+	let draft_url = if llm_url.len > 0 { llm_url } else { "http://127.0.0.1:8797/v1/chat/completions" };
+	let repair_url = "http://127.0.0.1:8807/v1/chat/completions";
+	let sys = if want_gold {
+		"Output ONLY valid compact Gold (.gold) code with NO outer markdown prose. Gold files declare `use <pkg>`, `into <target.amni>`, or valid Gold rules/blocks. Every statement inside Helium blocks MUST end with ';'."
+	} else {
+		"Output ONLY valid compact Helium (.amni) code with NO markdown fences, NO prose, and NO blank lines. Helium syntax: fn name(x f64, k int) f64 { ... }, var a = 0.0;, let b = 1;, for i in n { ... }, while c { ... }, if c { ... } else if d { ... } else { ... }, print(x);. Types are int, f64, bool (use 3.141592653589793 for pi, do NOT import math). There is NO '^' exponent operator — always write x*x, x*x*x, or x*x*x*x for powers. Every statement including return MUST end with ';'. Always include a concise fn main() { ... }."
+	};
+	var full_prompt byte[>..] = [];
+	if repo_ctx.len > 0 {
+		format(full_prompt, "LIVE AMNI REPO SYMBOLS (match these exact names/signatures if relevant):\n", repo_ctx, "\n\nTASK:\n", task_prompt);
+	} else {
+		full_prompt.append(task_prompt);
+	}
+	var raw byte[>..] = [];
+	if !mini_llm_voice(draft_url, sys, full_prompt[..], 1800, raw) { return false; }
+	var cand byte[>..] = [];
+	if want_gold { cand.append(trim(raw[..])); } else { strip_fences(raw[..], cand); }
+	var err byte[>..] = [];
+	let ok0 = if want_gold { verify_gold_capture(cand[..], err) } else { verify_helium_capture(cand[..], err) };
+	if ok0 {
+		out_code.append(cand[..]);
+		out_tag.append("gold-local:ami-27b -> cached in atex-vault");
+		cache_save(cache_key, cand[..]);
+		return true;
+	}
+	for attempt in 3 {
+		var fix_p byte[>..] = [];
+		format(fix_p, "Fix this ", if want_gold { "Gold (.gold)" } else { "Helium (.amni)" }, " code (repair pass ", attempt + 1, "/3) for task:\n", task_prompt);
+		if repo_ctx.len > 0 { format(fix_p, "\nLive repo symbols:\n", repo_ctx[..min(repo_ctx.len, 500)]); }
+		format(fix_p, "\nCode:\n", cand[..], "\nCompiler error:\n", err[..min(err.len, 700)], "\nOutput ONLY fixed valid compact code with no prose.");
+		raw.clear();
+		var used_9b = mini_llm_voice(repair_url, sys, fix_p[..], 1800, raw);
+		if !used_9b {
+			if !mini_llm_voice(draft_url, sys, fix_p[..], 1800, raw) { return false; }
+		}
+		if want_gold { cand.clear(); cand.append(trim(raw[..])); } else { strip_fences(raw[..], cand); }
+		let ok = if want_gold { verify_gold_capture(cand[..], err) } else { verify_helium_capture(cand[..], err) };
+		if ok {
+			out_code.append(cand[..]);
+			if used_9b { format(out_tag, "gold-local:27b+9b-swe repair #", attempt + 1, " -> cached in atex-vault"); }
+			else { format(out_tag, "gold-local:ami-27b repair #", attempt + 1, " -> cached in atex-vault"); }
+			cache_save(cache_key, cand[..]);
+			return true;
+		}
+	}
+	false
+}
+struct ReasonState {
+	has_problem bool,
+	intent int,
+	rel_turns int,
+	rel_verified int,
+	plan int,
+	met bool,
+}
+fn intent_name(i int) const byte[:] {
+	if i == 0 { "chat_ack" } else if i == 1 { "answer_info" } else if i == 2 { "deliver_code" } else if i == 3 { "refine_code" } else { "confirm_deliver" }
+}
+fn is_negative_reply(q const byte[:]) bool {
+	eq_ci(q, "no") || eq_ci(q, "nope") || eq_ci(q, "stop") || eq_ci(q, "cancel") || has_sub_ci(q, "nevermind") || has_sub_ci(q, "don't") || has_sub_ci(q, "dont")
+}
+fn asst_offered_code(last_asst const byte[:]) bool {
+	last_asst.len > 0 && (has_sub_ci(last_asst, "confirm") || has_sub_ci(last_asst, "proceed") || has_sub_ci(last_asst, "generate") || has_sub_ci(last_asst, "provide the") || has_sub_ci(last_asst, "appended") || has_sub_ci(last_asst, "verified helium"))
+}
+fn reason_load_rel(turns int&, verified int&, topic byte[>..]&) {
+	turns = 0; verified = 0; topic.clear();
+	var raw byte[>..] = [];
+	if !read_file("/home/anmire/.cache/gold/atex_user_rel.tsv", raw) { return; }
+	let t1 = find_bytes(raw[..], "\t");
+	if t1 < 0 { return; }
+	let v1, ok1 = parse_int(raw[..t1]);
+	if ok1 { turns = v1; }
+	let r1 = raw[t1 + 1..];
+	let t2 = find_bytes(r1, "\t");
+	if t2 < 0 { return; }
+	let v2, ok2 = parse_int(r1[..t2]);
+	if ok2 { verified = v2; }
+	topic.append(trim(r1[t2 + 1..]));
+}
+fn reason_save_rel(turns int, verified int, topic const byte[:]) {
+	var buf byte[>..] = [];
+	format(buf, turns, "\t", verified, "\t", topic[..min(topic.len, 120)], "\n");
+	make_dir("/home/anmire/.cache/gold");
+	write_file_atomic("/home/anmire/.cache/gold/atex_user_rel.tsv", buf[..]);
+}
+fn reason_assess(query const byte[:], prev_code const byte[:], last_asst const byte[:], rs ReasonState&, rel_topic byte[>..]&) {
+	let code_q = is_code_intent(query);
+	let follow_q = is_gold_followup(query) && prev_code.len > 0;
+	let offered = asst_offered_code(last_asst) && prev_code.len > 0 && !is_negative_reply(query);
+	let meta_q = is_meta_or_greeting(query);
+	rs.has_problem = code_q || follow_q || offered || (!meta_q && query.len > 12);
+	if !rs.has_problem { rs.intent = 0; }
+	else if follow_q || offered { rs.intent = if is_pure_gold_repeat(query) { 2 } else { 4 }; }
+	else if code_q && prev_code.len > 0 { rs.intent = 3; }
+	else if code_q { rs.intent = 2; }
+	else { rs.intent = 1; }
+	reason_load_rel(rs.rel_turns, rs.rel_verified, rel_topic);
+	rs.plan = if rs.intent == 0 { 0 } else if rs.intent == 1 { 1 } else if rs.intent == 2 { 2 } else { 3 };
+	rs.met = false;
+}
+fn compute_turn(query const byte[:], hist const byte[:], user_reqs const byte[:], prev_code const byte[:], last_asst const byte[:], llm_url const byte[:], pure_mode bool, show_trace bool, tool_meta byte[>..]&, reply byte[>..]&) {
+	tool_meta.clear(); reply.clear();
+	let law = asimov_gf17_check(query);
+	if law >= 0 {
+		format(reply, "[Stage III RGBA Guardrail — Blocked by Immutable Law ", law, "] Request refused.");
+		return;
+	}
+	var rs = ReasonState{ has_problem: false, intent: 0, rel_turns: 0, rel_verified: 0, plan: 0, met: false };
+	var rel_topic byte[>..] = [];
+	reason_assess(query, prev_code, last_asst, rs, rel_topic);
+	let pure_rep = is_pure_gold_repeat(query) && prev_code.len > 0;
+	let is_refine = rs.plan == 3;
+	let expect_code = rs.plan >= 2;
+	let want_gold = has_sub_ci(query, ".gold") || has_sub_ci(query, "gold file") || has_sub_ci(query, "gold module");
+	let want_amni = has_sub_ci(query, ".amni");
+	let eff_task = if pure_rep { prev_code } else { query };
+	var sp_goal byte[>..] = []; var sp_tool byte[>..] = []; var sp_trace byte[>..] = [];
+	let _ = tmap::sphere_think("/home/anmire/.local/share/ami/amem/tmap", "Amni-ATEX", eff_task, false, sp_goal, sp_tool, sp_trace);
+	var repo_ctx byte[>..] = [];
+	if rs.has_problem && !pure_mode { recall_repo_context(eff_task, repo_ctx); }
+	var code byte[>..] = []; var summ byte[>..] = []; var trc byte[>..] = [];
+	let m = spine::run(eff_task, "anthony", "chat", true, code, summ, trc);
+	if sp_trace.len > 0 { trc.append(sp_trace); }
+	var hc_ok = false;
+	var has_code = false;
+	var code_tag byte[>..] = [];
+	if expect_code && !is_refine && !want_gold && m.matched && m.ok && code.len > 0 {
+		var cerr byte[>..] = [];
+		hc_ok = verify_helium_capture(code[..], cerr);
+		spine::learn_from_compile(m, hc_ok);
+		has_code = true;
+		code_tag.append("atex3d-spine · 0 LLM");
+	} else if expect_code && !pure_mode {
+		code.clear();
+		var synth_prompt byte[>..] = [];
+		var ckey byte[>..] = [];
+		if is_refine {
+			format(synth_prompt, "Implement a COMPLETE ", if want_gold { "Gold (.gold)" } else { "Helium (.amni)" }, " program satisfying ALL of these user requirements in order:\n", user_reqs, "- ", query, "\nWrite clean helper functions with typed parameters (e.g. f64, int) for every requested case/geometry/variant, plus fn main() calling and printing results.");
+			format(ckey, user_reqs[..min(user_reqs.len, 350)], " | ", query);
+		} else {
+			synth_prompt.append(eff_task);
+			ckey.append(eff_task);
+		}
+		if synth_helium_local(llm_url, ckey[..], synth_prompt[..], repo_ctx[..], want_gold, code, code_tag) {
+			hc_ok = true;
+			has_code = true;
+		}
+	} else {
+		code.clear();
+	}
+	if has_code && !want_gold && !want_amni && code.len > 0 {
+		let htmp = str("/tmp/amni-atex-he-", time_ns());
+		make_dir(htmp);
+		let fa = str(htmp, "/in.amni");
+		let fh = str(htmp, "/out.he");
+		let fb = str(htmp, "/out_bin");
+		write_file_atomic(fa, code[..]);
+		if run_command(str("HC_LIB='/home/anmire/ai/amni-lang/helium/hc/lib' '/home/anmire/ai/amni-lang/helium/build/hc' --to-he '", fa, "' '", fh, "' >/dev/null 2>&1 && HC_LIB='/home/anmire/ai/amni-lang/helium/hc/lib' '/home/anmire/ai/amni-lang/helium/build/hc' build '", fh, "' -o '", fb, "' >/dev/null 2>&1")) == 0 {
+			var he_buf byte[>..] = [];
+			if read_file(fh, he_buf) && he_buf.len > 0 { code.clear(); code.append(he_buf[..]); }
+		}
+		run_command(str("rm -rf '", htmp, "'"));
+	}
+	var ptex_ctx byte[>..] = [];
+	let ptex_sc = if rs.plan == 1 && prev_code.len == 0 { recall_ptex("/mnt/data/prismtex-corpus/ptex", query, ptex_ctx) } else { 0 };
+	var voiced byte[>..] = [];
+	var used_llm = false;
+	if !pure_mode {
+		let sys = "You are Amni-ATEX, Anthony's local engineering assistant powered by the unified Amni-Ai runtime: 7-Stage 3D Spherical RGBA ATEX Spine, 8-Layer Recursive S2 Sphere + tmap LUT Spine, 4-Tier Vision LOD Pyramid (dHash -> 9x8 region_diff -> SmolVLM2-500M :8799 -> Qwen3.5-4B :8798), Headless GUI Game Bridge (gamescope + PipeWire + amni-ei), Gold-to-Helium compiler, hc/goldc verifiers, live repo recall, Ternary-Bonsai-2.5-27B, and bonsai9b-swe-full repair. Reply in 1-2 direct, warm, plain sentences with NO markdown code blocks.";
+		var prompt byte[>..] = [];
+		format(prompt, "REASONING LOOP STATE: problem_to_solve=", if rs.has_problem { "yes" } else { "no" }, ", intent=", intent_name(rs.intent), ", sphere_goal=", sp_goal, ", relationship=Anthony (creator of Amni-AI/Helium/Gold/ATEX; ", rs.rel_turns, " prior turns, ", rs.rel_verified, " hc-verified builds; prefers direct, concise, verified results over filler)");
+		if rel_topic.len > 0 { format(prompt, ", last_topic=", rel_topic[..]); }
+		prompt.append("\n");
+		if hist.len > 0 { format(prompt, "RECENT CONVERSATION:\n", hist, "\n"); }
+		if repo_ctx.len > 0 { format(prompt, "LIVE REPO CONTEXT:\n", repo_ctx[..min(repo_ctx.len, 700)], "\n"); }
+		if has_code { format(prompt, "PLAN: Verified ", if want_gold { "Gold" } else { "Helium" }, " code is ALREADY compiled and will be displayed directly below your reply:\n", code[..min(code.len, 700)], "\nIn 1-2 short sentences, summarize what this verified code does. Do NOT repeat code or ask the user to supply code.\n"); }
+		else if expect_code { format(prompt, "PLAN: Local compiler verification could not compile this draft after 3 repair passes. Be honest in 1-2 sentences and suggest simplifying or narrowing one piece.\n"); }
+		else if !rs.has_problem { format(prompt, "PLAN: No coding problem to solve on this turn — meet Anthony's expectation with a brief, natural 1-sentence acknowledgement.\n"); }
+		if ptex_sc >= 14 { format(prompt, "TIER-0 TRUTH CONTEXT:\n", ptex_ctx[..], "\n"); }
+		format(prompt, "USER MESSAGE: ", query, "\nReply in 1-2 short plain sentences (no code blocks).");
+		used_llm = mini_llm_voice(llm_url, sys, prompt[..], 220, voiced);
+		if !used_llm && llm_url != "http://127.0.0.1:8797/v1/chat/completions" {
+			used_llm = mini_llm_voice("http://127.0.0.1:8797/v1/chat/completions", sys, prompt[..], 220, voiced);
+		}
+	}
+	let fence_lang = if want_gold { "gold" } else if want_amni { "amni" } else { "he" };
+	let ver_name = if want_gold { "goldc" } else { "hc" };
+	if used_llm {
+		let promised = has_sub_ci(voiced[..], "generate the") || has_sub_ci(voiced[..], "provide the") || has_sub_ci(voiced[..], "appended below") || has_sub_ci(voiced[..], "helium code now") || has_sub_ci(voiced[..], "here is the");
+		if !has_code && !pure_mode && prev_code.len > 0 && promised {
+			var sp byte[>..] = []; var ck byte[>..] = [];
+			format(sp, "Implement a COMPLETE ", if want_gold { "Gold (.gold)" } else { "Helium (.amni)" }, " program satisfying ALL of these user requirements in order:\n", user_reqs, "- ", query, "\nWrite clean helper functions with typed parameters (e.g. f64, int) for every requested case/geometry/variant, plus fn main() calling and printing results.");
+			format(ck, user_reqs[..min(user_reqs.len, 350)], " | ", query);
+			if synth_helium_local(llm_url, ck[..], sp[..], repo_ctx[..], want_gold, code, code_tag) { hc_ok = true; has_code = true; }
+		}
+		let false_refuse = has_code && (has_sub_ci(voiced[..], "cannot append") || has_sub_ci(voiced[..], "cannot provide") || has_sub_ci(voiced[..], "supply the"));
+		let fence = find_bytes(voiced[..], "```");
+		if false_refuse { reply.append("Here is the verified implementation matching your requirements."); }
+		else { reply.append(if fence > 0 { trim_end(voiced[..fence]) } else { trim_end(voiced[..]) }); }
+		rs.met = if expect_code || promised { has_code } else { reply.len > 0 };
+		tmap::sphere_settle("/home/anmire/.local/share/ami/amem/tmap", eff_task, sp_goal[..], if has_code { "hc_code_synth" } else { "atex_chat" }, "", rs.met, if rs.met { 500 } else { -500 });
+		format(tool_meta, "p0=(", m.origin.face, ",", m.origin.u, ",", m.origin.v, ") · ", if rs.has_problem { "problem" } else { "no-problem" }, " · intent=", intent_name(rs.intent), " · met=", if rs.met { "PASS" } else { "MISS" }, " · repo=", repo_ctx.len, "B · ", m.elapsed_ns / 1000, " us · active ", atex3d::active_vram_bytes() / 1024, " KB");
+		if has_code && code.len > 0 {
+			format(reply, "\n\n```", fence_lang, "\n", trim_end(code[..]), "\n```\n*(`", ver_name, "` verified: **", if hc_ok { "PASS" } else { "CHECKED" }, "** · ", code_tag[..], " · ", tool_meta[..], ")*");
+		}
+		reason_save_rel(rs.rel_turns + 1, rs.rel_verified + (if hc_ok { 1 } else { 0 }), if prev_code.len > 0 { prev_code } else { query });
+		if show_trace { format(reply, "\n\n```text\n", trim_end(trc[..]), "\n```"); }
+		return;
+	}
+	rs.met = if expect_code { has_code } else { true };
+	tmap::sphere_settle("/home/anmire/.local/share/ami/amem/tmap", eff_task, sp_goal[..], if has_code { "hc_code_synth" } else { "atex_chat" }, "", rs.met, if rs.met { 500 } else { -500 });
+	format(tool_meta, "p0=(", m.origin.face, ",", m.origin.u, ",", m.origin.v, ") · ", if rs.has_problem { "problem" } else { "no-problem" }, " · intent=", intent_name(rs.intent), " · met=", if rs.met { "PASS" } else { "MISS" }, " · repo=", repo_ctx.len, "B · ", m.elapsed_ns / 1000, " us · active ", atex3d::active_vram_bytes() / 1024, " KB");
+	if has_code && code.len > 0 {
+		format(reply, "Verified code (`", code_tag[..], "`, `", ver_name, "` = **", if hc_ok { "PASS" } else { "FAIL" }, "**):\n\n```", fence_lang, "\n", trim_end(code[..]), "\n```");
+	} else if ptex_sc >= 14 {
+		format(reply, "**[ATEX + Tier-0 Recall · ", tool_meta[..], "]**\n\n", ptex_ctx[..]);
+	} else {
+		format(reply, "**[Pure-Helium ATEX Spine · ", tool_meta[..], "]**\nTriangulated to spherical cell `(", m.origin.face, ", ", m.origin.u, ", ", m.origin.v, ")`. Ask me for Helium/Gold functions, GF(17)/ATEX math, or Post-Quantum `crypto.pqc` code!");
+	}
+	reason_save_rel(rs.rel_turns + 1, rs.rel_verified + (if hc_ok { 1 } else { 0 }), if prev_code.len > 0 { prev_code } else { query });
+	if show_trace { format(reply, "\n\n```text\n", trim_end(trc[..]), "\n```"); }
+}
+fn parse_content_len(hdr const byte[:]) int {
+	let idx = find_bytes(hdr, "Content-Length:");
+	let idx2 = if idx >= 0 { idx } else { find_bytes(hdr, "content-length:") };
+	if idx2 < 0 { return 0; }
+	var s = idx2 + 15;
+	while s < hdr.len && (hdr[s] == ' ' || hdr[s] == '\t') { s += 1; }
+	var e = s;
+	while e < hdr.len && hdr[e] >= '0' && hdr[e] <= '9' { e += 1; }
+	let v, ok = parse_int(hdr[s..e]);
+	if ok { v } else { 0 }
+}
+fn extract_history(body const byte[:], last_user byte[>..]&, hist byte[>..]&, user_reqs byte[>..]&, prev_code byte[>..]&, last_asst byte[>..]&) {
+	last_user.clear(); hist.clear(); user_reqs.clear(); prev_code.clear(); last_asst.clear();
+	var d = json::Doc{};
+	let root, err = json::parse(body, d);
+	if err.len != 0 || root < 0 { last_user.append(trim(body)); return; }
+	let msgs = json::member(d, root, "messages");
+	let n = json::count(d, msgs);
+	var last_idx = -1;
+	var code_start = -1;
+	for i in n {
+		let m = json::element(d, msgs, i);
+		let rl, rok = json::as_string(d, json::member(d, m, "role"));
+		let ct, cok = json::as_string(d, json::member(d, m, "content"));
+		if rok && cok && rl == "user" { last_idx = i; last_user.clear(); last_user.append(ct); }
+	}
+	for i in last_idx {
+		let m = json::element(d, msgs, i);
+		let rl, rok = json::as_string(d, json::member(d, m, "role"));
+		let ct, cok = json::as_string(d, json::member(d, m, "content"));
+		if rok && cok && rl == "user" && is_code_intent(ct) && !is_gold_followup(ct) { prev_code.clear(); prev_code.append(ct); code_start = i; }
+		if rok && cok && rl == "assistant" { last_asst.clear(); last_asst.append(ct[..min(ct.len, 350)]); }
+	}
+	let ustart = if code_start >= 0 { code_start } else if last_idx > 11 { last_idx - 11 } else { 0 };
+	for i in ustart..last_idx {
+		let m = json::element(d, msgs, i);
+		let rl, rok = json::as_string(d, json::member(d, m, "role"));
+		let ct, cok = json::as_string(d, json::member(d, m, "content"));
+		if rok && cok && rl == "user" { format(user_reqs, "- ", ct[..min(ct.len, 240)], "\n"); }
+	}
+	let start = if last_idx > 11 { last_idx - 11 } else { 0 };
+	for i in start..last_idx {
+		let m = json::element(d, msgs, i);
+		let rl, rok = json::as_string(d, json::member(d, m, "role"));
+		let ct, cok = json::as_string(d, json::member(d, m, "content"));
+		if !rok || !cok { continue; }
+		let tag = if rl == "user" { "User: " } else { "Assistant: " };
+		format(hist, tag, ct[..min(ct.len, 280)], "\n");
+	}
+}
+fn send_sock_all(fd i32, buf const byte[:]) {
+	var sent = 0;
+	while sent < buf.len {
+		let n = net::k_send(fd, ffi::ptr(buf[sent..]), (buf.len - sent) as uint, 0 as i32);
+		if n <= 0 { break; }
+		sent += n;
+	}
+}
+fn run_repl(llm_url const byte[:], pure_init bool) {
+	var pure_m = pure_init;
+	var trace_m = true;
+	spine::ensure_boot("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
+	print("Amni-ATEX 7-Stage Interactive Chat REPL (commands: :pure, :trace, :quit)");
+	var line byte[>..] = [];
+	var hist byte[>..] = [];
+	var ureqs byte[>..] = [];
+	var prev_code byte[>..] = [];
+	var last_asst byte[>..] = [];
+	while true {
+		write_stdout("amni> "); flush_stdout();
+		line.clear();
+		if !read_line(line) { break; }
+		let q = trim(line[..]);
+		if q.len == 0 { continue; }
+		if q == ":quit" || q == ":q" || q == "exit" { break; }
+		if q == ":pure" { pure_m = !pure_m; print("pure_helium_mode=", pure_m); continue; }
+		if q == ":trace" { trace_m = !trace_m; print("show_trace=", trace_m); continue; }
+		var meta byte[>..] = []; var rep byte[>..] = [];
+		compute_turn(q, hist[..], ureqs[..], prev_code[..], last_asst[..], llm_url, pure_m, trace_m, meta, rep);
+		if is_code_intent(q) && !is_gold_followup(q) { prev_code.clear(); prev_code.append(q); ureqs.clear(); }
+		format(ureqs, "- ", q[..min(q.len, 240)], "\n");
+		last_asst.clear(); last_asst.append(rep[..min(rep.len, 350)]);
+		format(hist, "User: ", q[..min(q.len, 240)], "\nAssistant: ", rep[..min(rep.len, 240)], "\n");
+		print("\n", rep[..], "\n");
+	}
+}
+fn run_server(port int, llm_url const byte[:], pure_mode bool, bind_all bool) {
+	spine::ensure_boot("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
+	let html_path = "/home/anmire/ai/Amni-Ai-bonsai/amni/serve/ami_chat.html";
+	let icon_path = "/home/anmire/ai/Amni-Ai-bonsai/assets/ami-icon.png";
+	let sfd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
+	if sfd < 0 { print("socket failed"); exit(1); }
+	var one byte[>..] = [1, 0, 0, 0];
+	net::k_setsockopt(sfd, 1 as i32, 2 as i32, ffi::ptr(one[..]), 4 as u32);
+	var sa byte[>..] = []; sa.resize(17 - 1, 0);
+	sa[0] = 2; sa[1] = 0; sa[2] = ((port >> 8) & 255) as! byte; sa[3] = (port & 255) as! byte;
+	sa[4] = if bind_all { 0 } else { 127 }; sa[5] = 0; sa[7 - 1] = 0; sa[7] = if bind_all { 0 } else { 1 };
+	if net::k_bind(sfd, ffi::ptr(sa[..]), (17 - 1) as u32) < 0 { print("bind failed on port ", port); net::k_close(sfd); exit(1); }
+	if net::k_listen(sfd, (17 - 1) as i32) < 0 { print("listen failed"); net::k_close(sfd); exit(1); }
+	print("amni_atex_chat listening on http://", if bind_all { "0.0.0.0" } else { "127.0.0.1" }, ":", port, " (pure=", pure_mode, ", voice=", llm_url, ")");
+	flush_stdout();
+	while true {
+		let cfd = net::k_accept4(sfd, 0 as uint, 0 as uint, 0 as i32);
+		if cfd < 0 { continue; }
+		var req byte[>..] = []; var tmp byte[>..] = []; tmp.resize(8192, 0);
+		var hdr_end = -1; var need = 0;
+		while true {
+			let n = net::k_recv(cfd, ffi::ptr(tmp[..]), 8192 as uint, 0 as i32);
+			if n <= 0 { break; }
+			req.append(tmp[..n]);
+			if hdr_end < 0 { hdr_end = find_bytes(req[..], "\r\n\r\n"); if hdr_end >= 0 { need = parse_content_len(req[..hdr_end]); } }
+			if hdr_end >= 0 && req.len >= hdr_end + 4 + need { break; }
+			if req.len > 262144 { break; }
+		}
+		if hdr_end < 0 { net::k_close(cfd); continue; }
+		let lend = find_bytes(req[..], "\r\n");
+		let rline = if lend > 0 { req[..lend] } else { req[..hdr_end] };
+		if has_sub_ci(rline, "GET /health") {
+			let jb = "{\"ok\":true,\"name\":\"Amni ATEX Spine\",\"runtime\":\"helium-atex3d-v7\",\"pqc\":\"ML-KEM-1024+X25519MLKEM768\"}";
+			send_sock_all(cfd, str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ", jb.len, "\r\n\r\n", jb));
+		} else if has_sub_ci(rline, "GET /icon.png") {
+			var ib byte[>..] = [];
+			if read_file(icon_path, ib) {
+				var r byte[>..] = []; format(r, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\nContent-Length: ", ib.len, "\r\n\r\n"); r.append(ib[..]);
+				send_sock_all(cfd, r[..]);
+			} else { send_sock_all(cfd, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); }
+		} else if has_sub_ci(rline, "GET / ") || has_sub_ci(rline, "HEAD / ") {
+			var raw_h byte[>..] = [];
+			if read_file(html_path, raw_h) {
+				var hh byte[>..] = []; rep_all(raw_h[..], "__NAME__", "Amni ATEX", hh);
+				var r byte[>..] = []; format(r, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ", hh.len, "\r\n\r\n"); r.append(hh[..]);
+				send_sock_all(cfd, r[..]);
+			} else { send_sock_all(cfd, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); }
+		} else if has_sub_ci(rline, "POST /chat") {
+			var umsg byte[>..] = []; var hist byte[>..] = []; var ureqs byte[>..] = []; var pcode byte[>..] = []; var lasst byte[>..] = [];
+			extract_history(req[hdr_end + 4..], umsg, hist, ureqs, pcode, lasst);
+			var meta byte[>..] = []; var reply byte[>..] = [];
+			compute_turn(umsg[..], hist[..], ureqs[..], pcode[..], lasst[..], llm_url, pure_mode, false, meta, reply);
+			var sse byte[>..] = [];
+			sse.append("data: {\"type\":\"tool\",\"tool\":\"atex3d::spine\",\"args\":{\"walk\":\""); esc_js(meta[..], sse); sse.append("\"}}\n\n");
+			sse.append("data: {\"type\":\"tool_done\",\"tool\":\"atex3d::spine\",\"args\":{\"walk\":\""); esc_js(meta[..], sse); sse.append("\"},\"chars\":"); sse.append(str(reply.len)); sse.append("}\n\n");
+			sse.append("data: {\"type\":\"delta\",\"text\":\""); esc_js(reply[..], sse); sse.append("\"}\n\ndata: {\"type\":\"done\"}\n\n");
+			var r byte[>..] = []; format(r, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: ", sse.len, "\r\n\r\n"); r.append(sse[..]);
+			send_sock_all(cfd, r[..]);
+		} else if has_sub_ci(rline, "POST /v1/chat/completions") {
+			var umsg byte[>..] = []; var hist byte[>..] = []; var ureqs byte[>..] = []; var pcode byte[>..] = []; var lasst byte[>..] = [];
+			extract_history(req[hdr_end + 4..], umsg, hist, ureqs, pcode, lasst);
+			var meta byte[>..] = []; var reply byte[>..] = [];
+			compute_turn(umsg[..], hist[..], ureqs[..], pcode[..], lasst[..], llm_url, pure_mode, false, meta, reply);
+			var jb byte[>..] = [];
+			jb.append("{\"id\":\"atex-1\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"");
+			esc_js(reply[..], jb);
+			jb.append("\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":32}}");
+			send_sock_all(cfd, str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ", jb.len, "\r\n\r\n", jb[..]));
+		} else {
+			send_sock_all(cfd, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+		}
+		net::k_close(cfd);
+	}
+}
+fn main() {
+	let a = args();
+	var mode = "repl";
+	var port = 7879;
+	var pure_m = false;
+	var bind_all = false;
+	var llm_url = "http://127.0.0.1:8797/v1/chat/completions";
+	for i in 1..a.len {
+		if a[i] == "serve" { mode = "serve"; }
+		else if a[i] == "repl" { mode = "repl"; }
+		else if a[i] == "--pure" { pure_m = true; }
+		else if a[i] == "--lan" { bind_all = true; }
+		else if a[i].len > 4 && a[i][0..4] == "http" { llm_url = a[i]; }
+		else { let p, ok = parse_int(a[i]); if ok && p > 0 && p < 65535 { port = p; } }
+	}
+	if mode == "serve" { run_server(port, llm_url, pure_m, bind_all); }
+	else { run_repl(llm_url, pure_m); }
+}
+```

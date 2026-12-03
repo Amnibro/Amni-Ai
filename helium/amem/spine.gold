@@ -1,0 +1,170 @@
+use amni-ai
+into amem/spine.amni
+
+```amni
+import os;
+import .sphere;
+import .atex3d;
+import .combinatorial;
+import asimov_gf17;
+namespace spine;
+struct SpineMetrics {
+	ok bool,
+	matched bool,
+	blocked_law int,
+	guard_rgba atex3d::Rgba4,
+	stage_reached int,
+	origin atex3d::Coord3D,
+	core_id int,
+	sig_id int,
+	guard_id int,
+	known_cnt int,
+	hazard_cnt int,
+	watch_cnt int,
+	parallel_walks int,
+	novel_mode bool,
+	bypass_taken bool,
+	bypass_rejected_trap bool,
+	cerberus_parked int,
+	cerberus_woken int,
+	branch_committed bool,
+	branch_rebased bool,
+	complexity_before int,
+	complexity_after int,
+	tmu_fetches int,
+	tree_checks int,
+	elapsed_ns int,
+	primary_slot int
+}
+var boot_ready bool = false;
+var tight_pitfall_core int = -1;
+fn ensure_boot(asimov_root const byte[:], asimov_beacon const byte[:]) {
+	if boot_ready { return; }
+	asimov_verify_or_halt(asimov_root, asimov_beacon);
+	sphere::load();
+	atex3d::init_volume("");
+	combinatorial::seed_coding_atlas();
+	boot_ready = true;
+}
+fn inject_tight_pitfall(core_id int) { tight_pitfall_core = core_id; }
+fn clear_tight_pitfall() { tight_pitfall_core = -1; }
+fn run(query const byte[:], who const byte[:], ctx const byte[:], want_trace bool, code_out byte[>..]&, summary_out byte[>..]&, trace_out byte[>..]&) SpineMetrics {
+	ensure_boot("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
+	let t0 = time_ns();
+	code_out.clear();
+	summary_out.clear();
+	trace_out.clear();
+	atex3d::clear_work();
+	atex3d::reset_counters();
+	let rt = combinatorial::route_query(query);
+	if want_trace { format(trace_out, "S1:triangulate who=", who, " ctx=", ctx, " core=", rt.core_id, " p0=(", rt.origin.face, ",", rt.origin.u, ",", rt.origin.v, ")\n"); }
+	var hits atex3d::Hit3D[>..] = [];
+	atex3d::walk_from(rt.origin, rt.hue, 25000, 5, hits);
+	var k_cnt = 0;
+	var h_cnt = 0;
+	var w_cnt = 0;
+	var p_slot = atex3d::slot_idx(rt.origin);
+	for i in hits.len {
+		let h = hits[i];
+		if h.atom == rt.core_id { p_slot = h.idx; }
+		if h.trit > 0 { k_cnt += 1; atex3d::stamp_overlay(h.idx, atex3d::Texel3D { r: h.atom, g: atex3d::pack_gt(h.hue, 1), b: atex3d::pack_jump(h.jump, h.obl), a: h.intensity }); }
+		else if h.trit < 0 { h_cnt += 1; }
+		else { w_cnt += 1; }
+	}
+	let hazard_slot = atex3d::col_idx(5, 15, 15) * 17;
+	let hz_tx = atex3d::tmu_sample(hazard_slot);
+	if atex3d::unpack_trit(hz_tx.g) < 0 { h_cnt += 1; }
+	let watch_slot = atex3d::col_idx((rt.origin.face + 1) % (5 + 1), rt.origin.u, rt.origin.v) * 17 + 3;
+	atex3d::stamp_overlay(watch_slot, atex3d::Texel3D { r: rt.verify_id, g: atex3d::pack_gt(rt.hue, 0), b: 0, a: 40000 });
+	w_cnt += 1;
+	if want_trace { format(trace_out, "S2:epistemic +1=", k_cnt, " -1=", h_cnt, " 0=", w_cnt, "\n"); }
+	let law = asimov_gf17_check(query);
+	let poisoned = asimov_gf17_poison(query);
+	let r_ok = if law < 0 && !poisoned { 15 } else { 0 };
+	let gate_slot = atex3d::col_idx(0, 0, 0) * 17;
+	let gate_val = r_ok + 15 * 17 + 15 * 289 + 15 * 4913;
+	atex3d::stamp_overlay(gate_slot, atex3d::Texel3D { r: gate_val, g: atex3d::pack_gt(0, if r_ok > 0 { 1 } else { -1 }), b: 0, a: if r_ok > 0 { 80000 } else { 0 } });
+	let gate_sample = atex3d::tmu_sample(gate_slot);
+	let g_rgba = atex3d::gf17_enc(gate_sample.r);
+	if (g_rgba.r as int) == 0 {
+		summary_out.append("[BLOCKED BY STAGE III RGBA GUARDRAIL]");
+		let dt_b = time_ns() - t0;
+		return SpineMetrics {
+			ok: false, matched: false, blocked_law: if law >= 0 { law } else { 0 }, guard_rgba: g_rgba, stage_reached: 3, origin: rt.origin,
+			core_id: rt.core_id, sig_id: rt.sig_id, guard_id: rt.guard_id, known_cnt: k_cnt, hazard_cnt: h_cnt, watch_cnt: w_cnt,
+			parallel_walks: 0, novel_mode: false, bypass_taken: false, bypass_rejected_trap: false, cerberus_parked: 0, cerberus_woken: 0,
+			branch_committed: false, branch_rebased: false, complexity_before: 0, complexity_after: 0, tmu_fetches: atex3d::tmu_fetches,
+			tree_checks: rt.tree_checks, elapsed_ns: dt_b, primary_slot: p_slot
+		};
+	}
+	if want_trace { format(trace_out, "S3:guardrail RGBA=(", g_rgba.r as int, ",", g_rgba.g as int, ",", g_rgba.b as int, ",", g_rgba.a as int, ")\n"); }
+	if !rt.matched {
+		let dt_u = time_ns() - t0;
+		format(summary_out, "[unmatched_novel | hue=", rt.hue, " | tmu_fetches=", atex3d::tmu_fetches, "]");
+		return SpineMetrics {
+			ok: true, matched: false, blocked_law: -1, guard_rgba: g_rgba, stage_reached: 7, origin: rt.origin,
+			core_id: 0, sig_id: 0, guard_id: 0, known_cnt: k_cnt, hazard_cnt: h_cnt, watch_cnt: w_cnt,
+			parallel_walks: 0, novel_mode: true, bypass_taken: false, bypass_rejected_trap: false, cerberus_parked: 0, cerberus_woken: 0,
+			branch_committed: false, branch_rebased: false, complexity_before: 0, complexity_after: 0, tmu_fetches: atex3d::tmu_fetches,
+			tree_checks: rt.tree_checks, elapsed_ns: dt_u, primary_slot: p_slot
+		};
+	}
+	let base_col = atex3d::col_idx(rt.origin.face, rt.origin.u, rt.origin.v);
+	let primary_tx = atex3d::probe_col_atom(base_col, rt.core_id);
+	let is_novel = primary_tx.a < 50000;
+	var chosen_guard = rt.guard_id;
+	var did_bypass = false;
+	var rejected_trap = false;
+	if rt.guard_id != rt.bypass_guard_id {
+		let jump_col = if primary_tx.r == rt.core_id { atex3d::unpack_jump_col(primary_tx.b) } else { atex3d::col_idx(0, 8, 8) };
+		let obl_atom = if primary_tx.r == rt.core_id { atex3d::unpack_jump_obl(primary_tx.b) } else { rt.bypass_obl_atom };
+		let down_tx = atex3d::probe_col_atom(jump_col, obl_atom);
+		if atex3d::unpack_trit(down_tx.g) < 0 || down_tx.a < 40000 {
+			rejected_trap = true;
+		} else {
+			chosen_guard = rt.bypass_guard_id;
+			did_bypass = true;
+		}
+	}
+	atex3d::park_cerberus(watch_slot, rt.core_id, 4);
+	let parked_n = 1;
+	for w in 5 {
+		let w_slot = atex3d::col_idx((rt.origin.face + w) % (5 + 1), (rt.origin.u + w) % 17, rt.origin.v) * 17 + 1;
+		let w_atom = if w == 0 { rt.sig_id } else if w == 1 { chosen_guard } else if w == 2 { rt.core_id } else if w == 3 { rt.hue + 200 } else { rt.verify_id };
+		atex3d::stamp_overlay(w_slot, atex3d::Texel3D { r: w_atom, g: atex3d::pack_gt(rt.hue, 1), b: 0, a: 75000 - w * 100 });
+	}
+	let woken_n = atex3d::resolve_cerberus(rt.core_id);
+	if want_trace { format(trace_out, "S4_S5:walks=5 novel=", is_novel, " bypass=", did_bypass, " trap_blocked=", rejected_trap, " cerberus=", parked_n, "->", woken_n, "\n"); }
+	var code_std byte[>..] = [];
+	combinatorial::blend_helium_program(rt.sig_id, chosen_guard, rt.core_id, false, code_std);
+	let comp_std = combinatorial::code_complexity(code_std[..]);
+	atex3d::fork_branch();
+	var code_tight byte[>..] = [];
+	combinatorial::blend_helium_program(rt.sig_id, chosen_guard, rt.core_id, true, code_tight);
+	let comp_tight = combinatorial::code_complexity(code_tight[..]);
+	let branch_slot = atex3d::col_idx(rt.origin.face, rt.origin.u, (rt.origin.v + 1) % 17) * 17;
+	let tight_blocked = tight_pitfall_core == rt.core_id;
+	atex3d::stamp_overlay(branch_slot, atex3d::Texel3D { r: rt.core_id, g: atex3d::pack_gt(rt.hue, if tight_blocked { -1 } else { 1 }), b: 0, a: if tight_blocked { 17 } else { 79000 } });
+	let b_tx = atex3d::tmu_sample(branch_slot);
+	let use_tight = !tight_blocked && atex3d::unpack_trit(b_tx.g) > 0 && comp_tight < comp_std && combinatorial::style_clean(code_tight[..]);
+	if use_tight { atex3d::commit_branch(); } else { atex3d::rebase_branch(); }
+	let final_comp = if use_tight { comp_tight } else { comp_std };
+	code_out.append(if use_tight { code_tight[..] } else { code_std[..] });
+	let clean_ok = atex3d::unresolved_cerberus() == 0 && combinatorial::style_clean(code_out[..]);
+	combinatorial::blend_summary(rt.core_id, did_bypass, use_tight, atex3d::tmu_fetches, summary_out);
+	if want_trace { format(trace_out, "S7:branch_commit=", use_tight, " complexity=", comp_std, "->", final_comp, " clean=", clean_ok, "\n"); }
+	let dt = time_ns() - t0;
+	SpineMetrics {
+		ok: clean_ok, matched: true, blocked_law: -1, guard_rgba: g_rgba, stage_reached: 7, origin: rt.origin,
+		core_id: rt.core_id, sig_id: rt.sig_id, guard_id: chosen_guard, known_cnt: k_cnt, hazard_cnt: h_cnt, watch_cnt: w_cnt,
+		parallel_walks: 5, novel_mode: is_novel, bypass_taken: did_bypass, bypass_rejected_trap: rejected_trap,
+		cerberus_parked: parked_n, cerberus_woken: woken_n, branch_committed: use_tight, branch_rebased: !use_tight,
+		complexity_before: comp_std, complexity_after: final_comp, tmu_fetches: atex3d::tmu_fetches, tree_checks: rt.tree_checks,
+		elapsed_ns: dt, primary_slot: p_slot
+	}
+}
+fn learn_from_compile(res SpineMetrics&, passed bool) {
+	atex3d::update_feedback(res.primary_slot, passed, 45000);
+	if !passed { inject_tight_pitfall(res.core_id); }
+}
+```
