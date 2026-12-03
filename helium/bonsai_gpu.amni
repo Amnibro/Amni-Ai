@@ -140,92 +140,69 @@ gpu(64) fn k_q2_mv(n u32, out_rows u32, n_sb u32, woff u32, xoff u32, yoff u32, 
 		buf[yoff + row] = if add == 1 { buf[yoff + row] + acc } else { acc };
 	}
 }
-gpu(256) fn k_q2_mm16(n u32, out_rows u32, n_sb u32, ntok u32, woff u32, xoff u32, yoff u32, add u32, w const u32[:], buf f32[:]) {
-	var wg_x f32[2048] = [0.0; 2048];
+gpu(64) fn k_q2_mm16(n u32, out_rows u32, n_sb u32, ntok u32, woff u32, xoff u32, yoff u32, add u32, w const u32[:], buf f32[:]) {
+	var wg_w f32[1024] = [0.0; 1024];
+	var wg_x f32[1024] = [0.0; 1024];
 	let l = wg_lane(n);
 	let g = wg_group(n);
-	let rloc = l / 16;
-	let tid = l % 16;
-	let row = g * 16 + rloc;
+	let r0 = g * 64;
+	let tx = l % 8;
+	let ty = l / 8;
 	let in_dim = n_sb * 128;
-	let rbase = woff + row * n_sb * 9;
-	let xc = l % 128;
-	let xr = l / 128;
-	let ko = tid * 8;
-	let boff = if tid < 8 { 2 + tid * 2 } else { 4 + tid * 2 };
-	let bword = boff / 4;
-	let bsh = (boff % 4) * 8;
-	var a0 f32 = 0.0; var a1 f32 = 0.0; var a2 f32 = 0.0; var a3 f32 = 0.0;
-	var a4 f32 = 0.0; var a5 f32 = 0.0; var a6 f32 = 0.0; var a7 f32 = 0.0;
-	var a8 f32 = 0.0; var a9 f32 = 0.0; var a10 f32 = 0.0; var a11 f32 = 0.0;
-	var a12 f32 = 0.0; var a13 f32 = 0.0; var a14 f32 = 0.0; var a15 f32 = 0.0;
+	let rl = r0 + l;
+	let rbase = woff + rl * n_sb * 9;
+	var acc f32[64] = [0.0; 64];
+	var av f32[8] = [0.0; 8];
 	var sb u32 = 0;
 	while sb < n_sb {
-		let sb_off = sb * 128 + xc;
-		var tp u32 = 0;
-		while tp < 8 {
-			let tok = tp * 2 + xr;
-			wg_x[tok * 128 + xc] = if tok < ntok { buf[xoff + tok * in_dim + sb_off] } else { 0.0 };
-			tp += 1;
+		let u = rbase + sb * 9;
+		let d0 = if rl < out_rows { f16_lo(w[u]) } else { 0.0 };
+		let d1 = if rl < out_rows { f16_hi(w[u + 4]) } else { 0.0 };
+		var ks u32 = 0;
+		while ks < 8 {
+			if rl < out_rows {
+				let d = if ks < 4 { d0 } else { d1 };
+				let p = if ks < 4 { (w[u + ks] >> 16) | ((w[u + ks + 1] & 0xFFFF) << 16) } else { w[u + 1 + ks] };
+				let wo = l * 16;
+				var j u32 = 0;
+				while j < 16 {
+					wg_w[wo + j] = ((((p >> (j * 2)) & 3) as i32 - 1) as f32) * d;
+					j += 1;
+				}
+			}
+			let k0 = sb * 128 + ks * 16;
+			var q u32 = 0;
+			while q < 16 {
+				let e = q * 64 + l;
+				let tt = e / 16;
+				let kk = e % 16;
+				wg_x[kk * 64 + tt] = if tt < ntok { buf[xoff + tt * in_dim + k0 + kk] } else { 0.0 };
+				q += 1;
+			}
+			wg_barrier();
+			for kk in 16 {
+				for i in 8 { av[i] = wg_w[(ty + 8 * i) * 16 + kk]; }
+				for j in 8 {
+					let bv = wg_x[kk * 64 + tx + 8 * j];
+					for i in 8 { acc[i * 8 + j] += av[i] * bv; }
+				}
+			}
+			wg_barrier();
+			ks += 1;
 		}
-		wg_barrier();
-		if row < out_rows {
-			let u = rbase + sb * 9;
-			let d = if tid < 8 { f16_lo(w[u]) } else { f16_hi(w[u + 4]) };
-			let q16 = (w[u + bword] >> bsh) & 0xFFFF;
-			let w0 = (((q16 & 3) as i32 - 1) as f32) * d;
-			let w1 = ((((q16 >> 2) & 3) as i32 - 1) as f32) * d;
-			let w2 = ((((q16 >> 4) & 3) as i32 - 1) as f32) * d;
-			let w3 = ((((q16 >> 6) & 3) as i32 - 1) as f32) * d;
-			let w4 = ((((q16 >> 8) & 3) as i32 - 1) as f32) * d;
-			let w5 = ((((q16 >> 10) & 3) as i32 - 1) as f32) * d;
-			let w6 = ((((q16 >> 12) & 3) as i32 - 1) as f32) * d;
-			let w7 = ((((q16 >> 14) & 3) as i32 - 1) as f32) * d;
-			a0 += w0 * wg_x[ko] + w1 * wg_x[ko + 1] + w2 * wg_x[ko + 2] + w3 * wg_x[ko + 3] + w4 * wg_x[ko + 4] + w5 * wg_x[ko + 5] + w6 * wg_x[ko + 6] + w7 * wg_x[ko + 7];
-			if ntok > 1 { let o = 128 + ko; a1 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 2 { let o = 256 + ko; a2 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 3 { let o = 384 + ko; a3 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 4 { let o = 512 + ko; a4 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 5 { let o = 640 + ko; a5 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 6 { let o = 768 + ko; a6 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 7 { let o = 896 + ko; a7 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 8 { let o = 1024 + ko; a8 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 9 { let o = 1152 + ko; a9 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 10 { let o = 1280 + ko; a10 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 11 { let o = 1408 + ko; a11 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 12 { let o = 1536 + ko; a12 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 13 { let o = 1664 + ko; a13 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 14 { let o = 1792 + ko; a14 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-			if ntok > 15 { let o = 1920 + ko; a15 += w0 * wg_x[o] + w1 * wg_x[o + 1] + w2 * wg_x[o + 2] + w3 * wg_x[o + 3] + w4 * wg_x[o + 4] + w5 * wg_x[o + 5] + w6 * wg_x[o + 6] + w7 * wg_x[o + 7]; }
-		}
-		wg_barrier();
 		sb += 1;
 	}
-	var sh u32 = 8;
-	while sh >= 1 {
-		a0 += wg_shfl_xor(a0, sh); a1 += wg_shfl_xor(a1, sh); a2 += wg_shfl_xor(a2, sh); a3 += wg_shfl_xor(a3, sh);
-		a4 += wg_shfl_xor(a4, sh); a5 += wg_shfl_xor(a5, sh); a6 += wg_shfl_xor(a6, sh); a7 += wg_shfl_xor(a7, sh);
-		a8 += wg_shfl_xor(a8, sh); a9 += wg_shfl_xor(a9, sh); a10 += wg_shfl_xor(a10, sh); a11 += wg_shfl_xor(a11, sh);
-		a12 += wg_shfl_xor(a12, sh); a13 += wg_shfl_xor(a13, sh); a14 += wg_shfl_xor(a14, sh); a15 += wg_shfl_xor(a15, sh);
-		sh = sh / 2;
-	}
-	if tid == 0 && row < out_rows {
-		if ntok > 0 { let yo = yoff + row; buf[yo] = if add == 1 { buf[yo] + a0 } else { a0 }; }
-		if ntok > 1 { let yo = yoff + 1 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a1 } else { a1 }; }
-		if ntok > 2 { let yo = yoff + 2 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a2 } else { a2 }; }
-		if ntok > 3 { let yo = yoff + 3 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a3 } else { a3 }; }
-		if ntok > 4 { let yo = yoff + 4 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a4 } else { a4 }; }
-		if ntok > 5 { let yo = yoff + 5 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a5 } else { a5 }; }
-		if ntok > 6 { let yo = yoff + 6 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a6 } else { a6 }; }
-		if ntok > 7 { let yo = yoff + 7 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a7 } else { a7 }; }
-		if ntok > 8 { let yo = yoff + 8 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a8 } else { a8 }; }
-		if ntok > 9 { let yo = yoff + 9 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a9 } else { a9 }; }
-		if ntok > 10 { let yo = yoff + 10 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a10 } else { a10 }; }
-		if ntok > 11 { let yo = yoff + 11 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a11 } else { a11 }; }
-		if ntok > 12 { let yo = yoff + 12 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a12 } else { a12 }; }
-		if ntok > 13 { let yo = yoff + 13 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a13 } else { a13 }; }
-		if ntok > 14 { let yo = yoff + 14 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a14 } else { a14 }; }
-		if ntok > 15 { let yo = yoff + 15 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + a15 } else { a15 }; }
+	for i in 8 {
+		let gr = r0 + ty + 8 * i;
+		if gr < out_rows {
+			for j in 8 {
+				let gt = tx + 8 * j;
+				if gt < ntok {
+					let yo = yoff + gt * out_rows + gr;
+					buf[yo] = if add == 1 { buf[yo] + acc[i * 8 + j] } else { acc[i * 8 + j] };
+				}
+			}
+		}
 	}
 }
 gpu(64) fn k_f32_mv(n u32, out_rows u32, in_dim u32, ntok u32, woff u32, xoff u32, yoff u32, fw const f32[:], buf f32[:]) {
@@ -311,6 +288,69 @@ gpu(64) fn k_lora_b(n u32, out_rows u32, rank_pairs u32, ntok u32, scale f32, bo
 		}
 		let yo = yoff + tb * out_rows + row;
 		buf[yo] = buf[yo] + scale * s;
+	}
+}
+gpu(64) fn k_lora_b_mm(n u32, out_rows u32, rank_pairs u32, ntok u32, scale f32, boff u32, toff u32, yoff u32, lw const u32[:], buf f32[:]) {
+	var wg_w f32[1024] = [0.0; 1024];
+	var wg_x f32[1024] = [0.0; 1024];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let r0 = g * 64;
+	let tx = l % 8;
+	let ty = l / 8;
+	let rdim = rank_pairs * 2;
+	let rl = r0 + l;
+	let rbase = boff + rl * rank_pairs;
+	var acc f32[64] = [0.0; 64];
+	var av f32[8] = [0.0; 8];
+	var k0 u32 = 0;
+	while k0 < rdim {
+		if rl < out_rows {
+			let p0 = k0 / 2;
+			let wo = l * 16;
+			var p u32 = 0;
+			while p < 8 {
+				if p0 + p < rank_pairs {
+					let pk = lw[rbase + p0 + p];
+					wg_w[wo + p * 2] = f16_lo(pk);
+					wg_w[wo + p * 2 + 1] = f16_hi(pk);
+				} else {
+					wg_w[wo + p * 2] = 0.0;
+					wg_w[wo + p * 2 + 1] = 0.0;
+				}
+				p += 1;
+			}
+		}
+		var q u32 = 0;
+		while q < 16 {
+			let e = q * 64 + l;
+			let tt = e / 16;
+			let kk = e % 16;
+			wg_x[kk * 64 + tt] = if tt < ntok && k0 + kk < rdim { buf[toff + tt * rdim + k0 + kk] } else { 0.0 };
+			q += 1;
+		}
+		wg_barrier();
+		for kk in 16 {
+			for i in 8 { av[i] = wg_w[(ty + 8 * i) * 16 + kk]; }
+			for j in 8 {
+				let bv = wg_x[kk * 64 + tx + 8 * j];
+				for i in 8 { acc[i * 8 + j] += av[i] * bv; }
+			}
+		}
+		wg_barrier();
+		k0 += 16;
+	}
+	for i in 8 {
+		let gr = r0 + ty + 8 * i;
+		if gr < out_rows {
+			for j in 8 {
+				let gt = tx + 8 * j;
+				if gt < ntok {
+					let yo = yoff + gt * out_rows + gr;
+					buf[yo] = buf[yo] + scale * acc[i * 8 + j];
+				}
+			}
+		}
 	}
 }
 gpu(256) fn k_rmsnorm(n u32, dim u32, in_stride u32, out_stride u32, eps f32, xoff u32, woff u32, yoff u32, buf f32[:], fw const f32[:]) {
@@ -561,24 +601,24 @@ struct Engine {
 	pin_sstate f32[>..][2] = [[], []]
 }
 const OFF_X u32 = 0;
-const OFF_NORM u32 = 131072;
-const OFF_ROT u32 = 262144;
-const OFF_QFULL u32 = 557056;
-const OFF_Q u32 = 753664;
-const OFF_K u32 = 851968;
-const OFF_V u32 = 868352;
-const OFF_Z u32 = 884736;
-const OFF_QKV u32 = 983040;
-const OFF_CONV u32 = 1163264;
-const OFF_ALPHA u32 = 1343488;
-const OFF_BETA u32 = 1345536;
-const OFF_GATE u32 = 1347584;
-const OFF_AOUT u32 = 1349632;
-const OFF_FGATE u32 = 1447936;
-const OFF_FUP u32 = 1742848;
-const OFF_LORA u32 = 2037760;
-const OFF_PT u32 = 2048000;
-const OFF_LOGITS u32 = 8500000;
+const OFF_NORM u32 = 327680;
+const OFF_ROT u32 = 655360;
+const OFF_QFULL u32 = 1769472;
+const OFF_Q u32 = 2555904;
+const OFF_K u32 = 2949120;
+const OFF_V u32 = 3014656;
+const OFF_Z u32 = 3080192;
+const OFF_QKV u32 = 3473408;
+const OFF_CONV u32 = 4128768;
+const OFF_ALPHA u32 = 4784128;
+const OFF_BETA u32 = 4787200;
+const OFF_GATE u32 = 4790272;
+const OFF_AOUT u32 = 4793344;
+const OFF_FGATE u32 = 5186560;
+const OFF_FUP u32 = 6300672;
+const OFF_LORA u32 = 7414784;
+const OFF_PT u32 = 7424000;
+const OFF_LOGITS u32 = 10600000;
 fn push_f32_bytes(dst f32[>..]&, src_ptr uint, n_floats int) u32 {
 	while (dst.len % 16) != 0 { dst.push(0.0); }
 	let off = dst.len as u32;
@@ -741,7 +781,7 @@ fn dispatch_q2(e Engine&, wr WeightRef&, ntok int, x_used u32, yoff u32, add u32
 		else { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[5][..], e.act[..]); }
 	} else {
 		let nt = ntok as u32;
-		let thr_mm = (((wr.out_dim + 15) / 16) * 256) as u32;
+		let thr_mm = (((wr.out_dim + 63) / 64) * 64) as u32;
 		if wr.slab == 0 { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[0][..], e.act[..]); }
 		else if wr.slab == 1 { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[1][..], e.act[..]); }
 		else if wr.slab == 2 { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[2][..], e.act[..]); }
@@ -764,7 +804,12 @@ fn linear_mm_n(e Engine&, wr WeightRef&, ntok int, x_primal u32, x_rot_ready boo
 	if wr.lora_rank > 0 && e.lora_scale > 0.0 {
 		let r = wr.lora_rank as u32;
 		k_lora_a_run(nt * (((r + 3) / 4) * 64), r, (wr.in_dim / 2) as u32, nt, wr.lora_a, x_primal, OFF_LORA, e.lw[..], e.act[..]);
-		k_lora_b_run(nt * ((((wr.out_dim + 63) / 64) * 64) as u32), wr.out_dim as u32, r / 2, nt, e.lora_scale, wr.lora_b, OFF_LORA, yoff, e.lw[..], e.act[..]);
+		let ob_thr = (((wr.out_dim + 63) / 64) * 64) as u32;
+		if ntok == 1 {
+			k_lora_b_run(ob_thr, wr.out_dim as u32, r / 2, nt, e.lora_scale, wr.lora_b, OFF_LORA, yoff, e.lw[..], e.act[..]);
+		} else {
+			k_lora_b_mm_run(ob_thr, wr.out_dim as u32, r / 2, nt, e.lora_scale, wr.lora_b, OFF_LORA, yoff, e.lw[..], e.act[..]);
+		}
 	}
 }
 fn forward_batch(e Engine&, slot int, ids const i32[:], pos0 int, want_logits bool) {
@@ -911,7 +956,7 @@ fn eval_tokens(e Engine&, slot int, ids const i32[:], use_cache bool, want_logit
 	var p = common;
 	while p < ids.len {
 		let rem = ids.len - p;
-		let bsz = if rem >= 16 { 16 } else { rem };
+		let bsz = if rem >= 64 { 64 } else { rem };
 		let is_last = want_logits && (p + bsz == ids.len);
 		forward_batch(e, s, ids[p..p + bsz], p, is_last);
 		p += bsz;
