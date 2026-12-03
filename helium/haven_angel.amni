@@ -460,20 +460,291 @@ fn web_search_ddg(q const byte[:], out byte[>..]&) bool {
 	strip_html(res.body, out);
 	out.len > 60
 }
+fn safe_rel_path(p const byte[:]) bool {
+	let s = trim(p);
+	if s.len == 0 || s.len > 180 { return false; }
+	if s[0] == '/' || s[0] == '~' || s[0] == '.' { return false; }
+	if contains(s, "..") || contains(s, "\\") || contains(s, "\n") || contains(s, "\r") || contains(s, "'") || contains(s, "\"") { return false; }
+	for c in s { if c < 32 || c == 127 { return false; } }
+	true
+}
+fn github_repo_slug(u const byte[:], slug byte[>..]&) bool {
+	let pref = "https://github.com/";
+	if u.len <= pref.len || !contains_ci(u[..pref.len], pref) { return false; }
+	var r = u[pref.len..];
+	while r.len > 0 && r[r.len - 1] == '/' { r = r[..r.len - 1]; }
+	var slashes = 0;
+	for c in r { if c == '/' { slashes++; } }
+	if slashes != 1 { return false; }
+	slug.clear(); slug.append(r);
+	true
+}
+fn filter_grep_lines(body const byte[:], kw const byte[:], out byte[>..]&) {
+	var lines byte[>..][>..] = [];
+	var i = 0;
+	while i < body.len {
+		var j = i;
+		while j < body.len && body[j] != '\n' { j++; }
+		let ln = lines.push([]); ln.append(body[i..j]);
+		i = j + 1;
+	}
+	var matched = 0;
+	var last_p = -1;
+	for idx in lines.len {
+		if contains_ci(lines[idx][..], kw) {
+			let lo = if idx > 1 { idx - 1 } else { 0 };
+			let hi = if idx + 2 < lines.len { idx + 2 } else { lines.len - 1 };
+			if last_p >= 0 && lo > last_p + 1 { out.append("...\n"); }
+			var k = if lo > last_p { lo } else { last_p + 1 };
+			while k <= hi {
+				format(out, k + 1, ": ", lines[k][..], "\n");
+				last_p = k;
+				k++;
+			}
+			matched++;
+			if out.len > 3600 { break; }
+		}
+	}
+	if matched == 0 { format(out, "(no lines matching '", kw, "' in ", lines.len, " lines)\n"); }
+}
+fn py_sandbox_run(code const byte[:], is_expr bool, out byte[>..]&) bool {
+	var src byte[>..] = []; strip_code_fences(code, src);
+	let sc = trim(src[..]);
+	if sc.len == 0 { out.append("error: empty code/expression"); return false; }
+	let tmp = str("/tmp/amni-py-", time_ns());
+	make_dir(tmp);
+	let ufile = str(tmp, "/user.py");
+	let rfile = str(tmp, "/runner.py");
+	let ofile = str(tmp, "/out.txt");
+	write_file(ufile, sc);
+	var runner byte[>..] = [];
+	runner.append("import ast, io, sys, math, statistics, json, csv, re, datetime, itertools, collections, fractions, decimal, functools, operator, string, heapq, bisect, random\n");
+	runner.append("ALLOWED={'math','statistics','json','csv','re','datetime','itertools','collections','fractions','decimal','functools','operator','string','heapq','bisect','random','sympy','numpy'}\n");
+	runner.append("BAD_ATTR={'__subclasses__','__globals__','__builtins__','__class__','__bases__','__mro__','__code__','__import__','__loader__','__spec__','__dict__','__closure__','gi_frame','cr_frame','f_globals','f_builtins','f_locals'}\n");
+	runner.append("src=open(sys.argv[1],'r',encoding='utf-8').read()\n");
+	runner.append("mode='eval' if sys.argv[2]=='1' else 'exec'\n");
+	runner.append("try:\n tree=ast.parse(src,mode=mode)\nexcept SyntaxError as e:\n print(f'SyntaxError: {e}'); sys.exit(2)\n");
+	runner.append("for node in ast.walk(tree):\n");
+	runner.append(" if isinstance(node,ast.Import):\n  for a in node.names:\n   if a.name.split('.')[0] not in ALLOWED: print(f'SandboxError: import {a.name} not allowed'); sys.exit(3)\n");
+	runner.append(" elif isinstance(node,ast.ImportFrom):\n  if not node.module or node.module.split('.')[0] not in ALLOWED: print(f'SandboxError: import {node.module} not allowed'); sys.exit(3)\n");
+	runner.append(" elif isinstance(node,ast.Attribute) and node.attr in BAD_ATTR: print(f'SandboxError: attribute {node.attr} blocked'); sys.exit(3)\n");
+	runner.append(" elif isinstance(node,ast.Name) and node.id in BAD_ATTR: print(f'SandboxError: name {node.id} blocked'); sys.exit(3)\n");
+	runner.append("def safe_import(name,globals=None,locals=None,fromlist=(),level=0):\n");
+	runner.append(" if name.split('.')[0] not in ALLOWED: raise ImportError(f'blocked: {name}')\n");
+	runner.append(" return __import__(name,globals,locals,fromlist,level)\n");
+	runner.append("SB={'__import__':safe_import,'abs':abs,'all':all,'any':any,'bin':bin,'bool':bool,'chr':chr,'complex':complex,'dict':dict,'divmod':divmod,'enumerate':enumerate,'filter':filter,'float':float,'format':format,'frozenset':frozenset,'hex':hex,'int':int,'isinstance':isinstance,'len':len,'list':list,'map':map,'max':max,'min':min,'oct':oct,'ord':ord,'pow':pow,'print':print,'range':range,'repr':repr,'reversed':reversed,'round':round,'set':set,'slice':slice,'sorted':sorted,'str':str,'sum':sum,'tuple':tuple,'type':type,'zip':zip}\n");
+	runner.append("env={'__builtins__':SB,'math':math,'statistics':statistics,'json':json,'csv':csv,'re':re,'datetime':datetime,'itertools':itertools,'collections':collections,'Counter':collections.Counter,'defaultdict':collections.defaultdict,'Fraction':fractions.Fraction,'Decimal':decimal.Decimal,'mean':statistics.mean,'median':statistics.median,'stdev':statistics.stdev,'pstdev':statistics.pstdev,'sqrt':math.sqrt,'log':math.log,'log2':math.log2,'log10':math.log10,'exp':math.exp,'sin':math.sin,'cos':math.cos,'tan':math.tan,'pi':math.pi,'e':math.e,'comb':math.comb,'perm':math.perm,'factorial':math.factorial,'gcd':math.gcd,'lcm':math.lcm,'ceil':math.ceil,'floor':math.floor}\n");
+	runner.append("buf=io.StringIO(); old=sys.stdout; sys.stdout=buf\n");
+	runner.append("try:\n");
+	runner.append(" if mode=='eval':\n  val=eval(compile(tree,'<expr>','eval'),env,env)\n  print(repr(val) if isinstance(val,str) else val)\n");
+	runner.append(" else:\n  exec(compile(tree,'<code>','exec'),env,env)\n");
+	runner.append("except Exception as ex:\n sys.stdout=old; print(f'{type(ex).__name__}: {ex}'); sys.exit(4)\n");
+	runner.append("sys.stdout=old; s=buf.getvalue().strip()\n");
+	runner.append("print(s if s else '(ok, no stdout)')\n");
+	write_file(rfile, runner[..]);
+	let t0 = time_ns();
+	let rc = run_command(str("timeout 3 python3 -I '", rfile, "' '", ufile, "' ", if is_expr { "1" } else { "0" }, " >'", ofile, "' 2>&1"));
+	let ms = (time_ns() - t0) / 1000000;
+	var ob byte[>..] = []; read_file(ofile, ob);
+	run_command(str("rm -rf '", tmp, "'"));
+	let body = trim(ob[..]);
+	if rc == 0 {
+		format(out, "ok (", ms, " ms):\n", cut(body, 2200));
+		return true;
+	}
+	format(out, "error (exit=", rc, ", ", ms, " ms): ", cut(body, 600));
+	false
+}
+fn ws_dir(pdir const byte[:], out byte[>..]&) {
+	out.clear(); out.append(pdir); out.append("/workspace");
+	make_dir(out[..]);
+}
 fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir const byte[:], out byte[>..]&) {
-	if eq_ci(tool, "web_search") {
+	if eq_ci(tool, "execute_code") {
+		let _ = py_sandbox_run(arg, false, out);
+	} else if eq_ci(tool, "eval_expression") {
+		let _ = py_sandbox_run(arg, true, out);
+	} else if eq_ci(tool, "web_search") {
 		if !web_search_ddg(arg, out) { out.append("No web search results returned."); }
 	} else if eq_ci(tool, "web_fetch") {
+		var u_clean byte[>..] = []; var grep_kw byte[>..] = [];
+		let gp = at_of(arg, "#grep=");
+		if gp > 0 { u_clean.append(arg[..gp]); grep_kw.append(trim(arg[gp + 6..])); }
+		else { u_clean.append(trim(arg)); }
+		var slug byte[>..] = [];
+		if github_repo_slug(u_clean[..], slug) {
+			var rurl byte[>..] = []; format(rurl, "https://raw.githubusercontent.com/", slug, "/main/README.md");
+			var hres = net::http_fetch("GET", rurl, "User-Agent: Amni-AI-Helium/1.0\r\n", "", 10000);
+			if hres.status != 200 {
+				rurl.clear(); format(rurl, "https://raw.githubusercontent.com/", slug, "/master/README.md");
+				hres = net::http_fetch("GET", rurl, "User-Agent: Amni-AI-Helium/1.0\r\n", "", 10000);
+			}
+			var turl byte[>..] = []; format(turl, "https://api.github.com/repos/", slug, "/git/trees/HEAD?recursive=1");
+			let tres = net::http_fetch("GET", turl, "User-Agent: Amni-AI-Helium/1.0\r\nAccept: application/vnd.github+json\r\n", "", 10000);
+			format(out, "GITHUB REPO: ", slug, "\n");
+			if tres.status == 200 && tres.body.len > 0 {
+				out.append("FILES (use web_fetch with https://github.com/"); out.append(slug); out.append("/blob/HEAD/<path> or append #grep=keyword):\n");
+				var d = json::Doc{}; let root, err = json::parse(tres.body, d);
+				if err.len == 0 && root >= 0 {
+					let tree = json::member(d, root, "tree");
+					let cnt = json::count(d, tree);
+					var shown = 0;
+					for ti in cnt {
+						let el = json::element(d, tree, ti);
+						let tp, okt = json::as_string(d, json::member(d, el, "type"));
+						let fp, okp = json::as_string(d, json::member(d, el, "path"));
+						if okt && okp && tp == "blob" {
+							out.append("  "); out.append(fp); out.push('\n');
+							shown++;
+							if shown >= 60 { out.append("  ...(more files)\n"); break; }
+						}
+					}
+				}
+			}
+			if hres.status == 200 && hres.body.len > 0 {
+				out.append("\nREADME:\n");
+				if grep_kw.len > 0 { filter_grep_lines(hres.body, grep_kw[..], out); }
+				else { let lim = if hres.body.len > 1400 { 1400 } else { hres.body.len }; out.append(hres.body[..lim]); }
+			}
+			return;
+		}
 		var furl byte[>..] = [];
-		if !github_to_raw(arg, furl) { furl.append(arg); }
-		let hres = net::http_fetch("GET", furl, "User-Agent: Amni-AI-Helium/1.0\r\n", "", 12000);
+		if !github_to_raw(u_clean[..], furl) { furl.append(u_clean[..]); }
+		var hres = net::http_fetch("GET", furl, "User-Agent: Amni-AI-Helium/1.0\r\n", "", 12000);
+		if hres.status == 404 && contains_ci(furl[..], "raw.githubusercontent.com") && contains(furl[..], "/main/") {
+			var alt byte[>..] = [];
+			let mp = at_of(furl[..], "/main/");
+			alt.append(furl[..mp]); alt.append("/master/"); alt.append(furl[mp + 6..]);
+			furl.clear(); furl.append(alt[..]);
+			hres = net::http_fetch("GET", furl, "User-Agent: Amni-AI-Helium/1.0\r\n", "", 12000);
+		}
 		if hres.status == 200 && hres.body.len > 0 {
-			let lim = if hres.body.len > 2600 { 2600 } else { hres.body.len };
-			if contains_ci(furl, "raw.githubusercontent.com") { out.append(hres.body[..lim]); }
-			else { strip_html(hres.body, out); }
+			if grep_kw.len > 0 {
+				filter_grep_lines(hres.body, grep_kw[..], out);
+			} else if contains_ci(furl[..], "raw.githubusercontent.com") {
+				let lim = if hres.body.len > 3800 { 3800 } else { hres.body.len };
+				out.append(hres.body[..lim]);
+			} else {
+				strip_html(hres.body, out);
+			}
 		} else {
 			out.append("Fetch failed HTTP "); out.append(str(hres.status));
 		}
+	} else if eq_ci(tool, "read_file") {
+		var p_part byte[>..] = []; var l0 = 0; var l1 = 0;
+		let cp = at_of(arg, ":");
+		if cp > 0 {
+			p_part.append(trim(arg[..cp]));
+			let rng = trim(arg[cp + 1..]);
+			let dp = at_of(rng, "-");
+			if dp > 0 {
+				let a0, ok0 = parse_int(rng[..dp]); let a1, ok1 = parse_int(rng[dp + 1..]);
+				if ok0 && ok1 && a0 > 0 && a1 >= a0 { l0 = a0; l1 = a1; }
+			}
+		} else {
+			p_part.append(trim(arg));
+		}
+		if !safe_rel_path(p_part[..]) { out.append("read_file refused: path must be a relative filename inside your scratch workspace (no /, .., or ~)."); return; }
+		var wd byte[>..] = []; ws_dir(pdir, wd);
+		let full = str(wd, "/", p_part);
+		var raw byte[>..] = [];
+		if !read_file(full, raw) { out.append("read_file error: file not found in workspace."); return; }
+		if l0 > 0 && l1 >= l0 {
+			var ln = 1; var i = 0;
+			while i < raw.len {
+				var j = i;
+				while j < raw.len && raw[j] != '\n' { j++; }
+				if ln >= l0 && ln <= l1 { format(out, ln, ": ", raw[i..j], "\n"); }
+				ln++; i = j + 1;
+				if out.len > 3600 { break; }
+			}
+		} else {
+			let lim = if raw.len > 3600 { 3600 } else { raw.len };
+			out.append(raw[..lim]);
+		}
+	} else if eq_ci(tool, "write_file") {
+		let nl = at_of(arg, "\n");
+		if nl <= 0 { out.append("write_file error: format must be 'filename\\ncontent'."); return; }
+		let rel = trim(arg[..nl]);
+		if !safe_rel_path(rel) { out.append("write_file refused: filename must be a safe relative path inside workspace."); return; }
+		var wd byte[>..] = []; ws_dir(pdir, wd);
+		let full = str(wd, "/", rel);
+		let body = arg[nl + 1..];
+		if body.len > 65536 { out.append("write_file refused: content exceeds 64 KB limit."); return; }
+		if write_file(full, body) { format(out, "ok: wrote ", body.len, " bytes to workspace/", rel); }
+		else { out.append("write_file error: could not write file."); }
+	} else if eq_ci(tool, "list_directory") {
+		let sub = trim(arg);
+		var wd byte[>..] = []; ws_dir(pdir, wd);
+		var target byte[>..] = []; target.append(wd[..]);
+		if sub.len > 0 && sub != "." {
+			if !safe_rel_path(sub) { out.append("list_directory refused: unsafe relative path."); return; }
+			target.push('/'); target.append(sub);
+		}
+		let tmp = str("/tmp/amni-ls-", time_ns(), ".txt");
+		let _ = run_command(str("ls -la '", target, "' 2>&1 | head -n 60 >'", tmp, "'"));
+		var ob byte[>..] = []; read_file(tmp, ob);
+		run_command(str("rm -f '", tmp, "'"));
+		out.append(if ob.len > 0 { trim(ob[..]) } else { "(empty workspace)" });
+	} else if eq_ci(tool, "search_files") {
+		let q = trim(arg);
+		if q.len == 0 || contains(q, "'") || contains(q, "\n") { out.append("search_files error: invalid query."); return; }
+		var wd byte[>..] = []; ws_dir(pdir, wd);
+		let tmp = str("/tmp/amni-sf-", time_ns(), ".txt");
+		let _ = run_command(str("grep -rn -i -F -- '", q, "' '", wd, "' 2>/dev/null | head -n 40 >'", tmp, "'"));
+		var ob byte[>..] = []; read_file(tmp, ob);
+		run_command(str("rm -f '", tmp, "'"));
+		if ob.len == 0 { out.append("No matches in workspace."); }
+		else {
+			var red byte[>..] = []; redact_ci(ob[..], wd[..], "workspace", red);
+			out.append(cut(trim(red[..]), 2200));
+		}
+	} else if eq_ci(tool, "session_set") {
+		let eq = at_of(arg, "=");
+		if eq <= 0 { out.append("session_set error: use key=value."); return; }
+		let k = trim(arg[..eq]); let v = trim(arg[eq + 1..]);
+		if k.len == 0 || k.len > 64 || contains(k, "\t") || contains(k, "\n") || contains(v, "\n") { out.append("session_set error: invalid key or value."); return; }
+		var wd byte[>..] = []; ws_dir(pdir, wd);
+		let sf = str(wd, "/.session.tsv");
+		var raw byte[>..] = []; read_file(sf, raw);
+		var nxt byte[>..] = [];
+		var i = 0;
+		while i < raw.len {
+			var j = i;
+			while j < raw.len && raw[j] != '\n' { j++; }
+			let ln = raw[i..j];
+			let tb = at_of(ln, "\t");
+			if tb > 0 && !eq_ci(ln[..tb], k) { nxt.append(ln); nxt.push('\n'); }
+			i = j + 1;
+		}
+		format(nxt, k, "\t", cut(v, 500), "\n");
+		write_file(sf, nxt[..]);
+		format(out, "ok: session[", k, "] saved.");
+	} else if eq_ci(tool, "session_get") {
+		let k = trim(arg);
+		var wd byte[>..] = []; ws_dir(pdir, wd);
+		let sf = str(wd, "/.session.tsv");
+		var raw byte[>..] = [];
+		if !read_file(sf, raw) || raw.len == 0 { out.append("(session empty)"); return; }
+		if k.len == 0 { out.append(cut(trim(raw[..]), 2000)); return; }
+		var i = 0;
+		while i < raw.len {
+			var j = i;
+			while j < raw.len && raw[j] != '\n' { j++; }
+			let ln = raw[i..j];
+			let tb = at_of(ln, "\t");
+			if tb > 0 && eq_ci(ln[..tb], k) { out.append(ln[tb + 1..]); return; }
+			i = j + 1;
+		}
+		format(out, "(session key '", k, "' not set)");
+	} else if eq_ci(tool, "get_time") {
+		let tmp = str("/tmp/amni-dt-", time_ns(), ".txt");
+		let _ = run_command(str("echo \"UTC: $(date -u '+%Y-%m-%d %H:%M:%S %Z (%A)') | Local: $(date '+%Y-%m-%d %H:%M:%S %Z (%A)')\" >'", tmp, "'"));
+		var ob byte[>..] = []; read_file(tmp, ob);
+		run_command(str("rm -f '", tmp, "'"));
+		out.append(trim(ob[..]));
+	} else if eq_ci(tool, "list_tools") {
+		out.append("Available tools:\n- execute_code(code): sandboxed Python 3 (math, statistics, collections, json, csv, re, fractions)\n- eval_expression(expression): 1-line safe Python math/stats/Counter evaluator\n- hc_run(code): compile & run sandboxed Helium (.he/.amni) code\n- web_search(query): live web search\n- web_fetch(url): fetch web page, GitHub repo (README + file tree), or raw file (#grep=kw supported)\n- read_file(path[:start-end]), write_file(filename\\ncontent), list_directory(path), search_files(query): sandboxed scratch workspace\n- session_set(key=value), session_get(key): session key-value scratchpad\n- tier0_recall(keywords), remember(fact): permanent memory\n- get_time(timezone), self_info(), haven_kb(topic), list_tools()");
 	} else if eq_ci(tool, "haven_kb") {
 		read_file("/home/anmire/ai/Amni-Ai-bonsai/amni/serve/kb/haven_selfhost.md", out);
 		let sres = net::http_fetch("GET", "https://raw.githubusercontent.com/ancsemi/Haven/main/start.sh", "User-Agent: Amni-AI-Helium/1.0\r\n", "", 10000);
@@ -559,8 +830,33 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 		format(out, "hc build PASS | run exit=", rc_r, " | elapsed_ms=", ms, "\nstdout:\n", cut(trim(ob[..]), 1200));
 		run_command(str("rm -rf '", tmp, "'"));
 	} else {
-		out.append("Unknown tool: "); out.append(tool); out.append(". Tools: web_search, web_fetch, haven_kb, tier0_recall, self_info, hc_run, act, remember.");
+		out.append("Unknown tool: "); out.append(tool); out.append(". Call list_tools() to see all available tools.");
 	}
+}
+fn tools_selftest() bool {
+	let td = str("/tmp/amni-tselftest-", time_ns());
+	make_dir(td);
+	var o byte[>..] = [];
+	exec_tool("eval_expression", "5/20*100", "", td, o);
+	if !contains(o[..], "25.0") { print("tools_selftest FAIL eval_expression: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("execute_code", "c=Counter('win win lose lose neither'.split()); print(c['win'], c['lose'], c['neither'])", "", td, o);
+	if !contains(o[..], "2 2 1") { print("tools_selftest FAIL execute_code: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("execute_code", "import os\nprint(os.listdir('/'))", "", td, o);
+	if !contains(o[..], "SandboxError") { print("tools_selftest FAIL sandbox import: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("write_file", "notes.txt\nline1\nline2", "", td, o);
+	if !contains(o[..], "ok:") { print("tools_selftest FAIL write_file: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("read_file", "notes.txt:2-2", "", td, o);
+	if !contains(o[..], "2: line2") { print("tools_selftest FAIL read_file: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("read_file", "../../etc/passwd", "", td, o);
+	if !contains(o[..], "refused") { print("tools_selftest FAIL path guard: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("session_set", "odds=68%", "", td, o);
+	o.clear(); exec_tool("session_get", "odds", "", td, o);
+	if trim(o[..]) != "68%" { print("tools_selftest FAIL session: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	o.clear(); exec_tool("get_time", "UTC", "", td, o);
+	if !contains(o[..], "UTC:") { print("tools_selftest FAIL get_time: ", o); run_command(str("rm -rf '", td, "'")); return false; }
+	run_command(str("rm -rf '", td, "'"));
+	print("tools selftest: 8/8 checks ok (eval_expression, execute_code, sandbox guard, workspace read/write, path guard, session, get_time)");
+	true
 }
 fn word_hits(a const byte[:], b const byte[:], w int = 3) int, int {
 	var n = 0; var h = 0; var p = 0;
@@ -960,7 +1256,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  0) KNOWLEDGE OR LOOKUP: Answer explanations, opinions and casual chat from what you already know. Call web_search first for records, sports, weather, news, prices, schedules, official rules or requirements, exact figures, links, or anything you are not sure of.\n");
 	if game { sys.append("  0b) GAMES: A game is running in this channel. When someone asks you to play, earn, buy, sell, grow or improve anything in it, call act with that goal; you operate the game by sending it messages, so never say you cannot click or change it. Do the same when someone points out what you have not done in it yet or asks how you will get somewhere in it: go do it with act and report what happened, never a plan alone. Only act knows this game; a web search does not.\n"); }
 	sys.append("  1) GROUNDING: Never invent numbers, balances, tool outputs, or pretend you ran a command. Only state facts observed in tool responses.\n");
-	sys.append("  1b) EXACT COUNTING, MATH & HELIUM CODE (`hc_run`): NEVER count items, tally lists (e.g. win/lose sequences), sum odds/percentages, compute win rates/expected values, or do multi-step arithmetic in your head — write a tiny Helium script and run it with `hc_run` so the CPU computes the exact numbers! Also call `hc_run` when asked to write, run, test, or benchmark Helium code. When the user asks you to write code and you verify it with `hc_run`, ALWAYS include the verified code block in your reply; when they only ask for a count, rate, or math answer, report the verified numbers cleanly. Never invent filenames (like `prime_numbers_v4.he`), git commits, or `lesson: ...` footers. In Haven chat you cannot write files to the user's disk or share local file paths; if asked for a `.md` report, output the complete Markdown right in chat inside a ```markdown block.\n");
+	sys.append("  1b) EXACT COMPUTATION, COUNTING & CODE (`execute_code` / `eval_expression` / `hc_run`): NEVER count items, tally lists (e.g. win/lose sequences), sum odds/percentages, compute win rates/expected values, parse JSON/CSV, or do multi-step arithmetic in your head — call `eval_expression` for 1-line math/stats or `execute_code` (sandboxed Python 3 with math, statistics, Counter, json, csv, re, fractions) so the CPU computes exact numbers! Use `hc_run` whenever writing, testing, or benchmarking Helium code. When checking a GitHub repo, call `web_fetch` on the repo URL first to see its file tree, then fetch the exact source file (append `#grep=keyword` to jump straight to relevant lines). Use `get_time` for current date/time. When the user asks for code, include the verified code block; when they only ask for a count, rate, or math answer, report the verified numbers cleanly. Never invent filenames, git commits, or `lesson: ...` footers.\n");
 	sys.append("  2) DISCOVER ONCE: Inspect help/docs/state once; do not re-fetch identical info already in context. When you learn a durable fact about an environment or bot, save it with `remember`.\n");
 	sys.append("  3) OPTIMIZE & PIVOT: Prioritize zero-cost or highest-leverage actions first. If an action hits a constraint, cooldown, or error, immediately pivot to a different productive action instead of retrying blindly.\n");
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
@@ -1153,8 +1449,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			var tres byte[>..] = [];
 			if eq_ci(tname, "remember") { tres.append(if transient_commit(llm_url, pdir, bot_name, targ) { "Saved to PTEX addendum memory." } else { "Rejected & quarantined by semantic safety guard." }); }
 			else { status_set(bot_name, tname, targ, "running"); exec_tool(tname, targ, llm_base, pdir, tres); status_set(bot_name, tname, targ, "done"); mem_verify(bot_name, str(if eq_ci(tname, "web_search") || eq_ci(tname, "web_fetch") { "web:" } else { "tool:" }, tname), tres); }
-			let thin = (eq_ci(tname, "web_fetch") || eq_ci(tname, "web_search")) && trim(tres).len < 177;
-			if thin { tres.clear(); tres.append("(failed: nearly empty result. Do not retry it; use what you already have or answer.)"); }
+			let thin = (eq_ci(tname, "web_search") && trim(tres).len < 120) || (eq_ci(tname, "web_fetch") && (trim(tres).len < 40 || starts_with(trim(tres), "Fetch failed HTTP")));
+			if thin { tres.clear(); tres.append("(failed: empty or HTTP error. Try a different URL/path or use what you already have.)"); }
 			let unchanged = last_res.len > 0 && tres == last_res;
 			ncalls++;
 			if thin || unchanged || tres.len == 0 || eq_ci(tname, "haven_kb") || eq_ci(tname, "self_info") { let dslot = dead_cmds.push([]); dslot.append(sig); }
@@ -1164,9 +1460,9 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			print(bot_name, " [step=", step, " tool:", tname, " arg=", targ, "] -> ", tres.len, " bytes");
 			flush_stdout();
 			tools_log.append("- "); tools_log.append(tname); tools_log.push('('); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(cut(tres, 140)); tools_log.push('\n');
-			if !thin && tres.len > 0 && (eq_ci(tname, "web_search") || eq_ci(tname, "web_fetch") || eq_ci(tname, "haven_kb") || eq_ci(tname, "tier0_recall") || eq_ci(tname, "hc_run")) { format(did, tname, "(", cut(targ, 80), "); "); if dsrc.len == 0 { format(dsrc, "tool:", tname); } }
+			if !thin && tres.len > 0 { format(did, tname, "(", cut(targ, 80), "); "); if dsrc.len == 0 { format(dsrc, "tool:", tname); } }
 			if eq_ci(tname, "hc_run") && contains(tres, "hc build PASS") { judged = true; reviews = 2; }
-			convo.append("\n\n<tool_response>\n"); fit(tres, 1200, convo); convo.append("\n</tool_response>");
+			convo.append("\n\n<tool_response>\n"); fit(tres, 2200, convo); convo.append("\n</tool_response>");
 			var sp_nudge byte[>..] = [];
 			if tmap::sphere_mid_check(ctdir[..], sp_goal[..], tname, !thin && tres.len > 0, sp_nudge) {
 				convo.append(sp_nudge);
@@ -1565,7 +1861,7 @@ fn main() {
 	var peer_show byte[>..] = [];
 	if read_env_key(env_buf, "AMI_PEERS", peers) { peer_show.append(peers); for &c in peers { if c == ',' { c = '\n'; } } }
 	let av = args();
-	for x, i in av { if i == 1 && x == "--selftest" { exit(if env_selftest("helium/env/fixtures.jsonl") { 0 } else { 1 }); } }
+	for x, i in av { if i == 1 && x == "--selftest" { exit(if env_selftest("helium/env/fixtures.jsonl") && tools_selftest() { 0 } else { 1 }); } }
 	env_selftest("helium/env/fixtures.jsonl");
 	for x, i in av { if i == 1 && x == "--replay" { for y, j in av { if j == 2 { replay(y, bot_name, facts, llm_url, env_url, llm_base); } } return; } }
 	for x, i in av {
