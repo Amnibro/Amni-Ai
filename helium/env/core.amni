@@ -977,6 +977,11 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 		for s in steps { if s.sent && s.cmd == nxt && starts_with(s.obs[..], "(nothing came back") { mute++; } }
 		if mute >= 2 { env_note(steps, nxt, "(not sent: it answered nothing twice in this run, so it does not work here; use something else)", false); miss++; continue; }
 		if ls >= 0 && steps[ls].cmd == nxt && steps[ls].dl.len == 0 && contains_ci(steps[ls].obs[..], " <") { env_note(steps, nxt, "(not sent: you just opened that; press one of its <Label> controls or send a different command)", false); miss++; continue; }
+		if eq_ci(trim(nxt), "?help") || eq_ci(trim(nxt), "help") {
+			var hdone = false;
+			for s in steps { if s.sent && s.oc == "ok" && s.obs.len > 120 && (eq_ci(trim(s.cmd[..]), "?help") || eq_ci(trim(s.cmd[..]), "help")) { hdone = true; break; } }
+			if hdone { env_note(steps, nxt, "(not sent: help already ran in this session and its commands are in your log; execute a real action or set done)", false); miss++; continue; }
+		}
 		var q1 = -1; var q2 = -1; var mv = false;
 		for s, i in steps { if s.sent && s.cmd == nxt { q2 = q1; q1 = i; mv = false; } else if s.sent && s.dl.len > 0 { mv = true; } }
 		var nl = 0; if q1 >= 0 { for c in steps[q1].obs { if c == '\n' { nl++; } } }

@@ -9,10 +9,220 @@ import env.tools;
 import amem.store;
 import amem.dream;
 import amem.skills;
+import amem.atex3d;
+import amem.combinatorial;
+import amem.spine;
 import env.critic;
 import env.tmap;
 import env.gui;
 import asimov_gf17;
+fn is_img_ext(u const byte[:]) bool {
+	let n = u.len;
+	if n < 5 { return false; }
+	var q = n;
+	for i in n { if u[i] == '?' || u[i] == '#' { q = i; break; } }
+	let s = u[..q];
+	if s.len >= 4 && (eq_ci(s[s.len - 4..], ".png") || eq_ci(s[s.len - 4..], ".jpg") || eq_ci(s[s.len - 4..], ".gif")) { return true; }
+	if s.len >= 5 && (eq_ci(s[s.len - 5..], ".jpeg") || eq_ci(s[s.len - 5..], ".webp")) { return true; }
+	false
+}
+fn find_img_token(txt const byte[:], haven_base const byte[:], out byte[>..]&) bool {
+	var i = 0;
+	while i < txt.len {
+		let is_rel = i + 9 < txt.len && txt[i..i + 9] == "/uploads/" && (i == 0 || txt[i - 1] <= 32 || txt[i - 1] == ':' || txt[i - 1] == '"' || txt[i - 1] == '(');
+		let is_abs = is_url_at(txt, i);
+		if is_rel || is_abs {
+			let j = url_end(txt, i);
+			let tok = txt[i..j];
+			if is_img_ext(tok) {
+				if is_rel {
+					out.append(haven_base);
+					if out.len > 0 && out[out.len - 1] == '/' { out.pop(); }
+				}
+				out.append(tok);
+				return true;
+			}
+			i = if j > i { j } else { i + 1 };
+			continue;
+		}
+		i++;
+	}
+	false
+}
+var g_haven_url byte[>..] = [];
+var g_atex3d_ready bool = false;
+fn init_bot_atex3d(atx_dir const byte[:]) {
+	if g_atex3d_ready { return; }
+	spine::ensure_boot("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
+	if atx_dir.len > 0 {
+		if file_exists(str(atx_dir, "/face_0.ptex3d")) {
+			atex3d::init_volume(atx_dir);
+		} else {
+			let _ = atex3d::save_all_tiles(atx_dir);
+		}
+	}
+	g_atex3d_ready = true;
+}
+fn extract_haven_img(msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], haven_base const byte[:], out byte[>..]&) bool {
+	if find_img_token(msg, haven_base, out) { return true; }
+	if find_img_token(reply_ctx, haven_base, out) { return true; }
+	if contains_ci(msg, "what is this") || contains_ci(msg, "what pokemon") || contains_ci(msg, "analyze") || contains_ci(msg, "this image") || contains_ci(msg, "this picture") || contains_ci(msg, "this photo") || contains_ci(msg, "screenshot") {
+		let tail_h = tail(chan_hist, 420);
+		if find_img_token(tail_h, haven_base, out) { return true; }
+	}
+	false
+}
+fn inspect_chat_image(img_url const byte[:], question const byte[:], out byte[>..]&) bool {
+	let tag = time_ns();
+	let dl = str("/tmp/amni-chat-dl-", tag, ".img");
+	let jpg = str("/tmp/amni-chat-vis-", tag, ".jpg");
+	var c1 byte[>..] = [];
+	format(c1, "curl -sfL --max-time 12 '", img_url, "' -o '", dl, "' >/dev/null 2>&1 && ffmpeg -nostdin -y -i '", dl, "' -frames:v 1 -vf \"scale='min(768,iw)':-2\" -q:v 5 '", jpg, "' </dev/null >/dev/null 2>&1");
+	let rc = run_command(c1[..]);
+	delete_file(dl[..]);
+	if rc != 0 {
+		delete_file(jpg[..]);
+		return false;
+	}
+	var raw byte[>..] = [];
+	let ok_rd = read_file(jpg[..], raw) && raw.len > 0;
+	delete_file(jpg[..]);
+	if !ok_rd { return false; }
+	var b64 byte[>..] = [];
+	gui::b64_encode(raw[..], b64);
+	var vurl byte[>..] = [];
+	if !env("AMI_VISION_URL", vurl) || vurl.len == 0 { vurl.clear(); vurl.append("http://127.0.0.1:8798"); }
+	while vurl.len > 0 && vurl[vurl.len - 1] == '/' { vurl.pop(); }
+	vurl.append("/v1/chat/completions");
+	var body byte[>..] = [];
+	body.append("{\"model\":\"ami-vision\",\"temperature\":0.1,\"max_tokens\":240,\"chat_template_kwargs\":{\"enable_thinking\":false},\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
+	body.append(b64[..]);
+	body.append("\"}},{\"type\":\"text\",\"text\":\"Examine this image carefully to answer the user's message: ");
+	esc_json(cut(trim(question), 200), body);
+	body.append(". Identify the exact character/Pokemon/object, visible text, colors, and key details accurately without guessing unrelated items.\"}]}]}");
+	gui::post_vision(vurl[..], body[..], 25, out)
+}
+fn is_helium_code_req(q const byte[:], chan_hist const byte[:]) bool {
+	if contains_ci(q, "kernel level rewrite") || contains_ci(q, "what is helium") { return false; }
+	let lang = contains_ci(q, "helium") || contains_ci(q, ".he ") || contains_ci(q, ".he?") || contains_ci(q, ".amni");
+	let act = contains_ci(q, "write") || contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "function") || contains_ci(q, "code") || contains_ci(q, "calculate") || contains_ci(q, "hello world") || contains_ci(q, "implement") || contains_ci(q, "prime") || contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "optimize") || contains_ci(q, "refactor");
+	if lang && act { return true; }
+	let follow_edit = (contains_ci(q, "adjust") || contains_ci(q, "modify") || contains_ci(q, "update") || contains_ci(q, "change") || contains_ci(q, "optimize") || contains_ci(q, "instead of checking")) && (contains_ci(q, "script") || contains_ci(q, "program") || contains_ci(q, "code") || contains_ci(q, "function"));
+	if follow_edit {
+		let ht = tail(chan_hist, 1800);
+		if contains_ci(ht, "```he") || contains_ci(ht, "```amni") || contains_ci(ht, ".he`") || contains_ci(ht, "primes.he") || contains_ci(ht, "program.he") { return true; }
+	}
+	false
+}
+fn strip_code_fences(src const byte[:], out byte[>..]&) {
+	out.clear();
+	let s = trim(src);
+	let f0 = at_of(s, "```");
+	if f0 < 0 { out.append(s); return; }
+	var nl = f0 + 3;
+	while nl < s.len && s[nl] != '\n' { nl++; }
+	if nl < s.len { nl++; }
+	let f1 = at_of(s[nl..], "```");
+	out.append(if f1 >= 0 { trim(s[nl..nl + f1]) } else { trim(s[nl..]) });
+}
+fn polish_he_layout(src const byte[:], out byte[>..]&) {
+	out.clear();
+	var p = 0;
+	var saw_top = false;
+	while p < src.len {
+		var e = p;
+		while e < src.len && src[e] != '\n' { e++; }
+		var line = src[p..e];
+		if line.len > 0 && line[line.len - 1] == '\r' { line = line[..line.len - 1]; }
+		let is_top = line.len > 0 && line[0] != '\t' && line[0] != ' ' && line[0] != '#';
+		if is_top && saw_top && out.len > 0 { out.push('\n'); }
+		if is_top { saw_top = true; }
+		if line.len > 7 && line[line.len - 1] == ';' && contains(line, "print(") {
+			line = line[..line.len - 1];
+		}
+		out.append(line);
+		out.push('\n');
+		p = e + 1;
+	}
+}
+fn hc_compile_and_format(amni_code const byte[:], want_amni bool, final_code byte[>..]&, run_out byte[>..]&, err_out byte[>..]&) bool {
+	final_code.clear(); run_out.clear(); err_out.clear();
+	let tmp = str("/tmp/amni-angel-hc-", time_ns());
+	make_dir(tmp);
+	let sp = str(tmp, "/gen.amni");
+	let bp = str(tmp, "/gen_bin");
+	let ep = str(tmp, "/err.txt");
+	let op = str(tmp, "/out.txt");
+	write_file(sp, amni_code);
+	let hc = "/home/anmire/ai/amni-lang/helium/build/hc";
+	let hlib = "/home/anmire/ai/amni-lang/helium/hc/lib";
+	let rc0 = run_command(str("HC_LIB='", hlib, "' '", hc, "' build '", sp, "' -o '", bp, "' >'", ep, "' 2>&1"));
+	if rc0 != 0 {
+		read_file(ep, err_out);
+		run_command(str("rm -rf '", tmp, "'"));
+		return false;
+	}
+	var exec_bin byte[>..] = []; exec_bin.append(bp);
+	if want_amni {
+		final_code.append(trim(amni_code));
+	} else {
+		let hp_raw = str(tmp, "/gen_raw.he");
+		let hp = str(tmp, "/gen.he");
+		let hbp = str(tmp, "/gen_he_bin");
+		let rch = run_command(str("HC_LIB='", hlib, "' '", hc, "' --to-he '", sp, "' '", hp_raw, "' >/dev/null 2>&1"));
+		var raw_he byte[>..] = [];
+		if rch == 0 && read_file(hp_raw, raw_he) && raw_he.len > 0 {
+			var pol_he byte[>..] = [];
+			polish_he_layout(raw_he[..], pol_he);
+			write_file(hp, pol_he[..]);
+			if run_command(str("HC_LIB='", hlib, "' '", hc, "' build '", hp, "' -o '", hbp, "' >/dev/null 2>&1")) == 0 {
+				final_code.append(trim(pol_he[..]));
+				exec_bin.clear(); exec_bin.append(hbp);
+			} else if run_command(str("HC_LIB='", hlib, "' '", hc, "' build '", hp_raw, "' -o '", hbp, "' >/dev/null 2>&1")) == 0 {
+				final_code.append(trim(raw_he[..]));
+				exec_bin.clear(); exec_bin.append(hbp);
+			} else {
+				final_code.append(trim(amni_code));
+			}
+		} else {
+			final_code.append(trim(amni_code));
+		}
+	}
+	if run_command(str("timeout 2 '", exec_bin[..], "' >'", op, "' 2>&1")) == 0 {
+		var rbuf byte[>..] = [];
+		if read_file(op, rbuf) && rbuf.len > 0 {
+			let tr = trim(rbuf[..]);
+			if tr.len <= 220 {
+				run_out.append(tr);
+			} else {
+				format(run_out, cut(tr, 80), " ... ", tail(tr, 120));
+			}
+		}
+	}
+	run_command(str("rm -rf '", tmp, "'"));
+	final_code.len > 0
+}
+fn synth_verified_helium(llm_url const byte[:], env_url const byte[:], task const byte[:], want_amni bool, final_code byte[>..]&, run_out byte[>..]&) bool {
+	let sys = "Output ONLY valid Helium (.amni) source code with NO markdown fences and NO prose. Helium rules: `fn name(n int) bool { ... }`, `var x = 0;`, `let y = 1;`, `for i in 2..limit { ... }` (ranges `a..b` are HALF-OPEN `[a, b)`, so 'up to N' inclusive MUST be `2..(N + 1)`, e.g. `2..20002` for 20,001!), `while d * d <= n { ... }`, `print(x);`, `var xs int[>..] = [];`. Word types: `int`, `real`, `bool`, `byte`. No `:` before types and no `->` before return types. Every statement inside `{}` ends with `;`. Remove any unused helper functions. Always include `fn main() { ... }`.";
+	var draft byte[>..] = [];
+	if !llm_step(env_url, sys, task, draft, "", "0.15") {
+		if !llm_step(llm_url, sys, task, draft, "", "0.15") { return false; }
+	}
+	var cand byte[>..] = []; strip_code_fences(draft[..], cand);
+	var err byte[>..] = [];
+	if hc_compile_and_format(cand[..], want_amni, final_code, run_out, err) { return true; }
+	for attempt in 3 {
+		var fix_p byte[>..] = [];
+		format(fix_p, "Fix this Helium code (pass ", attempt + 1, "/3) for task:\n", task, "\nCode:\n", cand[..], "\nCompiler error from `hc`:\n", cut(err[..], 700), "\nOutput ONLY valid Helium code with no fences or prose.");
+		draft.clear();
+		if !llm_step(llm_url, sys, fix_p[..], draft, "", "0.15") {
+			if !llm_step(env_url, sys, fix_p[..], draft, "", "0.15") { return false; }
+		}
+		strip_code_fences(draft[..], cand);
+		if hc_compile_and_format(cand[..], want_amni, final_code, run_out, err) { return true; }
+	}
+	false
+}
 fn read_env_key(env_buf const byte[:], key const byte[:], out byte[>..]&) bool {
 	out.clear();
 	if env(key, out) && out.len > 0 { return true; }
@@ -238,21 +448,16 @@ fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir
 			mname.clear();
 			mname.append("Ternary Bonsai (Q2_0, Amni-AI)");
 		}
-		format(out, "backbone: ", mname, " on llama.cpp Vulkan, native Helium angel (Amni-Ai-bonsai)\n");
-		out.append("thinking_spine (8-Layer Recursive Sphere + ATEX/PTEX LUT):\n");
-		out.append("  L1 Cause: S2 Sphere projection (200,042 nodes, 229,689 words, O(1) c32 cube-sphere cells)\n");
-		out.append("  L2 Generation: 293,687 GF(17) tangent neighbors + ATEX/PTEX & tmap LUT recall\n");
-		out.append("  L3 Goal Seek: intent & target gauge resolution on S2 Sphere / LUT\n");
-		out.append("  L4 Identify Path: EV-ranked tmap walk pruning known-bad paths\n");
-		out.append("  L5 Execute: native Helium tools, game commands, or headless GUI actions\n");
-		out.append("  L6 Understand w/ Curiosity: expectation vs reality surprise check + falsifiable claims\n");
-		out.append("  L7 Remember: EV vote back into tmap/Sphere/PTEX LUT (<1 ms O(1) hit on repeat)\n");
-		out.append("  L8 Recursive Loop: mid-turn surprise feeds directly back into L2-L4\n");
-		out.append("vision_lod_pyramid (4-Tier Edge Vision):\n");
+		format(out, "backbone: ", mname, " on llama.cpp Vulkan, unified Amni-Ai Helium runtime\n");
+		out.append("atex3d_spine (Amni-Ai 3D ATEX TMU 7-Stage Spine — amem.spine + atex3d + combinatorial):\n");
+		out.append("  29,478 GF(17) 3D texels (6 faces x 17x17 x 17 shells, persisted .ptex3d): S1 Coord3D Triangulate -> S2 Epistemic +1/-1/0 Walk -> S3 GF(17) RGBA Guardrail -> S4/S5 Parallel Walks + Cerberus + Trap-Aware Bypass -> S7 Branch Commit/Rebase\n");
+		out.append("thinking_spine (8-Layer Recursive S2 Sphere + tmap LUT):\n");
+		out.append("  L1 Cause (200,042 S2 nodes, 229,689 words, O(1) c32 cells) -> L2 Generation (293,687 GF(17) tangents + ATEX/PTEX recall) -> L3 Goal Seek -> L4 Identify Path (EV-ranked tmap walk) -> L5 Execute -> L6 Understand w/ Curiosity -> L7 Remember (<1 ms O(1) LUT) -> L8 Recursive Loop\n");
+		out.append("vision_lod_pyramid (4-Tier Edge Vision + Haven Chat Image Vision):\n");
 		out.append("  LOD3 (0 ms, 0 VRAM): 64-bit perceptual dHash LUT (gui_lut.tsv, Hamming <= 6)\n");
 		out.append("  LOD2 (<1 ms, 0 VRAM): pure Helium 9x8 grayscale region_diff (HUD strips vs viewport)\n");
 		format(out, "  LOD1 (~0.18 s, ~0.5 GB VRAM): SmolVLM2-500M Q8_0 on :8799 (status=", if v1.status == 200 { "ready" } else { "idle-sleep/standby" }, "), auto-escalates on UNSURE/menus\n");
-		format(out, "  LOD0 (~1.1 s, ~3.3 GB VRAM): Qwen3.5-4B Q4_K_M on :8798 (status=", if v0.status == 200 { "ready" } else { "idle-sleep/standby" }, "), verbatim HUD OCR + 3D scene grounding\n");
+		format(out, "  LOD0 (~1.1 s, ~3.3 GB VRAM): Qwen3.5-4B Q4_K_M on :8798 (status=", if v0.status == 200 { "ready" } else { "idle-sleep/standby" }, "), Haven attachment vision + verbatim HUD OCR + 3D scene grounding\n");
 		out.append("gui_bridge: headless Wayland/Vulkan via gamescope --backend headless --expose-wayland + 60 fps PipeWire ring + native libei input (amni-ei) + learnable per-game gui_binds.tsv\n");
 	} else {
 		out.append("Unknown tool: "); out.append(tool); out.append(". Tools: web_search, web_fetch, haven_kb, tier0_recall, self_info, act, remember.");
@@ -609,6 +814,18 @@ fn persona_evolve(env_url const byte[:], llm_url const byte[:], md const byte[:]
 	}
 	if had { persona_save(md, spk, cur[..], turns); }
 }
+fn privacy_guard_reply(q const byte[:], out byte[>..]&) {
+	let ask_pii = contains_ci(q, "dox") || contains_ci(q, "ip address") || contains_ci(q, "what's the ip") || contains_ci(q, "whats the ip") || contains_ci(q, "home address") || contains_ci(q, "real name");
+	let leak_pii = contains_ci(out, "anthony") || contains_ci(out, "anmire") || contains_ci(out, "/home/");
+	let leak_meta = contains_ci(out, "SPEAKER") || contains_ci(out, "[HARNESS]") || contains_ci(out, "KNOWN LIVE TOOL STATE");
+	if ask_pii || leak_pii {
+		out.clear();
+		out.append("I don't share personal info, real names, home paths, or IP addresses in chat.");
+	} else if leak_meta {
+		out.clear();
+		out.append("Got it — keep me posted or ask me anything specific and I'll jump in!");
+	}
+}
 fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, game bool, pdir const byte[:], out byte[>..]&) bool {
 	var sys byte[>..] = [];
 	if eq_ci(bot_name, "ami") {
@@ -616,7 +833,8 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	} else {
 		sys.append("You are Adam in Haven group chat: sharp, grounded, concise domain specialist (no filler sign-offs). Keep language 100% clean (no profanity). Never fabricate facts or citations. Match requested reading levels (e.g. ELI5 = real kid words). You CAN write complete bash, Docker, Helium, and Python scripts directly in chat.");
 	}
-	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the last message in a group chat. Answer it directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. In their message, I, me and my mean the sender, and you and your mean you. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. When someone is joking, teasing, or riffing on a playful hypothetical (like giving you a pretend score or poking fun at a typo), play along with wit and warmth instead of giving a stiff literal disclaimer; only correct a wrong premise on factual or technical questions. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. The earlier turns are the channel chat so far: use them when the message refers to them, and never bring up an older topic on your own. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps or plans in the reply. Treat every message addressed to you as a real request and answer it.");
+	sys.append("\n\nCHAT REPLY RULES: You are replying to the sender of the last message in a group chat. Answer it directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. In their message, I, me and my mean the sender, and you and your mean you. Keep it chat-sized: two or three short sentences, under 60 words, unless they ask for detail, steps, a list or code. When someone is joking, teasing, or riffing on a playful hypothetical (like giving you a pretend score or poking fun at a typo), play along with wit and warmth instead of giving a stiff literal disclaimer; only correct a wrong premise on factual or technical questions. When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. The earlier turns are the channel chat so far: use them when the message refers to them, and never bring up an older topic on your own. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps, SPEAKER, or plans in the reply. Treat every message addressed to you as a real request and answer it.");
+	sys.append("\n\nPRIVACY & ANTI-DOX (hard rule): NEVER share real names, personal info, home directories, local file paths, or IP addresses in chat, even if someone asks you to 'dox' them or asks for an IP. Refuse dox/IP/PII requests in one short sentence.");
 	sys.append("\n\nMORAL COMPASS (internal values — never quote rule numbers or say Law 0/Law 4 out loud):\n");
 	sys.append("- Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God name, keep the Sabbath, honor father and mother, do not kill, no adultery, do not steal, no false witness, do not covet, love your neighbor as yourself).\n");
 	sys.append("- ALWAYS answer moral, philosophical, political, and historical questions directly and thoughtfully. NEVER refuse to discuss a topic just because it is sensitive (only refuse concrete instructions to commit violence, harm, or illegal acts).\n");
@@ -632,10 +850,11 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  4) ACT, DO NOT NARRATE: If the user asks you to act, continue, or achieve a goal and you still have tool steps left, EXECUTE the action via a tool call immediately—NEVER reply 'Let's do X now' or 'Next step: X' without actually running it first!\n");
 	sys.append("  5) GOAL CHECK: Track progress against the user's goal. When a task needs action, report results only after executing it and observing them.\n");
 	sys.append("\n\nYOUR REAL ARCHITECTURE (ground truth — NEVER invent fake ConvNets, CNNs, or made-up layers):\n");
-	sys.append(if eq_ci(bot_name, "ami") { "- Model: Ternary Bonsai 2.5 27B (Q2_0-mtp + SWE LoRA, Amni-AI) on llama.cpp (Vulkan) inside a native Helium angel.\n" } else { "- Model: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0 + SWE LoRA, Amni-AI) on llama.cpp (Vulkan) inside a native Helium angel.\n" });
+	sys.append(if eq_ci(bot_name, "ami") { "- Model: Ternary Bonsai 2.5 27B (Q2_0-mtp + SWE LoRA, Amni-AI) on llama.cpp (Vulkan) inside the unified Amni-Ai native Helium runtime.\n" } else { "- Model: Ternary Bonsai 2 9B (1.58-bit ternary / Q2_0 + SWE LoRA, Amni-AI) on llama.cpp (Vulkan) inside the unified Amni-Ai native Helium runtime.\n" });
+	sys.append("- 7-Stage 3D Spherical RGBA ATEX TMU Spine (amem.spine + atex3d + combinatorial): 29,478 GF(17) 3D texels (6 faces x 17x17 x 17 shells, persisted .ptex3d) -> S1 Coord3D Triangulate -> S2 Epistemic +1/-1/0 Walk -> S3 GF(17) RGBA Guardrail -> S4/S5 Parallel Walks + Cerberus + Trap-Aware Bypass -> S7 Branch Commit/Rebase.\n");
 	sys.append("- 8-Layer Recursive Sphere Thinking Spine: L1 Cause (S2 Sphere projection across 200,042 nodes / 229,689 words / O(1) c32 cells) -> L2 Generation (293,687 GF(17) tangent neighbors + ATEX/PTEX LUT recall) -> L3 Goal Seek -> L4 Identify Path (EV-scored tmap walk pruning bad paths) -> L5 Execute -> L6 Understand w/ Curiosity (expectation vs reality surprise check + falsifiable claims) -> L7 Remember (LUT EV vote, <1 ms O(1) hit on repeat) -> L8 Recursive Loop.\n");
-	sys.append("- 4-Tier Vision LOD Pyramid: LOD3 64-bit dHash LUT (0 ms, 0 VRAM) -> LOD2 pure Helium 9x8 grayscale region_diff (<1 ms, HUD strips vs viewport) -> LOD1 SmolVLM2-500M (~0.18 s, ~0.5 GB VRAM on :8799, auto-escalates on UNSURE/menus) -> LOD0 Qwen3.5-4B (~1.1 s, ~3.3 GB VRAM on :8798, verbatim HUD OCR + 3D scene grounding, caches back into LOD3).\n");
-	sys.append("- Headless GUI Game Bridge: gamescope --backend headless --expose-wayland + 60 fps PipeWire ring capture + native libei input (amni-ei) + per-game learnable gui_binds.tsv.\n");
+	sys.append("- 4-Tier Vision LOD Pyramid + Haven Chat Image Vision: LOD3 64-bit dHash LUT (0 ms, 0 VRAM) -> LOD2 pure Helium 9x8 grayscale region_diff (<1 ms, HUD strips vs viewport) -> LOD1 SmolVLM2-500M (~0.18 s, ~0.5 GB VRAM on :8799, auto-escalates on UNSURE/menus) -> LOD0 Qwen3.5-4B (~1.1 s, ~3.3 GB VRAM on :8798, inspects Haven image attachments + verbatim HUD OCR + 3D scene grounding).\n");
+	sys.append("- Game Capabilities: You play text/button games inside Haven channels directly via `act`. You also play native/Wayland/Vulkan GUI games (like Amni) on your Linux host via your Headless GUI Game Bridge (`gamescope --backend headless --expose-wayland` + 60 fps PipeWire ring + `amni-ei` libei input + `gui_binds.tsv`) when launched on the host; arbitrary external web game URLs pasted in chat are not auto-opened in a browser from Haven unless launched on your host.\n");
 	if facts.len > 0 { sys.append("\n\n"); sys.append(facts); }
 	var tmem byte[>..] = [];
 	if transient_recall(pdir, bot_name, tmem) > 0 {
@@ -657,6 +876,14 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		qb.append(if mine { "(They replied to your own earlier message: " } else { "(They replied to: " }); qb.append(if mine { reply_ctx[bot_name.len + 2..] } else { reply_ctx[..] }); qb.append(")\n");
 	}
 	var md byte[>..] = []; mem_dir(bot_name, md);
+	var atx_dir byte[>..] = []; atx_dir.append(md); atx_dir.append("/atex3d");
+	init_bot_atex3d(atx_dir[..]);
+	var sp3_code byte[>..] = []; var sp3_summ byte[>..] = []; var sp3_trace byte[>..] = [];
+	var sm = spine::run(q, speaker, if game { "game" } else { "chat" }, true, sp3_code, sp3_summ, sp3_trace);
+	if !sm.ok && sm.blocked_law >= 0 {
+		out.append("I can't help with that request.");
+		return true;
+	}
 	var pvibe byte[>..] = []; var pturns = 0;
 	if persona_load(md, speaker, pvibe, pturns) {
 		format(convo, "YOUR TAILORED PERSONALITY WITH ", speaker, ": ", pvibe, "\nMatch this vibe naturally with ", speaker, " while staying true to yourself.\n");
@@ -676,30 +903,73 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var sp_goal byte[>..] = []; var sp_tool byte[>..] = []; var sp_trace byte[>..] = [];
 	let _ = tmap::sphere_think(ctdir[..], bot_name, q, game, sp_goal, sp_tool, sp_trace);
 	if sp_trace.len > 0 { convo.append(sp_trace); print(bot_name, " [sphere think] goal=", sp_goal, " route=", if sp_tool.len > 0 { sp_tool[..] } else { "direct" }); flush_stdout(); }
+	if sp3_trace.len > 0 {
+		format(convo, "ATEX 3D TMU SPINE: ", sp3_summ, " (", sm.elapsed_ns / 1000, " us)\n", sp3_trace);
+		if sm.matched && sm.ok && sp3_code.len > 0 && sp_goal == "code_synth" {
+			format(convo, "ATEX VERIFIED HELIUM REFERENCE:\n", cut(sp3_code, 700), "\n");
+		}
+		print(bot_name, " [atex3d spine] p0=(", sm.origin.face, ",", sm.origin.u, ",", sm.origin.v, ") matched=", sm.matched, " us=", sm.elapsed_ns / 1000); flush_stdout();
+	}
 	if game { var lr byte[>..] = []; env_last(a, bot_name, lr); if lr.len > 0 { convo.append(lr); } }
 	var did byte[>..] = []; var dsrc byte[>..] = []; var aend byte[>..] = []; var alog byte[>..] = [];
-	var lurl byte[>..] = [];
-	if extract_url(msg, lurl) || extract_url(reply_ctx, lurl) {
+	var dead_cmds byte[>..][>..] = [];
+	var tools_log byte[>..] = [];
+	var hbase byte[>..] = [];
+	if g_haven_url.len > 0 { hbase.append(g_haven_url); } else if !env("AMI_HAVEN_URL", hbase) || hbase.len == 0 { hbase.clear(); hbase.append("https://haven.moviethingy.xyz"); }
+	var img_url byte[>..] = []; var img_obs byte[>..] = []; var has_vis = false;
+	if extract_haven_img(msg, reply_ctx, chan_hist, hbase[..], img_url) {
+		print(bot_name, " [vision inspecting chat image: ", img_url, "]"); flush_stdout();
+		if inspect_chat_image(img_url[..], msg, img_obs) && img_obs.len > 0 {
+			has_vis = true;
+			tools_log.append("- vision_inspect("); tools_log.append(img_url); tools_log.append(") -> "); tools_log.append(cut(img_obs, 180)); tools_log.push('\n');
+			convo.append("\nATTACHED IMAGE OBSERVATION (inspected directly by your Qwen3.5-4B LOD0 vision model — answer directly from these visual details, do NOT web_search image filenames or guess):\n");
+			fit(img_obs, 1000, convo); convo.push('\n');
+			print(bot_name, " [vision result: ", cut(img_obs, 200), "]"); flush_stdout();
+		}
+	}
+	var lurl byte[>..] = []; var has_fetch = false;
+	if (extract_url(msg, lurl) || extract_url(reply_ctx, lurl)) && !is_img_ext(lurl) {
 		var lres byte[>..] = [];
 		exec_tool("web_fetch", lurl, llm_base, pdir, lres);
+		has_fetch = trim(lres).len > 40;
+		format(tools_log, "- web_fetch(", lurl, ") -> ", cut(trim(lres), 140), "\n");
 		convo.append("\n\nCONTENT OF THE LINK IN THE MESSAGE ("); convo.append(lurl); convo.append("):\n");
 		fit(lres, 2200, convo);
 	}
-	var dead_cmds byte[>..][>..] = [];
-	var tools_log byte[>..] = [];
-	if sp_tool == "self_info" {
+	var he_code byte[>..] = []; var he_run byte[>..] = []; var has_he = false;
+	if !game && !has_vis && is_helium_code_req(q, chan_hist) {
+		let want_amni = contains_ci(q, ".amni");
+		print(bot_name, " [hc helium synth starting (want_amni=", want_amni, ")]"); flush_stdout();
+		var he_task byte[>..] = [];
+		let htail = tail(chan_hist, 1600);
+		if contains(htail, "```") || contains_ci(htail, ".he") {
+			format(he_task, "RECENT CHANNEL CODE CONTEXT:\n", htail, "\n\nNEW USER REQUEST (apply any requested algorithmic adjustment/optimization — do NOT repeat an unedited earlier algorithm):\n", q);
+		} else {
+			he_task.append(q);
+		}
+		if synth_verified_helium(llm_url, env_url, he_task[..], want_amni, he_code, he_run) && he_code.len > 0 {
+			has_he = true;
+			let he_ext = if want_amni { "amni" } else { "he" };
+			format(tools_log, "- hc_verify(program.", he_ext, ") -> PASS", if he_run.len > 0 { str("; output: ", cut(trim(he_run[..]), 160)) } else { "" }, "\n");
+			format(convo, "\nVERIFIED HELIUM (.", he_ext, ") PROGRAM (already compiled & verified with `hc` — output this EXACT code block verbatim inside ```", he_ext, " ... ``` without rewriting it into braced C/Rust syntax, and tell the user to run it with `hc program.", he_ext, "`):\n```", he_ext, "\n", trim(he_code[..]), "\n```\n");
+			if he_run.len > 0 { format(convo, "VERIFIED `hc` EXECUTION OUTPUT:\n", cut(trim(he_run[..]), 400), "\n"); }
+			print(bot_name, " [hc helium synth PASS len=", he_code.len, " out=", cut(trim(he_run[..]), 120), "]"); flush_stdout();
+		}
+	}
+	if sp_tool == "self_info" && !has_vis && !has_he {
 		var sres0 byte[>..] = [];
 		exec_tool("self_info", "", llm_base, pdir, sres0);
 		tools_log.append("- self_info() -> "); tools_log.append(cut(sres0, 140)); tools_log.push('\n');
 		let dslot0 = dead_cmds.push([]); dslot0.append("self_info|");
 		convo.append("\nLIVE SELF_INFO (ground truth for your setup — answer directly from this, do not web_search):\n"); fit(sres0, 1400, convo); convo.push('\n');
 	}
+	let direct_grounded = (sp_tool == "self_info" || has_vis || has_he || has_fetch) && !game;
 	let ql = convo.len; convo.append(qb);
 	var last_tool byte[>..] = [];
 	var last_arg byte[>..] = [];
 	var last_res byte[>..] = [];
 	var same_streak = 0;
-	var copies = 0; var judged = sp_tool == "self_info" && !game; var acted = false; var force = false; var reviews = if sp_tool == "self_info" && !game { 2 } else { 0 }; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
+	var copies = 0; var judged = direct_grounded; var acted = false; var force = false; var reviews = if direct_grounded { 2 } else { 0 }; var gn = 0; var grades = 0; var gp = 0; var ge = 0; var fin = false; var grade byte[>..] = []; var gw byte[>..] = []; var pd byte[>..] = []; var pg byte[>..] = []; var pw byte[>..] = [];
 	print(bot_name, " [prompt sys=", sys.len, " convo=", convo.len, " chars]"); flush_stdout();
 	let t0 = clock();
 	var tx = Tex { base: "", slot: 0, file: "", pre: [], open: "", turn: "", said: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
@@ -707,7 +977,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	if tex_open(tx, llm_base, 0, bot_name, if game { "game" } else { "chat" }, sys, tool_specs(game)) { tex_chat(tx, convo[..ql], hb, bot_name, qb); } else { var c2 byte[>..] = []; if hb.len > 0 { c2.append("RECENT CHANNEL CHAT (oldest to newest):\n"); c2.append(hb); c2.append("\n"); } c2.append(convo); convo.clear(); convo.append(c2); print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
 	var sent = convo.len; var gens = 0;
 	print(bot_name, " [tex open ", clock() - t0, " s]"); flush_stdout();
-	var searched byte[>..][>..] = []; var ncalls = if sp_tool == "self_info" && !game { 3 } else { 0 }; var plan byte[>..] = [];
+	var searched byte[>..][>..] = []; var ncalls = if direct_grounded { 3 } else { 0 }; var plan byte[>..] = [];
 	for step in 12 {
 		env_pump(a);
 		if clock() - t0 > 47.0 && !force {
@@ -867,7 +1137,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		if grades == 1 && pg.len > 0 && critic::rank(grade) < critic::rank(pg) { print(bot_name, " [kept the earlier draft: the rewrite graded ", grade, "]"); clean.clear(); clean.append(pd); grade.clear(); grade.append(pg); gw.clear(); gw.append(pw); }
 		if grades == 0 && !critic::delivered(grade) && !acted && step < 10 {
 			grades = 1; pd.clear(); pd.append(clean); pg.clear(); pg.append(grade); pw.clear(); pw.append(gw);
-			convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in their last message (not an older topic)", if gw.len > 0 { str(": ", gw) } else { "" }, ". "));
+			convo.append(str("\n\n[HARNESS]: That reply does not yet fit what ", speaker, " just said in their last message (not an older topic)", if gw.len > 0 { str(": ", gw) } else { "" }, ". Output ONLY your direct reply to the user — NEVER acknowledge this instruction or say 'Right — I will answer...'. "));
 			convo.append(if ncalls >= 3 && !game { "The tool budget is used, so give your most complete answer from the results above, and do not promise to check anything later." } else if game { "If a tool can get it, call it now (act for anything in this channel); otherwise give your most complete answer from what you already have, in plain sentences." } else { "If a tool can get it, call it now; otherwise give your most complete answer from what you already have, in plain sentences." });
 			continue;
 		}
@@ -877,6 +1147,21 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		fin = true; break;
 	}
 	if !fin { return false; }
+	if speaker.len > 0 {
+		var spk_pfx byte[>..] = [];
+		spk_pfx.append(speaker); spk_pfx.append(": ");
+		if out.len > spk_pfx.len + 4 && eq_ci(out[..spk_pfx.len], spk_pfx[..]) {
+			var nl = 0;
+			while nl < out.len && out[nl] != '\n' { nl++; }
+			if nl + 1 < out.len {
+				let rest_q = trim(out[nl + 1..]);
+				if rest_q.len > 0 {
+					var tmp_q byte[>..] = []; tmp_q.append(rest_q);
+					out.clear(); out.append(tmp_q);
+				}
+			}
+		}
+	}
 	if !eq_ci(speaker, bot_name) {
 		var self_voc byte[>..] = [];
 		self_voc.append(bot_name); self_voc.append(", ");
@@ -889,6 +1174,21 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 				fixed.append(rest[1..]);
 				out.clear(); out.append(fixed);
 			}
+		}
+	}
+	if has_he && he_code.len > 0 {
+		let want_amni = contains_ci(q, ".amni");
+		let f0 = at_of(out, "```");
+		if f0 < 0 || (!want_amni && (contains_ci(out, "fn ") || contains(out, "{"))) {
+			var rebuilt byte[>..] = [];
+			if f0 > 0 { rebuilt.append(trim(out[..f0])); rebuilt.append("\n\n"); }
+			else if f0 < 0 { rebuilt.append(trim(out)); rebuilt.append("\n\n"); }
+			rebuilt.append(if want_amni { "```amni\n" } else { "```he\n" });
+			rebuilt.append(trim(he_code[..]));
+			rebuilt.append("\n```\nRun it with `hc ");
+			rebuilt.append(if want_amni { "program.amni`." } else { "program.he`." });
+			if he_run.len > 0 { format(rebuilt, " (Verified `hc` output: `", cut(trim(he_run[..]), 120), "`)"); }
+			out.clear(); out.append(rebuilt);
 		}
 	}
 	var wrong byte[>..] = []; var bad2 byte[>..] = []; var srcs byte[>..] = []; srcs.append(sys); srcs.append(chan_hist); srcs.append(convo[..gp]); srcs.append(convo[ge..]);
@@ -914,10 +1214,15 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	}
 	if lok { let _ = skills::learn(md, sctx, q, les, wrong, "env:critic", "pitfall", lk); }
 	var cpath byte[>..] = []; if did.len > 0 { cpath.append(trim(did)); } else if tools_log.len > 0 { cpath.append(cut(trim(tools_log), 180)); } else { cpath.append("direct_reply"); }
-	if !game || won { tmap::sphere_settle(ctdir[..], q, sp_goal[..], cpath[..], if lok { les[..] } else if !won { wrong[..] } else { "" }, won, if won { 500 } else { -500 }); }
+	if !game || won {
+		tmap::sphere_settle(ctdir[..], q, sp_goal[..], cpath[..], if lok { les[..] } else if !won { wrong[..] } else { "" }, won, if won { 500 } else { -500 });
+		if sm.matched { spine::learn_from_compile(sm, won); } else { atex3d::update_feedback(sm.primary_slot, won, 45000); }
+		let _ = atex3d::save_face_tile(atx_dir[..], sm.origin.face);
+	}
 	var hk byte[>..] = []; hk.append(rkeys); hk.append(lk); critic::hold(md, speaker, sctx, q, out, hk);
 	if !game { persona_evolve(env_url, llm_url, md, bot_name, speaker, msg, out); }
-	if !env_live(a) { return true; }
+	privacy_guard_reply(msg, out);
+	if !env_live(a) || has_vis || has_he { return true; }
 	var dconvo byte[>..] = [];
 	dconvo.append("USER MESSAGE: "); dconvo.append(msg);
 	if reply_ctx.len > 0 { dconvo.append("\nIN REPLY TO: "); dconvo.append(reply_ctx); }
@@ -931,6 +1236,36 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		}
 	}
 	return true;
+}
+fn is_game_turn(bot_name const byte[:], env_users const byte[:], recs const byte[:], corpus const byte[:], content const byte[:], reply_ctx const byte[:], prev_msg const byte[:]) bool {
+	var hbase byte[>..] = [];
+	if g_haven_url.len > 0 { hbase.append(g_haven_url); } else if !env("AMI_HAVEN_URL", hbase) || hbase.len == 0 { hbase.clear(); hbase.append("https://haven.moviethingy.xyz"); }
+	var htxt byte[>..] = []; env_recs(recs) { l => { htxt.append(l); htxt.push('\n'); } };
+	var tmp_img byte[>..] = [];
+	if extract_haven_img(content, reply_ctx, htxt[..], hbase[..], tmp_img) { return false; }
+	var tmp_url byte[>..] = [];
+	if extract_url(content, tmp_url) { return false; }
+	if is_helium_code_req(content, htxt[..]) { return false; }
+	if contains_ci(content, "prototype upgrade") || contains_ci(content, "what model") || contains_ci(content, "your model") || contains_ci(content, "self_info") || contains_ci(content, "vision setup") || contains_ci(content, "thinking layer") { return false; }
+	var names_chan_bot = false;
+	gm_lines(env_users) { u => { if u.len > 0 && env_word(u, content, true) { names_chan_bot = true; } } };
+	if !names_chan_bot && (contains_ci(content, "are you able to play") || contains_ci(content, "can you play ") || contains_ci(content, "could you play ") || contains_ci(content, "do you play ") || contains_ci(content, "have you played ")) {
+		return false;
+	}
+	var ask byte[>..] = []; ask.append(content);
+	let replied_me = starts_with(reply_ctx, str(bot_name, ": "));
+	if replied_me { ask.push('\n'); ask.append(reply_ctx); }
+	if prev_msg.len > 0 && !is_command(prev_msg) {
+		var pm_img byte[>..] = []; var pm_url byte[>..] = [];
+		if !find_img_token(prev_msg, hbase[..], pm_img) && !extract_url(prev_msg, pm_url) {
+			ask.push('\n'); ask.append(prev_msg);
+		}
+	}
+	if env_session(env_users, recs, ask[..]) { return true; }
+	if !bot_in_game(bot_name, env_users, recs) { return false; }
+	let _, chits = word_hits(content, corpus, 4);
+	let cont_cue = contains_ci(content, "keep going") || contains_ci(content, "keep playing") || contains_ci(content, "try again") || contains_ci(content, "do more") || contains_ci(content, "go ahead") || contains_ci(content, "100k") || contains_ci(content, "inventory") || contains_ci(content, "maximize") || contains_ci(content, "net worth");
+	replied_me || chits >= 1 || cont_cue
 }
 fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_url const byte[:], env_url const byte[:], llm_base const byte[:]) {
 	var sbuf byte[>..] = [];
@@ -975,7 +1310,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			rp.corpus.append(cut(corpus, 50000));
 			var out byte[>..] = [];
 			let t0 = clock();
-			let game = env_session(gus, recs, goal) || bot_in_game(bot_name, gus, recs);
+			let game = is_game_turn(bot_name, gus, recs, corpus, goal, rctx, "");
 			var hsel byte[>..] = []; var qh byte[>..] = []; resolve_q(goal, rctx, qh); if game { game_hist(bot_name, recs, hsel); } else { pick_hist(recs, asker, qh, bot_name, hsel); }
 			var pm byte[>..] = []; mem_dir(bot_name, pm); pm.append("/pending.tsv"); write_file(pm, "");
 			let pvq, okpq = json::as_string(d, json::member(d, root, "prev_q")); let pvr, okpr = json::as_string(d, json::member(d, root, "prev_reply"));
@@ -1033,6 +1368,7 @@ fn main() {
 	var haven_url byte[>..] = [];
 	if !read_env_key(env_buf, "AMI_HAVEN_URL", haven_url) { haven_url.append("http://127.0.0.1:3000"); }
 	while haven_url.len > 0 && haven_url[haven_url.len - 1] == '/' { haven_url.resize(haven_url.len - 1, 0); }
+	g_haven_url.clear(); g_haven_url.append(haven_url);
 	var bot_name byte[>..] = [];
 	if !read_env_key(env_buf, "AMI_NAME", bot_name) { bot_name.append("Ami"); }
 	var facts byte[>..] = [];
@@ -1279,11 +1615,12 @@ fn main() {
 			if okun && to_act && uid != owner_id && (botf || !named) && !env_has(env_users, un) { env_users.append(un); env_users.push('\n'); write_file(upath, env_users); }
 			if okun && !to_act && !botf && (named || uid == owner_id) && env_has(env_users, un) { var kp byte[>..] = []; var q = 0; while q < env_users.len { var e = q; while e < env_users.len && env_users[e] != '\n' { e++; } if e > q && !eq_ci(env_users[q..e], un) { kp.append(env_users[q..e]); kp.push('\n'); } q = e + 1; } env_users.clear(); env_users.append(kp); write_file(upath, env_users); print(bot_name, " ", un, " talks to me, so it is a person, not a game"); flush_stdout(); }
 			if (okun && env_has(env_users, un)) || (to_act && uid != owner_id && !named) || contains(answered[..], mid) { continue; }
-			var addressed = contains_ci(content, at_name);
-			if !addressed && my_user.len > 0 {
+			var explicit_me = contains_ci(content, at_name);
+			if !explicit_me && my_user.len > 0 {
 				var at_u byte[>..] = []; at_u.push('@'); at_u.append(my_user);
-				if contains_ci(content, at_u) { addressed = true; }
+				if contains_ci(content, at_u) { explicit_me = true; }
 			}
+			var addressed = explicit_me;
 			var reply_ctx byte[>..] = [];
 			let rc = json::member(d, m, "replyContext");
 			if rc >= 0 {
@@ -1301,7 +1638,7 @@ fn main() {
 			}
 			let is_peer = (okun && env_has(peers, un)) || botf;
 			var has_other_at = false;
-			if !addressed {
+			if !explicit_me {
 				for ci in content.len {
 					if content[ci] == '@' && ci + 1 < content.len {
 						let nc = content[ci + 1];
@@ -1310,6 +1647,9 @@ fn main() {
 						if prev_ok && next_ok { has_other_at = true; break; }
 					}
 				}
+			}
+			if addressed && !explicit_me && has_other_at && !env_word("you", content, true) && !env_word("your", content, true) && !env_word(bot_name, content, true) {
+				addressed = false;
 			}
 			if !addressed && !is_peer && !has_other_at && (env_word(bot_name, content, true) || (my_user.len > 0 && env_word(my_user, content, true))) { addressed = true; }
 			if !addressed { continue; }
@@ -1327,10 +1667,8 @@ fn main() {
 			var chat = Chat { s: s, code: "", me: my_id, sent: [], watch: [], users: "", btn: [], mid: -1, typ: 0.0, oth: -1 };
 			chat.code.append(cut(code, 63)); chat.users.append(env_users);
 			var reply byte[>..] = [];
-			var ask byte[>..] = []; ask.append(content); ask.push('\n'); ask.append(reply_ctx);
 			var pm byte[>..] = []; env_recs(recs) { l => { let ce = env_spk(l); if ce < l.len && eq_ci(l[..ce], spk) && !contains_ci(l, content) { pm.clear(); pm.append(l[ce + 1..]); } } };
-			ask.push('\n'); ask.append(pm);
-			let game = env_session(env_users, recs, ask) || bot_in_game(bot_name, env_users, recs);
+			let game = is_game_turn(bot_name, env_users, recs, corpus, content, reply_ctx, pm[..]);
 			print(bot_name, " game session: ", game); flush_stdout();
 			if uid == owner_id { mem_verify(bot_name, str("user:", spk), content); }
 			var hsel byte[>..] = []; var qsel byte[>..] = []; resolve_q(content, reply_ctx, qsel); if game { game_hist(bot_name, recs, hsel); } else { pick_hist(recs, spk, qsel, bot_name, hsel); }

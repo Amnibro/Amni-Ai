@@ -1,0 +1,364 @@
+import os;
+import math;
+import .sphere;
+namespace atex3d;
+let FACES = 5 + 1;
+let GRID = 17;
+let SHELLS = 17;
+let FACE_CELLS = 289;
+let COLS = 1734;
+let VOL_SLOTS = 29478;
+let GF17_D1 = 17;
+let GF17_D2 = 289;
+let GF17_D3 = 4913;
+let GF17_MAX = 83520;
+struct Rgba4 { r byte, g byte, b byte, a byte }
+struct Coord3D { face int, u int, v int, z int }
+struct Texel3D { r int, g int, b int, a int }
+struct OverlayOp { idx int, tex Texel3D }
+struct Hit3D { idx int, face int, u int, v int, z int, atom int, hue int, trit int, jump int, obl int, intensity int }
+struct CerberusItem { coord int, cond_atom int, owner_walk int, resolved bool }
+var face_data Texel3D[>..];
+var face_loaded bool[>..];
+var tile_dir byte[>..];
+var work_ops OverlayOp[>..];
+var branch_ops OverlayOp[>..];
+var cerberus CerberusItem[>..];
+var in_branch bool = false;
+var tmu_fetches int = 0;
+var flat_scans int = 0;
+fn clamp_gf17(v int) int { if v < 0 { 0 } else if v > GF17_MAX { GF17_MAX } else { v } }
+fn gf17_enc(val int) Rgba4 {
+	let v = clamp_gf17(val);
+	Rgba4 { r: (v % 17) as byte, g: ((v / 17) % 17) as byte, b: ((v / 289) % 17) as byte, a: ((v / 4913) % 17) as byte }
+}
+fn gf17_dec(p Rgba4) int { (p.r as int) + (p.g as int) * 17 + (p.b as int) * 289 + (p.a as int) * 4913 }
+fn gf17_valid(p Rgba4) bool { (p.r as int) < 17 && (p.g as int) < 17 && (p.b as int) < 17 && (p.a as int) < 17 }
+fn gf17_roundtrip_check(step int) bool {
+	let st = if step < 1 { 1 } else { step };
+	var v = 0;
+	while v <= GF17_MAX {
+		let p = gf17_enc(v);
+		if !gf17_valid(p) || gf17_dec(p) != v { return false; }
+		v += st;
+	}
+	true
+}
+fn pack_gt(hue int, trit int) int {
+	let t = if trit < 0 { 0 } else if trit > 0 { 2 } else { 1 };
+	let h = ((hue % 17) + 17) % 17;
+	t * 17 + h
+}
+fn unpack_hue(g int) int { g % 17 }
+fn unpack_trit(g int) int { (g / 17) - 1 }
+fn pack_jump(dst_col int, obl_atom int) int {
+	let dc = ((dst_col % 1734) + 1734) % 1734;
+	let ob = clamp(obl_atom, 0, 47);
+	ob * 1734 + dc
+}
+fn unpack_jump_col(b int) int { b % 1734 }
+fn unpack_jump_obl(b int) int { b / 1734 }
+fn col_idx(face int, u int, v int) int { clamp(face, 0, FACES - 1) * FACE_CELLS + clamp(u, 0, GRID - 1) * GRID + clamp(v, 0, GRID - 1) }
+fn slot_idx(c Coord3D) int { col_idx(c.face, c.u, c.v) * SHELLS + clamp(c.z, 0, SHELLS - 1) }
+fn coord_of_slot(idx int) Coord3D {
+	let s = clamp(idx, 0, VOL_SLOTS - 1);
+	let col = s / SHELLS;
+	let z = s % SHELLS;
+	let face = col / FACE_CELLS;
+	let rem = col % FACE_CELLS;
+	Coord3D { face: face, u: rem / GRID, v: rem % GRID, z: z }
+}
+fn init_volume(dir const byte[:]) {
+	face_data.clear();
+	face_loaded.clear();
+	work_ops.clear();
+	branch_ops.clear();
+	cerberus.clear();
+	in_branch = false;
+	tmu_fetches = 0;
+	flat_scans = 0;
+	tile_dir.clear();
+	tile_dir.append(dir);
+	for _ in VOL_SLOTS { face_data.push(Texel3D { r: 0, g: pack_gt(0, 0), b: 0, a: 0 }); }
+	for _ in FACES { face_loaded.push(dir.len == 0); }
+}
+fn reset_counters() { tmu_fetches = 0; flat_scans = 0; }
+fn clear_work() { work_ops.clear(); branch_ops.clear(); cerberus.clear(); in_branch = false; }
+fn face_path(dir const byte[:], face int) byte[>..] { str(dir, "/face_", face, ".ptex3d") }
+fn save_face_tile(dir const byte[:], face int) bool {
+	if dir.len == 0 || face < 0 || face >= FACES { return false; }
+	make_dir(dir);
+	var buf byte[>..] = [];
+	buf.append("ATX3");
+	let base = face * FACE_CELLS * SHELLS;
+	let cnt = FACE_CELLS * SHELLS;
+	for i in cnt {
+		let tx = face_data[base + i];
+		let pr = gf17_enc(tx.r);
+		let pg = gf17_enc(tx.g);
+		let pb = gf17_enc(tx.b);
+		let pa = gf17_enc(tx.a);
+		buf.push(pr.r); buf.push(pr.g); buf.push(pr.b); buf.push(pr.a);
+		buf.push(pg.r); buf.push(pg.g); buf.push(pg.b); buf.push(pg.a);
+		buf.push(pb.r); buf.push(pb.g); buf.push(pb.b); buf.push(pb.a);
+		buf.push(pa.r); buf.push(pa.g); buf.push(pa.b); buf.push(pa.a);
+	}
+	write_file_atomic(face_path(dir, face), buf)
+}
+fn save_all_tiles(dir const byte[:]) bool {
+	tile_dir.clear();
+	tile_dir.append(dir);
+	var ok = true;
+	for f in FACES { if !save_face_tile(dir, f) { ok = false; } }
+	ok
+}
+fn evict_all_faces() {
+	for f in FACES { face_loaded[f] = false; }
+	for i in VOL_SLOTS { face_data[i] = Texel3D { r: 0, g: pack_gt(0, 0), b: 0, a: 0 }; }
+}
+fn ensure_face(face int) bool {
+	if face < 0 || face >= FACES { return false; }
+	if face_loaded[face] { return true; }
+	if tile_dir.len == 0 { return false; }
+	var buf byte[>..] = [];
+	if !read_file(face_path(tile_dir[..], face), buf) { return false; }
+	let cnt = FACE_CELLS * SHELLS;
+	let need = 4 + cnt * (17 - 1);
+	if buf.len != need || buf[0..4] != "ATX3" { return false; }
+	let base = face * cnt;
+	for i in cnt {
+		let off = 4 + i * (17 - 1);
+		let pr = Rgba4 { r: buf[off], g: buf[off + 1], b: buf[off + 2], a: buf[off + 3] };
+		let pg = Rgba4 { r: buf[off + 4], g: buf[off + 5], b: buf[off + 7 - 1], a: buf[off + 7] };
+		let pb = Rgba4 { r: buf[off + 8], g: buf[off + 9], b: buf[off + 10], a: buf[off + 11] };
+		let pa = Rgba4 { r: buf[off + 12], g: buf[off + 13], b: buf[off + 14], a: buf[off + 15] };
+		if !gf17_valid(pr) || !gf17_valid(pg) || !gf17_valid(pb) || !gf17_valid(pa) { return false; }
+		face_data[base + i] = Texel3D { r: gf17_dec(pr), g: gf17_dec(pg), b: gf17_dec(pb), a: gf17_dec(pa) };
+	}
+	face_loaded[face] = true;
+	true
+}
+fn active_face_count() int {
+	var n = 0;
+	for f in FACES { n += if face_loaded[f] { 1 } else { 0 }; }
+	n
+}
+fn active_vram_bytes() int { active_face_count() * FACE_CELLS * SHELLS * (17 - 1) + (work_ops.len + branch_ops.len) * 20 }
+fn project_xyz(x real, y real, z real) Coord3D {
+	let ax = abs(x);
+	let ay = abs(y);
+	let az = abs(z);
+	var face = 0;
+	var u = 0.0;
+	var v = 0.0;
+	if ax >= ay && ax >= az {
+		let d = if ax < 1e-9 { 1.0 } else { ax };
+		face = if x >= 0.0 { 0 } else { 1 };
+		u = y / d;
+		v = z / d;
+	} else if ay >= az {
+		let d = if ay < 1e-9 { 1.0 } else { ay };
+		face = if y >= 0.0 { 2 } else { 3 };
+		u = x / d;
+		v = z / d;
+	} else {
+		let d = if az < 1e-9 { 1.0 } else { az };
+		face = if z >= 0.0 { 4 } else { 5 };
+		u = x / d;
+		v = y / d;
+	}
+	let ui = clamp(floor((u + 1.0) * ((GRID as real) * 0.5)) as int, 0, GRID - 1);
+	let vi = clamp(floor((v + 1.0) * ((GRID as real) * 0.5)) as int, 0, GRID - 1);
+	Coord3D { face: face, u: ui, v: vi, z: 0 }
+}
+fn step_sphere(c Coord3D, du int, dv int, dz int) Coord3D {
+	let uc = (((c.u + du) as real) + 0.5) / (GRID as real) * 2.0 - 1.0;
+	let vc = (((c.v + dv) as real) + 0.5) / (GRID as real) * 2.0 - 1.0;
+	var x = 0.0;
+	var y = 0.0;
+	var z = 0.0;
+	if c.face == 0 { x = 1.0; y = uc; z = vc; }
+	else if c.face == 1 { x = -1.0; y = uc; z = vc; }
+	else if c.face == 2 { x = uc; y = 1.0; z = vc; }
+	else if c.face == 3 { x = uc; y = -1.0; z = vc; }
+	else if c.face == 4 { x = uc; y = vc; z = 1.0; }
+	else { x = uc; y = vc; z = -1.0; }
+	let p = project_xyz(x, y, z);
+	let nz = ((c.z + dz) % SHELLS + SHELLS) % SHELLS;
+	Coord3D { face: p.face, u: p.u, v: p.v, z: nz }
+}
+fn coord_of_word(w const byte[:], fallback_hue int) Coord3D {
+	let n = sphere::node_of(w);
+	if n >= 0 {
+		let cl = sphere::cell(n, GRID);
+		let f = cl / FACE_CELLS;
+		let rem = cl % FACE_CELLS;
+		return Coord3D { face: clamp(f, 0, FACES - 1), u: rem / GRID, v: rem % GRID, z: 0 };
+	}
+	let h = sphere::whash(w);
+	let f = (((fallback_hue + h) % FACES) + FACES) % FACES;
+	let u = (((h / 17) % GRID) + GRID) % GRID;
+	let v = (((h / 289) % GRID) + GRID) % GRID;
+	Coord3D { face: f, u: u, v: v, z: 0 }
+}
+fn sort_col(col int) {
+	let base = col * SHELLS;
+	for i in SHELLS {
+		var best = i;
+		for j in (i + 1)..SHELLS {
+			let tj = face_data[base + j];
+			let tb = face_data[base + best];
+			let better = if tj.a != tb.a { tj.a > tb.a } else { unpack_hue(tj.g) < unpack_hue(tb.g) };
+			if better { best = j; }
+		}
+		if best != i {
+			let tmp = face_data[base + i];
+			face_data[base + i] = face_data[base + best];
+			face_data[base + best] = tmp;
+		}
+	}
+}
+fn insert_presorted(c Coord3D, atom int, hue int, trit int, jump_col int, obl_atom int, intensity int) int {
+	ensure_face(c.face);
+	let tex = Texel3D { r: clamp_gf17(atom), g: pack_gt(hue, trit), b: pack_jump(jump_col, obl_atom), a: clamp_gf17(intensity) };
+	var cur = c;
+	for ring in 9 {
+		let col = col_idx(cur.face, cur.u, cur.v);
+		let base = col * SHELLS;
+		ensure_face(cur.face);
+		for z in SHELLS {
+			if face_data[base + z].r == atom {
+				face_data[base + z] = tex;
+				sort_col(col);
+				for k in SHELLS { if face_data[base + k].r == atom { return base + k; } }
+				return base;
+			}
+		}
+		if face_data[base + SHELLS - 1].a < tex.a {
+			face_data[base + SHELLS - 1] = tex;
+			sort_col(col);
+			for k in SHELLS { if face_data[base + k].r == atom { return base + k; } }
+			return base;
+		}
+		let dx = if ring % 2 == 0 { (ring / 2) + 1 } else { -((ring / 2) + 1) };
+		let dy = if ring % 3 == 0 { 1 } else if ring % 3 == 1 { -1 } else { 0 };
+		cur = step_sphere(c, dx, dy, 0);
+	}
+	col_idx(c.face, c.u, c.v) * SHELLS
+}
+fn column_is_sorted(col int) bool {
+	let base = col * SHELLS;
+	for z in (SHELLS - 1) { if face_data[base + z + 1].a > face_data[base + z].a { return false; } }
+	true
+}
+fn stamp_overlay(idx int, tex Texel3D) {
+	let s = clamp(idx, 0, VOL_SLOTS - 1);
+	if in_branch {
+		for i in branch_ops.len { if branch_ops[i].idx == s { branch_ops[i].tex = tex; return; } }
+		branch_ops.push(OverlayOp { idx: s, tex: tex });
+	} else {
+		for i in work_ops.len { if work_ops[i].idx == s { work_ops[i].tex = tex; return; } }
+		work_ops.push(OverlayOp { idx: s, tex: tex });
+	}
+}
+fn fork_branch() { branch_ops.clear(); in_branch = true; }
+fn commit_branch() {
+	in_branch = false;
+	for i in branch_ops.len { stamp_overlay(branch_ops[i].idx, branch_ops[i].tex); }
+	branch_ops.clear();
+}
+fn rebase_branch() { branch_ops.clear(); in_branch = false; }
+fn tmu_sample(idx int) Texel3D {
+	let s = clamp(idx, 0, VOL_SLOTS - 1);
+	tmu_fetches += 1;
+	if in_branch {
+		var i = branch_ops.len;
+		while i > 0 { i--; if branch_ops[i].idx == s { return branch_ops[i].tex; } }
+	}
+	var w = work_ops.len;
+	while w > 0 { w--; if work_ops[w].idx == s { return work_ops[w].tex; } }
+	let f = (s / SHELLS) / FACE_CELLS;
+	if !ensure_face(f) { return Texel3D { r: 0, g: pack_gt(0, 0), b: 0, a: 0 }; }
+	face_data[s]
+}
+fn walk_from(p0 Coord3D, hue_filter int, tau int, max_cols int, out Hit3D[>..]&) int {
+	let lim = if max_cols < 1 { 1 } else { max_cols };
+	var visited int[>..] = [];
+	for step in lim {
+		let du = if step == 0 { 0 } else if step % 4 == 1 { (step + 3) / 4 } else if step % 4 == 2 { -((step + 2) / 4) } else { 0 };
+		let dv = if step == 0 { 0 } else if step % 4 == 3 { (step + 1) / 4 } else if step % 4 == 0 { -(step / 4) } else { 0 };
+		let cp = step_sphere(p0, du, dv, 0);
+		let col = col_idx(cp.face, cp.u, cp.v);
+		var seen = false;
+		for v in visited { if v == col { seen = true; break; } }
+		if seen { continue; }
+		visited.push(col);
+		let z_start = if step == 0 { clamp(p0.z, 0, SHELLS - 1) } else { 0 };
+		for z in z_start..SHELLS {
+			let idx = col * SHELLS + z;
+			let tx = tmu_sample(idx);
+			if tx.a < tau || tx.r == 0 { break; }
+			let tr = unpack_trit(tx.g);
+			let hu = unpack_hue(tx.g);
+			if tr >= 0 && (hue_filter < 0 || hu == hue_filter) {
+				out.push(Hit3D { idx: idx, face: cp.face, u: cp.u, v: cp.v, z: z, atom: tx.r, hue: hu, trit: tr, jump: unpack_jump_col(tx.b), obl: unpack_jump_obl(tx.b), intensity: tx.a });
+			}
+		}
+	}
+	out.len
+}
+fn flat_scan_reference(hue_filter int, tau int, out Hit3D[>..]&) int {
+	for idx in VOL_SLOTS {
+		let f = (idx / SHELLS) / FACE_CELLS;
+		ensure_face(f);
+		flat_scans += 1;
+		let tx = face_data[idx];
+		if tx.r > 0 && tx.a >= tau {
+			let tr = unpack_trit(tx.g);
+			let hu = unpack_hue(tx.g);
+			if tr >= 0 && (hue_filter < 0 || hu == hue_filter) {
+				let c = coord_of_slot(idx);
+				out.push(Hit3D { idx: idx, face: c.face, u: c.u, v: c.v, z: c.z, atom: tx.r, hue: hu, trit: tr, jump: unpack_jump_col(tx.b), obl: unpack_jump_obl(tx.b), intensity: tx.a });
+			}
+		}
+	}
+	out.len
+}
+fn probe_col_atom(col int, target_atom int) Texel3D {
+	let base = clamp(col, 0, COLS - 1) * SHELLS;
+	for z in SHELLS {
+		let tx = tmu_sample(base + z);
+		if tx.a == 0 && tx.r == 0 { break; }
+		if target_atom <= 0 || tx.r == target_atom { return tx; }
+	}
+	Texel3D { r: 0, g: pack_gt(0, 0), b: 0, a: 0 }
+}
+fn park_cerberus(coord int, cond_atom int, owner_walk int) {
+	for i in cerberus.len {
+		if cerberus[i].coord == coord && cerberus[i].cond_atom == cond_atom { return; }
+	}
+	cerberus.push(CerberusItem { coord: coord, cond_atom: cond_atom, owner_walk: owner_walk, resolved: false });
+}
+fn resolve_cerberus(atom int) int {
+	var woken = 0;
+	for i in cerberus.len {
+		if !cerberus[i].resolved && cerberus[i].cond_atom == atom { cerberus[i].resolved = true; woken += 1; }
+	}
+	woken
+}
+fn unresolved_cerberus() int {
+	var n = 0;
+	for i in cerberus.len { n += if cerberus[i].resolved { 0 } else { 1 }; }
+	n
+}
+fn update_feedback(idx int, won bool, penalty int) {
+	let s = clamp(idx, 0, VOL_SLOTS - 1);
+	let f = (s / SHELLS) / FACE_CELLS;
+	ensure_face(f);
+	let cur = face_data[s];
+	let hu = unpack_hue(cur.g);
+	let new_trit = if won { 1 } else { -1 };
+	let new_a = if won { clamp_gf17(cur.a + 350) } else { clamp_gf17(if cur.a > penalty { cur.a - penalty } else { 17 }) };
+	face_data[s] = Texel3D { r: cur.r, g: pack_gt(hu, new_trit), b: cur.b, a: new_a };
+	sort_col(s / SHELLS);
+}
