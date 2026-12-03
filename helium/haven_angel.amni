@@ -402,17 +402,28 @@ fn haven_login(base const byte[:], user const byte[:], pass const byte[:], tok_o
 fn strip_html(raw const byte[:], out byte[>..]&) {
 	var in_tag = false;
 	var prev_sp = false;
-	for i in raw.len {
-		if out.len >= 2200 { break; }
+	var i = 0;
+	while i < raw.len {
+		if out.len >= 1600 { break; }
 		let c = raw[i];
-		if c == '<' { in_tag = true; continue; }
-		if c == '>' { in_tag = false; if !prev_sp { out.push(' '); prev_sp = true; } continue; }
-		if in_tag { continue; }
+		if c == '<' { in_tag = true; i++; continue; }
+		if c == '>' { in_tag = false; if !prev_sp { out.push(' '); prev_sp = true; } i++; continue; }
+		if in_tag { i++; continue; }
+		if c == '&' {
+			if starts_with(raw[i..], "&nbsp;") { if !prev_sp { out.push(' '); prev_sp = true; } i += 6; continue; }
+			if starts_with(raw[i..], "&amp;") { out.push('&'); prev_sp = false; i += 5; continue; }
+			if starts_with(raw[i..], "&quot;") { out.push('"'); prev_sp = false; i += 6; continue; }
+			if starts_with(raw[i..], "&lt;") { out.push('<'); prev_sp = false; i += 4; continue; }
+			if starts_with(raw[i..], "&gt;") { out.push('>'); prev_sp = false; i += 4; continue; }
+			if starts_with(raw[i..], "&#39;") { out.push('\''); prev_sp = false; i += 5; continue; }
+			if starts_with(raw[i..], "&#x27;") { out.push('\''); prev_sp = false; i += 6; continue; }
+		}
 		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
 			if !prev_sp { out.push(' '); prev_sp = true; }
 		} else if c >= 32 {
 			out.push(c); prev_sp = false;
 		}
+		i++;
 	}
 }
 fn url_enc(s const byte[:], out byte[>..]&) {
@@ -1590,13 +1601,14 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			tools_log.append("- "); tools_log.append(tname); tools_log.push('('); tools_log.append(targ); tools_log.append(") -> "); tools_log.append(cut(tres, 140)); tools_log.push('\n');
 			if !thin && tres.len > 0 { format(did, tname, "(", cut(targ, 80), "); "); if dsrc.len == 0 { format(dsrc, "tool:", tname); } }
 			if eq_ci(tname, "hc_run") && contains(tres, "hc build PASS") { judged = true; reviews = 2; }
-			convo.append("\n\n<tool_response>\n"); fit(tres, 2200, convo); convo.append("\n</tool_response>");
+			let rcap = if eq_ci(tname, "web_search") { 1100 } else { 2200 };
+			convo.append("\n\n<tool_response>\n"); fit(tres, rcap, convo); convo.append("\n</tool_response>");
 			var sp_nudge byte[>..] = [];
 			if tmap::sphere_mid_check(ctdir[..], sp_goal[..], tname, !thin && tres.len > 0, sp_nudge) {
 				convo.append(sp_nudge);
 				print(bot_name, " [sphere L6->L8 surprise on ", tname, "]"); flush_stdout();
 			}
-			convo.append(if step == 10 || (ncalls >= 3 && !game) { "\n\nTool budget used. Reply now in concise plain English from what you know and these results (NO JSON)." } else { "\n\nIf this result answers the message, give your final plain-text answer now. Call another tool only if something essential is still missing." });
+			convo.append(if step == 10 || (ncalls >= 3 && !game) { "\n\nTool budget used. Summarize the answer in 2-3 short plain sentences in your own words (NEVER copy-paste raw search snippets or JSON)." } else { "\n\nIf this result answers the message, summarize the answer in 2-3 short plain sentences in your own words (NEVER copy-paste raw search snippets). Call another tool only if something essential is still missing." });
 			continue;
 		}
 		var clean byte[>..] = []; var bare byte[>..] = []; drop_calls(draft, bare);
