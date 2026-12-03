@@ -214,10 +214,20 @@ fn hc_compile_and_format(amni_code const byte[:], want_amni bool, final_code byt
 	final_code.len > 0
 }
 fn synth_verified_helium(llm_url const byte[:], env_url const byte[:], task const byte[:], want_amni bool, final_code byte[>..]&, run_out byte[>..]&) bool {
-	let sys = "Output ONLY valid Helium (.amni) source code with NO markdown fences and NO prose. Helium rules: `fn name(n int) bool { ... }`, `var x = 0;`, `let y = 1;`, `for i in 2..limit { ... }` (ranges `a..b` are HALF-OPEN `[a, b)`, so 'up to N' inclusive MUST be `2..(N + 1)`, e.g. `2..20002` for 20,001!), `while d * d <= n { ... }`, `print(x);`, `var xs int[>..] = [];`. Word types: `int`, `real`, `bool`, `byte`. No `:` before types and no `->` before return types. Every statement inside `{}` ends with `;`. Remove any unused helper functions. Always include `fn main() { ... }`.";
+	var sys byte[>..] = [];
+	sys.append("Output ONLY valid Helium (.amni) source code with NO markdown fences and NO prose. Helium rules: `fn name(n int) bool { ... }`, `var x = 0;`, `let y = 1;`, `for i in 2..limit { ... }` (ranges `a..b` are HALF-OPEN `[a, b)`, so 'up to N' inclusive MUST be `2..(N + 1)`, e.g. `2..20002` for 20,001!), `while d * d <= n { ... }`, `print(x);`, `var xs int[>..] = [];`. Word types: `int`, `real`, `bool`, `byte`. No `:` before types and no `->` before return types. Every statement inside `{}` ends with `;`. Remove any unused helper functions. Always include `fn main() { ... }`.");
+	if contains_ci(task, "pqe") || contains_ci(task, "pqc") || contains_ci(task, "ml-kem") || contains_ci(task, "mlkem") || contains_ci(task, "x25519") || contains_ci(task, "handshake") || contains_ci(task, "crypto") || contains_ci(task, "quantum") {
+		sys.append("\nREAL HELIUM STDLIB `import crypto.pqc;` (namespace `crypto`, already in HC_LIB — use ONLY these exact functions, NEVER invent `crypto.curves` or `hex`):\n");
+		sys.append("- `let client_pub, client_priv = crypto::x25519_mlkem768_client_keygen();` (both `byte[>..]`, hybrid X25519 + ML-KEM-768)\n");
+		sys.append("- `let server_share, server_ss, ok_s = crypto::x25519_mlkem768_server_encaps(client_pub[..]);` (`byte[>..], byte[>..], bool`)\n");
+		sys.append("- `let client_ss, ok_c = crypto::x25519_mlkem768_client_finish(client_priv[..], server_share[..]);` (`byte[>..], bool`)\n");
+		sys.append("- `let ek, dk = crypto::mlkem768_keygen();` / `let ct, ss, ok = crypto::mlkem768_encaps(ek[..]);` / `let ss2, ok2 = crypto::mlkem768_decaps(dk[..], ct[..]);`\n");
+		sys.append("- `let ek1024, dk1024 = crypto::mlkem1024_keygen();` / `crypto::pq_hybrid1024_keygen()` / `crypto::pq_hybrid1024_seal(pub, aad, pt)` / `crypto::pq_hybrid1024_open(priv, aad, pkt)`\n");
+		sys.append("- `crypto::hex_encode(bytes[..])` or print byte lengths / match check `client_ss[..] == server_ss[..]`.");
+	}
 	var draft byte[>..] = [];
-	if !llm_step(env_url, sys, task, draft, "", "0.15") {
-		if !llm_step(llm_url, sys, task, draft, "", "0.15") { return false; }
+	if !llm_step(env_url, sys[..], task, draft, "", "0.15") {
+		if !llm_step(llm_url, sys[..], task, draft, "", "0.15") { return false; }
 	}
 	var cand byte[>..] = []; strip_code_fences(draft[..], cand);
 	var err byte[>..] = [];
@@ -226,8 +236,8 @@ fn synth_verified_helium(llm_url const byte[:], env_url const byte[:], task cons
 		var fix_p byte[>..] = [];
 		format(fix_p, "Fix this Helium code (pass ", attempt + 1, "/3) for task:\n", task, "\nCode:\n", cand[..], "\nCompiler error from `hc`:\n", cut(err[..], 700), "\nOutput ONLY valid Helium code with no fences or prose.");
 		draft.clear();
-		if !llm_step(llm_url, sys, fix_p[..], draft, "", "0.15") {
-			if !llm_step(env_url, sys, fix_p[..], draft, "", "0.15") { return false; }
+		if !llm_step(llm_url, sys[..], fix_p[..], draft, "", "0.15") {
+			if !llm_step(env_url, sys[..], fix_p[..], draft, "", "0.15") { return false; }
 		}
 		strip_code_fences(draft[..], cand);
 		if hc_compile_and_format(cand[..], want_amni, final_code, run_out, err) { return true; }
@@ -1362,6 +1372,109 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 	}
 	print("TOTAL ", bot_name, " offtopic=", offs, " runs=", tot, " path_ok=", hits, " no_reply=", fails, " json_leaks=", leaks, " invented=", bad, " inferred=", inf, " dup_sends=", dups, " forbidden=", forb, " sent=", sent_all);
 }
+fn split_haven_chunks(text const byte[:], max_len int, chunks byte[>..][>..]&) {
+	chunks.clear();
+	var p = 0;
+	var in_fence = false;
+	var fence_lang byte[>..] = [];
+	while p < text.len {
+		var chunk byte[>..] = [];
+		if in_fence {
+			chunk.append("```");
+			chunk.append(fence_lang[..]);
+			chunk.push('\n');
+		}
+		let reserve = if in_fence { 6 } else { 10 };
+		let budget = max_len - reserve;
+		var end = p;
+		var last_nl = -1;
+		while end < text.len && chunk.len + (end - p) < budget {
+			if text[end] == '\n' { last_nl = end; }
+			end++;
+		}
+		if end < text.len && last_nl > p { end = last_nl + 1; }
+		if end <= p { end = if p + budget < text.len { p + budget } else { text.len }; }
+		let slice = text[p..end];
+		var li = 0;
+		while li < slice.len {
+			var le = li;
+			while le < slice.len && slice[le] != '\n' { le++; }
+			let line = trim(slice[li..le]);
+			if starts_with(line, "```") {
+				if in_fence {
+					in_fence = false;
+					fence_lang.clear();
+				} else {
+					in_fence = true;
+					fence_lang.clear();
+					fence_lang.append(cut(trim(line[3..]), 16));
+				}
+			}
+			li = le + 1;
+		}
+		chunk.append(slice);
+		if in_fence && end < text.len {
+			if chunk.len > 0 && chunk[chunk.len - 1] != '\n' { chunk.push('\n'); }
+			chunk.append("```");
+		}
+		let slot = chunks.push([]);
+		slot.append(trim(chunk[..]));
+		p = end;
+		while p < text.len && text[p] == '\n' { p++; }
+	}
+}
+fn emit_haven_payload(s net::Sio&, pend byte[>..][>..]&, payload const byte[:], bot_name const byte[:], spk const byte[:]) {
+	let sent_ok = net::sio_emit(s, "send-message", payload);
+	let st2 = net::sio_pump(s);
+	if !sent_ok || st2 == net::SIO_ERR || st2 == net::SIO_CLOSED {
+		let pp = pend.push([]);
+		pp.append(payload);
+		print(bot_name, " send to ", spk, " failed (", s.err, "), resending after reconnect");
+	}
+}
+fn send_haven_reply(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid int, reply const byte[:], my_is_bot bool, bot_name const byte[:], spk const byte[:]) {
+	if reply.len <= 1950 {
+		var payload byte[>..] = [];
+		payload.append("{\"code\":\""); esc_json(code, payload);
+		payload.append("\",\"content\":\""); esc_json(reply, payload);
+		payload.append("\",\"replyTo\":"); payload.append(str(mid));
+		payload.append("}");
+		emit_haven_payload(s, pend, payload[..], bot_name, spk);
+		print(bot_name, " replied to ", spk, " in #", code, " (len=", reply.len, ")");
+		flush_stdout();
+		return;
+	}
+	if my_is_bot && reply.len <= 5900 {
+		var echunks byte[>..][>..] = [];
+		split_haven_chunks(reply, 3950, echunks);
+		var payload byte[>..] = [];
+		payload.append("{\"code\":\""); esc_json(code, payload);
+		payload.append("\",\"content\":\"\",\"embeds\":[");
+		for ci in echunks.len {
+			if ci > 0 { payload.push(','); }
+			payload.append("{\"description\":\""); esc_json(echunks[ci][..], payload); payload.append("\"}");
+		}
+		payload.append("],\"replyTo\":"); payload.append(str(mid));
+		payload.append("}");
+		emit_haven_payload(s, pend, payload[..], bot_name, spk);
+		print(bot_name, " replied to ", spk, " in #", code, " via single embed msg (len=", reply.len, ", cards=", echunks.len, ")");
+		flush_stdout();
+		return;
+	}
+	var chunks byte[>..][>..] = [];
+	split_haven_chunks(reply, 1900, chunks);
+	for ci in chunks.len {
+		var payload byte[>..] = [];
+		payload.append("{\"code\":\""); esc_json(code, payload);
+		payload.append("\",\"content\":\""); esc_json(chunks[ci][..], payload);
+		if ci == 0 { payload.append("\",\"replyTo\":"); payload.append(str(mid)); payload.append("}"); }
+		else { payload.append("\"}"); }
+		emit_haven_payload(s, pend, payload[..], bot_name, spk);
+		if ci + 1 < chunks.len { sleep(0.25); }
+	}
+	print(bot_name, " replied to ", spk, " in #", code, " (len=", reply.len, ", chunks=", chunks.len, ", bot=", my_is_bot, ")");
+	flush_stdout();
+}
 fn main() {
 	asimov_verify_or_halt("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
 	var ca_buf byte[>..] = [];
@@ -1469,6 +1582,7 @@ fn main() {
 	var s = net::sio_open_with(haven_url, auth_json, hdrs);
 	var pend byte[>..][>..] = [];
 	var my_id = -1;
+	var my_is_bot = false;
 	var my_user byte[>..] = [];
 	var hist_codes byte[>..][>..] = [];
 	var hist_lines byte[>..][>..] = [];
@@ -1529,8 +1643,11 @@ fn main() {
 			if ev_name == "session-info" {
 				let id, ok1 = json::as_i64(d, json::member(d, p0, "id"));
 				let un, ok2 = json::as_string(d, json::member(d, p0, "username"));
+				let ib1, okb1 = json::as_bool(d, json::member(d, p0, "bot"));
+				let ib2, okb2 = json::as_bool(d, json::member(d, p0, "is_bot"));
 				if ok1 { my_id = id; }
 				if ok2 { my_user.clear(); my_user.append(un); }
+				my_is_bot = (okb1 && ib1) || (okb2 && ib2);
 				net::sio_emit(s, "get-channels", "");
 			} else if ev_name == "channels-list" {
 				let nc = json::count(d, p0);
@@ -1690,16 +1807,7 @@ fn main() {
 			if chat.users.len != env_users.len { env_users.clear(); env_users.append(chat.users); write_file(upath, env_users); }
 			if got && reply.len > 0 && !(reply == last_reply && code == last_code) {
 				last_reply.clear(); last_reply.append(reply); last_code.clear(); last_code.append(code);
-				var payload byte[>..] = [];
-				payload.append("{\"code\":\""); esc_json(code, payload);
-				payload.append("\",\"content\":\""); esc_json(reply, payload);
-				payload.append("\",\"replyTo\":"); payload.append(str(mid));
-				payload.append("}");
-				let sent_ok = net::sio_emit(s, "send-message", payload);
-				let st2 = net::sio_pump(s);
-				if !sent_ok || st2 == net::SIO_ERR || st2 == net::SIO_CLOSED { let pp = pend.push([]); pp.append(payload); print(bot_name, " send to ", spk, " failed (", s.err, "), resending after reconnect"); }
-				print(bot_name, " replied to ", spk, " in #", code, " (len=", reply.len, ")");
-				flush_stdout();
+				send_haven_reply(s, pend, code, mid, reply[..], my_is_bot, bot_name, spk);
 			}
 		}
 		items.clear();
