@@ -44,9 +44,11 @@ fn llm_try(url const byte[:], key const byte[:], body const byte[:], d json::Doc
 	msg = json::member(d, json::element(d, json::member(d, root, "choices"), 0), "message");
 	msg >= 0
 }
+fn llm_model(body const byte[:]) byte[..] { let m = getenv_or("AMNI_LLM_MODEL", ""); if m.len == 0 || contains(body, "\"model\":") { str(body) } else { prov_inject_model(body, m) } }
+fn llm_key(out byte[>..]&) { if env("AMNI_LLM_KEY", out) && out.len > 0 { return; } let h = getenv_or("AMNI_LLM_KEY_HANDLE", ""); if h.len > 0 { let _k = sec_get(h, out); } }
 fn llm_post(url const byte[:], body const byte[:], d json::Doc&, msg int&, err byte[>..]&) bool {
-	var key byte[>..] = []; env("AMNI_LLM_KEY", key);
-	if llm_try(url, key, body, d, msg, err) { return true; }
+	var key byte[>..] = []; llm_key(key); let mb = llm_model(body);
+	if llm_try(url, key, mb, d, msg, err) { return true; }
 	if !prov_enabled() { return false; }
 	for p in prov_list() {
 		var sk byte[>..] = []; if !sec_get(p.handle, sk) { continue; }
