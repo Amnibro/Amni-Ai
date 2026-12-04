@@ -40,6 +40,8 @@ fn ctx_dir() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-a
 fn cfg_path() byte[>..] { getenv_or("AMNI_DESKTOP_CONFIG", home_path(".config/amni/desktop.toml")) }
 fn home() byte[>..] { var h byte[>..] = []; env("HOME", h); h }
 fn shq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for ch in s { if ch == '\'' { o.append("'\\''"); } else { o.push(ch); } } o.push('\''); o }
+fn tail_fit(s const byte[:], f ui::Font, w f32) byte[>..] { if ui::text_width(f, s) <= w { return str(s); } var n = s.len; while n > 0 && (ui::text_width(f, str("...", s[s.len - n..])) > w || (n < s.len && (s[s.len - n] & 0xC0) == 0x80)) { n--; } str("...", s[s.len - n..]) }
+fn relp(p const byte[:]) byte[>..] { if WS.len > 0 && p.len > WS.len + 1 && starts_with(p, WS) && p[WS.len] == '/' { str(p[WS.len + 1..]) } else { str(tilde(p)) } }
 fn tilde(p const byte[:]) byte[>..] { let h = home(); if h.len > 0 && starts_with(p, h) { str("~", p[h.len..]) } else { str(p) } }
 fn last_nl(s const byte[:]) int { var k = s.len - 1; while k >= 0 && s[k] != '\n' { k--; } k }
 fn exe_dir() byte[>..] { var b byte[>..] = []; b.resize(4096, 0); var p = cz("/proc/self/exe"); let n = d_readlink(ffi::ptr(p[..]), ffi::ptr(b[..]), 4096 as uint); if n <= 0 { str(".") } else { str(parent_dir(b[..n])) } }
@@ -108,7 +110,7 @@ fn pick_folder() {
 	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("kdialog --getexistingdirectory \"$1\" 2>/dev/null || zenity --file-selection --directory --filename=\"$1/\" 2>/dev/null")); av.push(str("pick")); av.push(copy(WS));
 	var ev = child_env(); if proc_spawn(av, ev, PICK) { PICKING = true; POUT.clear(); }
 }
-fn poll_picker() { if !PICKING { return; } drain(PICK, POUT); var rc = 0; if !reaped(PICK, rc) { return; } drain(PICK, POUT); finish(PICK); PICKING = false; let p = trim(POUT); if rc == 0 && p.len > 0 && is_dir(p) { WS = str(p); cfg_save(); } }
+fn poll_picker() { if !PICKING { return; } drain(PICK, POUT); var rc = 0; if !reaped(PICK, rc) { return; } drain(PICK, POUT); finish(PICK); PICKING = false; let p = trim(POUT); if rc == 0 && p.len > 0 && is_dir(p) { WS = str(p); FT_DIR = str(p); scan_tree(); cfg_save(); } }
 fn open_terminal() {
 	var pre byte[>..] = []; pre.append(str("AMNI_LLM_URL=", shq(URL), " AMNI_TOOL_STEPS=", shq(STEPS), " AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" }, " AMNI_WORKDIR=", shq(WS)));
 	let inner = str("t=$(command -v konsole || command -v kitty || command -v alacritty || command -v foot || command -v gnome-terminal || command -v xterm); exec env ", pre, " \"$t\" -e ", shq(agent_bin()), " tui");
@@ -223,6 +225,8 @@ fn pane(c ui::Context, name const byte[:], x f32, y f32, w f32, h f32, scroll bo
 	ok
 }
 fn age(mt int) byte[>..] { let d = time_ns() / 1000000000 - mt; if d < 60 { str("now") } else if d < 3600 { str(d / 60, "m") } else if d < 86400 { str(d / 3600, "h") } else { str(d / 86400, "d") } }
+fn hw0(sw f32) f32 { (sw - 32.0 - 12.0) * 0.5 }
+fn remote_url(path const byte[:]) byte[..] { str(getenv_or("AMNI_REMOTE_URL", "http://127.0.0.1:2421"), path) }
 fn sidebar(c ui::Context, sw f32) {
 	let hf = H as f32;
 	if pane(c, "side", 0.0, 0.0, sw, hf, false) {
@@ -232,7 +236,7 @@ fn sidebar(c ui::Context, sw f32) {
 		txt(c, 60.0, 16.0, 180.0, 44.0, "Amni-AI", F_SEMI, C_TEXT);
 		if btn(c, 16.0, 72.0, sw - 32.0, 44.0, "New chat", 0) { new_chat(); }
 		txt(c, 16.0, 128.0, sw - 32.0, 20.0, "Sessions", F_SMALL, C_DIM);
-		let lb = hf - 16.0 - 44.0 - 12.0 - 44.0 - 12.0; var y f32 = 156.0;
+		let lb = hf - 16.0 - 3.0 * 44.0 - 2.0 * 12.0 - 12.0; var y f32 = 156.0;
 		for s in SS {
 			if y + 44.0 > lb { break; }
 			let st, r = slot(c, 16.0, y, sw - 32.0, 44.0); reg(r, 2, s.title); let on = s.id == SID; let hv = ui::input_is_mouse_hovering_rect(c, r);
@@ -244,6 +248,9 @@ fn sidebar(c ui::Context, sw f32) {
 			y += 44.0;
 		}
 		if SS.len == 0 { txt(c, 16.0, 156.0, sw - 32.0, 22.0, "No sessions yet", F_SMALL, C_DIM); }
+		let ry = hf - 16.0 - 3.0 * 44.0 - 2.0 * 12.0;
+		if btn(c, 16.0, ry, hw0(sw), 44.0, "Remote", 0) { run_command(str("setsid -f xdg-open ", shq(remote_url("")), " >/dev/null 2>&1")); }
+		if btn(c, 16.0 + hw0(sw) + 12.0, ry, hw0(sw), 44.0, "Holo", 0) { run_command(str("setsid -f xdg-open ", shq(remote_url("/xr")), " >/dev/null 2>&1")); }
 		if btn(c, 16.0, hf - 16.0 - 44.0 - 12.0 - 44.0, sw - 32.0, 44.0, if PICKING { str("Choosing folder...") } else { str("Folder: ", tilde(WS)) }, 0) { pick_folder(); }
 		let hw = (sw - 32.0 - 12.0) * 0.5;
 		if btn(c, 16.0, hf - 16.0 - 44.0, hw, 44.0, "Terminal", 0) { open_terminal(); }
@@ -252,20 +259,21 @@ fn sidebar(c ui::Context, sw f32) {
 	}
 	ui::end(c);
 }
-fn cur_title() byte[>..] { if VIEW == 1 { return str("Settings"); } for s in SS { if s.id == SID { return copy(s.title); } } str("New chat") }
+fn cur_title() byte[>..] { if VIEW == 1 { return str("Settings"); } if VIEW == 2 { return str(if ED_PATH.len > 0 { base_name(ED_PATH) } else { tilde(FT_DIR) }); } for s in SS { if s.id == SID { return copy(s.title); } } str("New chat") }
 fn ep_label() byte[>..] { if EP_ON { str("Checking model...") } else if EP_ST == 1 { str("Local: ", if EP_MODEL.len > 0 { EP_MODEL[..] } else { "connected" }) } else if EP_ST == 2 { str("Model not reachable") } else { str("Model") } }
 fn header(c ui::Context, x f32, w f32) {
 	if pane(c, "head", x, 0.0, w, 68.0, false) {
 		ui::layout_space_begin(c, ui::STATIC as int, 68.0, 99);
 		ui::stroke_line(c, x, 67.5, x + w, 67.5, 1.0, col(C_BORDER));
-		let sb f32 = 88.0; let mb = min(300.0, max(160.0, w * 0.32));
-		txt(c, x + 24.0, 12.0, w - sb - mb - 72.0, 44.0, fit(cur_title(), F_SEMI, w - sb - mb - 72.0), F_SEMI, C_TEXT);
+		let sb f32 = 88.0; let cb f32 = 88.0; let mb = min(300.0, max(160.0, w * 0.32));
+		txt(c, x + 24.0, 12.0, w - sb - mb - cb - 96.0, 44.0, fit(cur_title(), F_SEMI, w - sb - mb - cb - 96.0), F_SEMI, C_TEXT);
 		let mx = x + w - 24.0 - sb - 12.0 - mb;
 		if btn(c, mx, 12.0, mb, 44.0, "", 0) { VIEW = 1; }
 		let dc = if EP_ST == 1 { C_SOFT } else if EP_ST == 2 { C_ERR } else { C_DIM };
 		ui::fill_circle(c, ui::rect(mx + 14.0, 30.0, 8.0, 8.0), col(dc));
 		txt(c, mx + 30.0, 12.0, mb - 42.0, 44.0, fit(ep_label(), F_SMALL, mb - 42.0), F_SMALL, if EP_ST == 2 { C_ERR } else { C_SOFT });
 		if btn(c, x + w - 24.0 - sb, 12.0, sb, 44.0, "Steps", if STEPS_ON { 2 } else { 0 }) { STEPS_ON = !STEPS_ON; }
+		if btn(c, x + w - 24.0 - sb - 12.0 - mb - 12.0 - cb, 12.0, cb, 44.0, "Code", if VIEW == 2 { 2 } else { 0 }) { VIEW = if VIEW == 2 { 0 } else { 2 }; }
 		ui::layout_space_end(c);
 	}
 	ui::end(c);
@@ -422,11 +430,117 @@ fn inspector(c ui::Context, x f32, w f32) {
 	}
 	ui::end(c);
 }
+struct Ent { name byte[>..] = [], dir bool = false }
+var FT Ent[>..] = []; var FT_DIR byte[>..] = []; var FT_SCROLL f32 = 0.0;
+var ED_PATH byte[>..] = []; var ED_BUF byte[>..] = []; var ED_ORIG byte[>..] = []; var ED_MSG byte[>..] = []; var ED_TABS = false; var ED_CRLF = false; var ED_RAW byte[>..] = [];
+var DF = Proc{}; var DF_ON = false; var DF_OUT byte[>..] = []; var DIFF_ON = false; var DLINES Line[>..] = []; var DLW f32 = 0.0;
+fn joinp(d const byte[:], n const byte[:]) byte[>..] { str(d, if ends_with(d, "/") { "" } else { "/" }, n) }
+fn scan_tree() {
+	FT.clear(); var ls byte[>..] = []; if FT_DIR.len == 0 { FT_DIR = copy(WS); } if !list_dir(FT_DIR, ls) { return; }
+	var files Ent[>..] = [];
+	for n in split(ls, '\n') { if n.len == 0 || n == "." || n == ".." || n == ".git" { continue; } if is_dir(joinp(FT_DIR, n)) { FT.push(Ent{ name: str(n), dir: true }); } else { files.push(Ent{ name: str(n), dir: false }); } }
+	for f in files { FT.push(copy(f)); }
+}
+fn detab(b const byte[:]) byte[>..] { var o byte[>..] = []; var col = 0; for ch in b { if ch == '\t' { let n = 4 - col % 4; for i in 0..n { o.push(' '); } col += n; } else { o.push(ch); col = if ch == '\n' { 0 } else { col + 1 }; } } o }
+fn retab(b const byte[:]) byte[>..] {
+	var o byte[>..] = []; var bol = true; var sp = 0;
+	for ch in b {
+		if bol && ch == ' ' { sp++; continue; }
+		if bol { for i in 0..sp / 4 { o.push('\t'); } for i in 0..sp % 4 { o.push(' '); } sp = 0; bol = false; }
+		o.push(ch); if ch == '\n' { bol = true; }
+	}
+	for i in 0..sp / 4 { o.push('\t'); } for i in 0..sp % 4 { o.push(' '); }
+	o
+}
+fn has_lead_tab(b const byte[:]) bool { var bol = true; for ch in b { if bol && ch == '\t' { return true; } bol = ch == '\n'; } false }
+fn has_crlf(b const byte[:]) bool { find(b, "\r\n", 0) >= 0 }
+fn strip_cr(b const byte[:]) byte[>..] { var o byte[>..] = []; for i in 0..b.len { if b[i] == '\r' && i + 1 < b.len && b[i + 1] == '\n' { continue; } o.push(b[i]); } o }
+fn add_cr(b const byte[:]) byte[>..] { var o byte[>..] = []; for ch in b { if ch == '\n' { o.push('\r'); } o.push(ch); } o }
+fn open_file(p const byte[:]) {
+	ED_PATH = str(p); ED_BUF.clear(); ED_ORIG.clear(); DIFF_ON = false;
+	var raw byte[>..] = []; if !read_file(p, raw) { ED_MSG = str("Could not read ", base_name(p)); return; }
+	ED_TABS = has_lead_tab(raw); ED_CRLF = has_crlf(raw);
+	ED_RAW = copy(raw); ED_BUF = detab(strip_cr(raw)); ED_ORIG = copy(ED_BUF); ED_MSG = str("");
+}
+fn ed_disk() byte[>..] { if ED_BUF == ED_ORIG { return copy(ED_RAW); } let t = if ED_TABS { retab(ED_BUF) } else { copy(ED_BUF) }; if ED_CRLF { add_cr(t) } else { t } }
+fn save_file() { if ED_PATH.len == 0 { return; } if write_file(ED_PATH, ed_disk()) { ED_ORIG = copy(ED_BUF); ED_MSG = str("Saved ", base_name(ED_PATH)); } else { ED_MSG = str("Could not save ", base_name(ED_PATH)); } }
+fn start_diff() {
+	if ED_PATH.len == 0 { return; }
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("cd \"$(dirname \"$1\")\" && git --no-pager diff --no-color -- \"$1\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(ED_PATH));
+	var ev byte[>..][>..] = []; DF_OUT.clear(); DLINES.clear(); DLW = 0.0;
+	DF_ON = spawn(av, DF); DIFF_ON = true; if !DF_ON { DF_OUT = str("git is not available"); } else {
+		var ln byte[>..] = []; while proc_line(DF, 2777, ln) { DF_OUT.append(ln); DF_OUT.push('\n'); }
+		var rest byte[>..] = []; rest.append(DF.buf[..]); DF_OUT.append(rest); DF.buf.clear();
+		var rc = 0; for i in 0..277 { if reaped(DF, rc) { break; } sleep_ms(10); }
+		finish(DF); DF_ON = false;
+	}
+}
+fn poll_diff() {
+	if !DF_ON { return; } drain(DF, DF_OUT); var rc = 0; if !reaped(DF, rc) { return; } drain(DF, DF_OUT); finish(DF); DF_ON = false;
+}
+fn hunk_start(l const byte[:]) int { let p = find(l, "+", 0); if !starts_with(l, "@@") || p < 0 { return 0; } let e = find(l, ",", p); let q = find(l, " ", p); let end = if e > 0 && (q < 0 || e < q) { e } else { q }; if end < 0 { return 0; } let v, ok = parse_int(l[p + 1..end]); if ok { v } else { 0 } }
+fn diff_lines(text const byte[:], w f32, out Line[>..]&) {
+	out.clear(); var no = 0; var inh = false;
+	for ln in split(text, '\n') {
+		let h = hunk_start(ln); if starts_with(ln, "@@") { no = h; inh = true; }
+		let add = inh && starts_with(ln, "+"); let del = inh && starts_with(ln, "-");
+		if inh && !add && !starts_with(ln, "@@") && !starts_with(ln, "\\") { no++; }
+		let num = if inh && !del && !starts_with(ln, "@@") && !starts_with(ln, "\\") { str(no) } else { str("") };
+		let pfx = str(if num.len < 5 { "     "[..5 - num.len] } else { "" }, num, " ");
+		out.push(Line{ t: str(pfx, ln), m: false, b: add });
+	}
+}
+fn code_view(c ui::Context, x f32, w f32) {
+	let CBW f32 = 112.0; let TW f32 = if w < 800.0 { 240.0 } else { 300.0 };
+	let top f32 = 68.0; let hf = H as f32; let tw f32 = TW;
+	if FT_DIR.len == 0 || !starts_with(FT_DIR, WS) { FT_DIR = copy(WS); scan_tree(); }
+	if pane(c, "files", x, top, tw, hf - top, true) {
+		let rows = FT.len + 1; ui::layout_space_begin(c, ui::STATIC as int, max(hf - top, 24.0 + rows as f32 * 44.0 + 16.0), 9999); PY = top; CY0 = top; CY1 = hf;
+		txt(c, x + 16.0, top + 12.0, tw - 32.0, 24.0, fit(tilde(FT_DIR), F_SMALL, tw - 32.0), F_SMALL, C_DIM);
+		var NAV byte[..] = []; var OPEN byte[..] = [];
+		var y = top + 44.0;
+		if FT_DIR != WS && parent_dir(FT_DIR).len > 0 { let st, r = slot(c, x + 16.0, y, tw - 32.0, 44.0); reg(r, 2, ".."); let hv = ui::input_is_mouse_hovering_rect(c, r); if hv { ui::fill_rect(c, r, 4.0, col(C_PANEL2)); } txt(c, r.x + 12.0, r.y, r.w - 24.0, r.h, "..", F_MONO, C_SOFT); if hit(c, r) { NAV = str(parent_dir(FT_DIR)); } y += 44.0; }
+		for e in FT {
+			let st, r = slot(c, x + 16.0, y, tw - 32.0, 44.0); reg(r, 2, e.name); let on = !e.dir && joinp(FT_DIR, e.name) == ED_PATH; let hv = ui::input_is_mouse_hovering_rect(c, r);
+			if on || hv { ui::fill_rect(c, r, 4.0, col(C_PANEL2)); }
+			txt(c, r.x + 12.0, r.y, r.w - 24.0, r.h, fit(if e.dir { str(e.name, "/") } else { copy(e.name) }, F_MONO, r.w - 24.0), F_MONO, if e.dir { C_TEXT } else if on { C_TEXT } else { C_SOFT });
+			if hit(c, r) { if e.dir { NAV = joinp(FT_DIR, e.name); } else { OPEN = joinp(FT_DIR, e.name); } }
+			y += 44.0;
+		}
+		if NAV.len > 0 { FT_DIR = str(NAV); scan_tree(); } if OPEN.len > 0 { open_file(OPEN); }
+		ui::layout_space_end(c);
+	}
+	ui::end(c); CY0 = 0.0; CY1 = 99999.0;
+	let ex = x + tw;
+	if pane(c, "editor", ex, top, w - tw, hf - top, DIFF_ON) {
+		ui::layout_space_begin(c, ui::STATIC as int, hf - top, 9999); PY = top;
+		ui::stroke_line(c, ex + 0.5, top, ex + 0.5, hf, 1.0, col(C_BORDER));
+		let bx = ex + 16.0; let bw = w - tw - 32.0;
+		let dirty = ED_BUF != ED_ORIG;
+		let rx = ex + w - tw - 16.0;
+		let pw = rx - 3.0 * CBW - 36.0 - bx; if pw >= 120.0 { txt(c, bx, top + 12.0, pw, 44.0, tail_fit(if ED_PATH.len == 0 { str("Pick a file from the tree") } else { str(relp(ED_PATH), if dirty { " *" } else { "" }) }, F_SEMI, pw), F_SEMI, C_TEXT); }
+		if btn(c, rx - CBW, top + 12.0, CBW, 44.0, "Save", if dirty { 1 } else { 0 }) { save_file(); }
+		if btn(c, rx - 2.0 * CBW - 12.0, top + 12.0, CBW, 44.0, if DIFF_ON { "Edit" } else { "Diff" }, 0) { if DIFF_ON { DIFF_ON = false; } else { start_diff(); } }
+		if btn(c, rx - 3.0 * CBW - 24.0, top + 12.0, CBW, 44.0, "Ask agent", 0) { if ED_PATH.len > 0 { INPUT = str("Look at @file:", ED_PATH, " and "); VIEW = 0; FOCUS = true; } }
+		let ey = top + 68.0; let eh = hf - ey - 44.0;
+		if DIFF_ON {
+			if DLW != bw { diff_lines(if DF_OUT.len == 0 && !DF_ON { str("No uncommitted changes in this file.") } else { DF_OUT[..] }, bw, DLINES); DLW = bw; }
+			var yy = ey; for l in DLINES { if yy > hf { break; } if l.b { ui::fill_rect(c, ui::rect(bx, yy, bw, 20.0), 0.0, col(C_PANEL2)); } txt(c, bx + 8.0, yy, bw - 16.0, 20.0, l.t, F_MONO, if l.b { C_ASOFT } else if starts_with(trim(l.t), "-") && !starts_with(trim(l.t), "---") { C_ERR } else { C_SOFT }); yy += 20.0; }
+		} else {
+			ui::layout_space_push(c, ui::rect(bx - PX, ey - PY, bw, eh)); reg(ui::rect(bx, ey, bw, eh), 1, "editor");
+			let _pf = ui::style_push_font(c, F_MONO); let _e = ui::edit_string(c, ui::EDIT_BOX as int, ED_BUF, ui::FILTER_DEFAULT as int); let _pp = ui::style_pop_font(c);
+		}
+		var lines = 1; for ch in ED_BUF { if ch == '\n' { lines++; } }
+		txt(c, bx, hf - 36.0, bw, 24.0, fit(if ED_MSG.len > 0 { copy(ED_MSG) } else { str(lines, " lines, ", ED_BUF.len, " bytes", if dirty { ", unsaved changes" } else { "" }) }, F_SMALL, bw), F_SMALL, C_DIM);
+		ui::layout_space_end(c);
+	}
+	ui::end(c);
+}
 fn layout(c ui::Context) {
 	CTLS.clear();
 	let sw f32 = 272.0; let iw = if STEPS_ON && W >= 1180 { 320.0 } else { 0.0 }; let mw = W as f32 - sw - iw;
 	sidebar(c, sw); header(c, sw, mw);
-	if VIEW == 0 { transcript(c, sw, mw); composer(c, sw, mw); } else { settings(c, sw, mw); }
+	if VIEW == 2 { code_view(c, sw, mw); } else if VIEW == 0 { transcript(c, sw, mw); composer(c, sw, mw); } else { settings(c, sw, mw); }
 	if iw > 0.0 { inspector(c, W as f32 - iw, iw); }
 }
 fn overlap(a Ctl&, b Ctl&) bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
@@ -450,7 +564,7 @@ fn audit(path const byte[:]) int {
 	print(str("geometry: ", CTLS.len, " controls, ", bad, " failures")); bad
 }
 fn tick(c ui::Context, target gfx::Texture, live bool) {
-	poll_turn(); poll_helper(); poll_probe(); poll_picker();
+	poll_turn(); poll_helper(); poll_probe(); poll_picker(); poll_diff();
 	if clock() - SS_T > 2.0 { scan_sessions(); } if clock() - PEND_T > 1.0 { refresh_pending(); }
 	load_ctx();
 	if live { ui::input_from_gfx(c); if INJ > 0 { ui::input_begin(c); ui::input_motion(c, IX, IY); ui::input_button(c, ui::BUTTON_LEFT as int, IX, IY, INJ == 1); ui::input_end(c); INJ = if INJ == 1 { 2 } else { 0 }; } let ss = gfx::screen_size(); W = ss.x as int; H = ss.y as int; } else { ui::input_begin(c); ui::input_end(c); }
@@ -463,7 +577,9 @@ fn main() {
 	EXE_DIR = exe_dir(); cfg_read();
 	var shot byte[>..] = []; SHOT = env("AMNI_DESKTOP_SHOT", shot) && shot.len > 0;
 	var sz byte[>..] = []; if env("AMNI_DESKTOP_SIZE", sz) { let xk = find(sz, "x", 0); if xk > 0 { let a, aok = parse_int(sz[..xk]); let b, bok = parse_int(sz[xk + 1..]); if aok && bok { W = a; H = b; } } }
-	var vw byte[>..] = []; if env("AMNI_DESKTOP_VIEW", vw) && vw == "settings" { VIEW = 1; }
+	var vw byte[>..] = []; if env("AMNI_DESKTOP_VIEW", vw) && vw == "settings" { VIEW = 1; } if vw == "code" { VIEW = 2; }
+	var ef byte[>..] = []; if env("AMNI_DESKTOP_FILE", ef) && ef.len > 0 { open_file(ef); }
+	if getenv_or("AMNI_DESKTOP_DIFF", "") == "1" { start_diff(); }
 	var sid byte[>..] = []; if env("AMNI_DESKTOP_SESSION", sid) && sid.len > 0 { open_session(sid); }
 	if SHOT { if !gfx::open_headless(64, 64) { print("amni-ai-desktop: no GPU device"); exit(1); } } else if !gfx::open("Amni-AI", W, H, 17) { print("amni-ai-desktop: cannot open a window: ", gfx::error()[..]); exit(1); }
 	let ad = assets(); let fa = ui::create_font_atlas();
