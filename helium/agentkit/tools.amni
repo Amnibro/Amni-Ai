@@ -113,7 +113,7 @@ fn fence_prompt(tools const byte[:]) byte[>..] {
 	json::each(d, r) { t => let f = json::member(d, t, "function"); o.append("- "); o.append(jstr(d, json::member(d, f, "name"))); o.append(": "); o.append(jstr(d, json::member(d, f, "description"))); o.append("\n    arguments: "); o.append(jtext(d, json::member(d, json::member(d, f, "parameters"), "properties"))); o.push('\n'); };
 	o
 }
-fn observation(c Call&, body const byte[:]) byte[>..] { let cap = 4000; str("OBSERVATION (tool_call_id=", c.id, " tool=", c.name, "):\n", cut_utf8(body, cap), if body.len > cap { str("\n...[truncated ", body.len - cap, " bytes]") } else { "" }) }
+fn observation(c Call&, body const byte[:]) byte[>..] { let cap = max(4000, SPILL_CAP); str("OBSERVATION (tool_call_id=", c.id, " tool=", c.name, "):\n", cut_utf8(body, cap), if body.len > cap { str("\n...[truncated ", body.len - cap, " bytes]") } else { "" }) }
 fn msg(role const byte[:], content const byte[:]) byte[>..] { var o byte[>..] = []; o.append("{\"role\":"); jq(o, role); o.append(",\"content\":"); jq(o, content); o.push('}'); o }
 fn chat_body(msgs byte[>..][>..]&, tools const byte[:], native bool) byte[>..] {
 	var b byte[>..] = []; b.append("{\"messages\":[");
@@ -123,15 +123,62 @@ fn chat_body(msgs byte[>..][>..]&, tools const byte[:], native bool) byte[>..] {
 	b.push('}'); b
 }
 fn env_int(name const byte[:], dflt int) int { let v, ok = parse_int(getenv_or(name, "")); if ok && v > 0 { v } else { dflt } }
-fn server_ctx(url const byte[:]) int {
-	let v = find(url, "/v1/", 0);
-	if v < 0 { return 0; }
-	let r = net::http_fetch("GET", str(url[..v], "/props"), "", "", 5000);
-	if r.status != 200 { return 0; }
-	var d = json::Doc{}; let root, e = json::parse(r.body, d);
-	jint(d, json::member(d, json::member(d, root, "default_generation_settings"), "n_ctx"), 0)
+fn url_origin(url const byte[:]) byte[..] {
+	let s = find(url, "://", 0); if s < 0 { return str(""); }
+	var e = s + 3; while e < url.len && url[e] != '/' { e++; }
+	str(url[..e])
 }
-fn ctx_budget(url const byte[:], overhead int) int { let n = env_int("AMNI_CTX_TOKENS", 0); if n > 0 { return n - overhead; } let sc = server_ctx(url); (if sc > 0 { (sc - env_int("AMNI_LLM_MAX_TOKENS", 1200)) * 7 / 10 } else { 4777 }) - overhead }
+fn get_json(url const byte[:], body const byte[:], d json::Doc&) int {
+	let r = if body.len > 0 { net::http_fetch("POST", url, "Content-Type: application/json\r\n", body, 3000) } else { net::http_fetch("GET", url, "", "", 3000) };
+	if r.status != 200 { return -1; }
+	let root, e = json::parse(r.body, d); if e.len != 0 { -1 } else { root }
+}
+fn param_int(p const byte[:], key const byte[:]) int {
+	for ln in split(p, '\n') { let t = trim(ln); if starts_with(t, key) { let v, ok = parse_int(trim(t[key.len..])); if ok { return v; } } }
+	0
+}
+fn model_ctx(mi int, d json::Doc&) int {
+	var best = 0;
+	json::each(d, mi) { k, v => if ends_with(json::name_of(d, k), ".context_length") { let n = jint(d, v, 0); if n > best { best = n; } } };
+	best
+}
+var SRV_CTX = 0;
+var MODEL_CTX = 0;
+var CTX_SRC byte[>..] = [];
+fn probe_ctx(url const byte[:]) {
+	if SRV_CTX > 0 { return; }
+	let o = url_origin(url); if o.len == 0 { return; }
+	var d = json::Doc{}; let r = get_json(str(o, "/props"), "", d);
+	if r >= 0 {
+		SRV_CTX = jint(d, json::member(d, json::member(d, r, "default_generation_settings"), "n_ctx"), 0);
+		var sd = json::Doc{}; let sr = get_json(str(o, "/slots"), "", sd);
+		if sr >= 0 { json::each(sd, sr) { sl => let n = jint(sd, json::member(sd, sl, "n_ctx"), 0); if n > SRV_CTX { SRV_CTX = n; } } };
+		CTX_SRC = str("llama-server");
+		return;
+	}
+	var names byte[>..][>..] = []; let want = getenv_or("AMNI_LLM_MODEL", "");
+	if want.len > 0 { names.push(str(want)); } else {
+		var pd = json::Doc{}; let pr = get_json(str(o, "/api/ps"), "", pd);
+		if pr >= 0 { json::each(pd, json::member(pd, pr, "models")) { m => names.push(jstr(pd, json::member(pd, m, "name"))); } };
+		if names.len == 0 { var td = json::Doc{}; let tr = get_json(str(o, "/api/tags"), "", td); if tr >= 0 { json::each(td, json::member(td, tr, "models")) { m => names.push(jstr(td, json::member(td, m, "name"))); } }; }
+	}
+	if names.len != 1 { return; }
+	var body byte[>..] = []; body.append("{\"model\":"); jq(body, names[0]); body.push('}');
+	var od = json::Doc{}; let orr = get_json(str(o, "/api/show"), body, od);
+	if orr < 0 { return; }
+	MODEL_CTX = model_ctx(json::member(od, orr, "model_info"), od);
+	let nc = param_int(jstr(od, json::member(od, orr, "parameters")), "num_ctx");
+	SRV_CTX = if nc > 0 { nc } else if MODEL_CTX > 0 { min(MODEL_CTX, env_int("AMNI_OLLAMA_DEFAULT_CTX", 32768)) } else { 0 };
+	CTX_SRC = str("ollama");
+}
+fn server_ctx(url const byte[:]) int { probe_ctx(url); SRV_CTX }
+fn ctx_budget(url const byte[:], overhead int) int {
+	let n = env_int("AMNI_CTX_TOKENS", 0); if n > 0 { return n - overhead; }
+	let sc = server_ctx(url); let reply = env_int("AMNI_LLM_MAX_TOKENS", 1200);
+	(if sc > reply { sc - reply } else { 4777 }) - overhead
+}
+fn ctx_bytes(tokens int) int { tokens * 7 / 3 }
+fn spill_cap() int { let e = env_int("AMNI_SPILL_BYTES", 0); if e > 0 { return e; } let sc = if SRV_CTX > 0 { SRV_CTX } else { 7168 }; let reply = env_int("AMNI_LLM_MAX_TOKENS", 1200); max(2777, ctx_bytes(max(sc - reply, 0) / 4)) }
 fn summarize(url const byte[:], prev const byte[:], txt const byte[:]) byte[>..] {
 	var o byte[>..] = [];
 	let ok = llm_chat(url, "You keep the running summary of an agent's task. Merge the new messages into the previous summary. Keep the goal, decisions, facts learned, file paths, tool refs, errors and what is left to do. Under 300 words, plain text.", str("PREVIOUS SUMMARY:\n", prev, "\n\nNEW MESSAGES:\n", cut_utf8(txt, 12000)), "", o);
@@ -144,9 +191,9 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 	var native = getenv_or("AMNI_TOOL_MODE", "native") != "fenced";
 	var cwd byte[>..] = []; if !env("AMNI_WORKDIR", cwd) || cwd.len == 0 { cwd.clear(); env("PWD", cwd); }
 	var c = Ctx{};
+	probe_ctx(url); let spill = spill_cap(); SPILL_CAP = spill;
 	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, project_notes(cwd)), c) { out.append("bad context id"); return false; }
 	var ur byte[>..] = []; ur.append(user); var rx byte[>..] = []; if ctx_expand_refs(c, user, rx) > 0 { ur.append(rx); } ctx_add(c, msg("user", ur));
-	let spill = env_int("AMNI_SPILL_BYTES", 2777);
 	var msgs byte[>..][>..] = [];
 	var step = 0;
 	var last = false;
@@ -160,7 +207,9 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		last = budget_check(b, step, note);
 		if note.len > 0 { trace.append(str(note, "\n")); ctx_add(c, msg("user", note)); }
 		let fp = fence_prompt(tools);
-		let folded = ctx_compress(c, ctx_budget(url, tok_est(if native { tools.len } else { fp.len })), 4) { p, t => summarize(url, p, t) };
+		let ovh = tok_est(if native { tools.len } else { fp.len }); let bud = ctx_budget(url, ovh);
+		let folded = ctx_compress(c, bud, 4) { p, t => summarize(url, p, t) };
+		if getenv_or("AMNI_CTX_DEBUG", "") == "1" { trace.append(str("context window ", SRV_CTX, " (", CTX_SRC, "), model max ", MODEL_CTX, ", budget ", bud, " est tokens, tool output cap ", spill, " bytes, in context ", ctx_tokens(c), " est tokens\n")); }
 		if folded > 0 { trace.append(str("compressed ", folded, " messages into the summary; ", ctx_tokens(c), " tokens in context\n")); }
 		ctx_window(c, msgs);
 		if !native && !last { var s byte[>..] = []; s.append("{\"role\":\"system\",\"content\":"); jq(s, str(ctx_sys_text(c), "\n\n", fp)); s.push('}'); msgs[0] = copy(s); }

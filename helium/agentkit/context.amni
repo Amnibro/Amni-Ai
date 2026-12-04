@@ -6,7 +6,8 @@ import agentkit.sessions;
 import agentkit.screen;
 struct Ctx { id byte[>..] = [], dir byte[>..] = [], sys byte[>..] = [], sum byte[>..] = [], upto int = 1, offs int[>..] = [], lens int[>..] = [], toks int[>..] = [], kinds int[>..] = [], keys byte[>..][>..] = [], hashes uint[>..] = [], at int[>..] = [], spills int = 0 }
 fn ctx_root() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
-fn tok_est(n int) int { (n + 3) / 4 }
+fn tok_est(n int) int { (n + 2) / 3 }
+var SPILL_CAP = 2777;
 fn fnv(s const byte[:]) uint { var h uint = 14695981039346656037; for c in s { h = (h ^ (c as uint)) * 1099511628211; } h }
 fn safe_id(s const byte[:]) bool { if s.len == 0 || s.len > 96 { return false; } for c in s { if !(isalnum(c) || c == '-' || c == '_') { return false; } } true }
 fn ctx_file(c Ctx&, ext const byte[:]) byte[>..] { str(c.dir, "/", c.id, ext) }
@@ -46,11 +47,15 @@ fn msg_text(line const byte[:], cap int) byte[>..] {
 	json::each(d, json::member(d, r, "tool_calls")) { t => let f = json::member(d, t, "function"); o.append(" [calls "); o.append(jstr(d, json::member(d, f, "name"))); o.push(' '); o.append(cut_utf8(jstr(d, json::member(d, f, "arguments")), 300)); o.push(']'); };
 	o
 }
+fn ctx_from(c Ctx&, from int) int { var t = tok_est(ctx_sys_text(c).len); if c.toks.len > 0 && from > 0 { t += c.toks[0]; } for i in max(from, 1)..c.toks.len { t += c.toks[i]; } t }
 fn ctx_compress<F>(c Ctx&, budget int, keep int) int {
 	var folded = 0;
 	while ctx_tokens(c) > budget {
-		var cut = c.offs.len - keep;
+		let lim = c.offs.len - keep;
+		var cut = c.upto;
+		while ctx_from(c, cut) > budget && cut < lim { cut++; }
 		while cut > c.upto && c.kinds[cut] == 2 { cut--; }
+		if cut <= c.upto { cut = lim; while cut > c.upto && c.kinds[cut] == 2 { cut--; } }
 		if cut <= c.upto { break; }
 		var txt byte[>..] = [];
 		for i in c.upto..cut { txt.append(msg_text(ctx_msg(c, i), 1500)); txt.push('\n'); }
@@ -88,7 +93,7 @@ fn context_read(ref const byte[:], lines const byte[:], query const byte[:], exc
 	for i in 0..ls.len {
 		let n = i + 1;
 		let want = if q.len > 0 || x.len > 0 { (q.len == 0 || any_of(ls[i], q)) && !any_of(ls[i], x) } else if aok { n >= a && n <= (if bok { b } else { a }) } else { n <= 40 };
-		if want && out.len < 6000 && hits < 77 { out.append(str(n)); out.append(": "); out.append(ls[i]); out.push('\n'); hits++; }
+		if want && out.len < max(6000, SPILL_CAP) && hits < max(77, SPILL_CAP / 77) { out.append(str(n)); out.append(": "); out.append(ls[i]); out.push('\n'); hits++; }
 	}
 	out.append(str("[", ls.len, " lines total]"));
 	true
@@ -98,7 +103,7 @@ fn project_notes(start const byte[:]) byte[>..] {
 	var d byte[>..] = []; d.append(start);
 	while d.len > 0 { dirs.push(copy(d)); if d == "/" { break; } let p = str(parent_dir(d)); if p.len == 0 || p == d { break; } d.clear(); d.append(p); }
 	let nv = getenv_or("AMNI_CONTEXT_FILES", "AGENTS.md"); let names = split(nv, ':');
-	let cap, cok = parse_int(getenv_or("AMNI_CONTEXT_FILES_BYTES", "7000"));
+	let cap, cok = parse_int(getenv_or("AMNI_CONTEXT_FILES_BYTES", str(max(7000, SPILL_CAP))));
 	var o byte[>..] = [];
 	var k = dirs.len;
 	while k > 0 { k--; for n in names { var t byte[>..] = []; let p = str(dirs[k], if dirs[k] == "/" { "" } else { "/" }, n); if read_file(p, t) && t.len > 0 && o.len < (if cok { cap } else { 7000 }) { o.append("\n\n# "); o.append(p); o.push('\n'); o.append(cut_utf8(t, (if cok { cap } else { 7000 }) - o.len)); } } }
@@ -181,7 +186,7 @@ fn ctx_expand_refs(c Ctx&, text const byte[:], out byte[>..]&) int {
 		if dup { continue; } seen.push(str(tag));
 		var body byte[>..] = []; ref_resolve(kinds[i], argv[i], body);
 		out.append("\n\n"); out.append(tag); out.push('\n');
-		out.append(ctx_spill(c, body, 2000));
+		out.append(ctx_spill(c, body, SPILL_CAP));
 		n++;
 	}
 	n
