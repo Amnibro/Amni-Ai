@@ -113,11 +113,57 @@ fn test_loop_rebase() {
 	}
 	check("next segment reads the rolling log of changes and remaining first", saw);
 }
+fn test_confidence() {
+	var s = Spine{}; spine_open("cf", s);
+	spine_scan(s, "[1 What is the person saying to me] wants the port fixed\nCONFIDENCE 1: 0.90 | the request is explicit\n[5 Okay what's the problem they need my help with] port missing\nCONFIDENCE 5: 0.80 | config read directly");
+	check("confidence logged per step with reason", s.confs.len == 2 && s.confs[0] > 700 && contains(s.creasons[0], "explicit"));
+	let c1 = s.conf;
+	spine_conf_apply(s, 5, -1, "tool error", "setback");
+	let d1 = c1 - s.conf;
+	spine_conf_apply(s, 5, -1, "test failed", "setback");
+	let d2 = c1 - d1 - s.conf;
+	check("setbacks lower confidence slowly", d1 > 0 && d1 <= 45 && d2 > 0 && d2 <= 45);
+	check("slow decay does not trigger a revisit", s.revisit == 0);
+	let before_corr = s.conf;
+	spine_conf_apply(s, 0, -1, "speaker says the fix is wrong", "correction");
+	check("user correction drops confidence sharply", before_corr - s.conf >= 300);
+	check("user correction triggers re-check of problem and knowns", s.recheck == 1 && contains(spine_revisit_note(s), spine_label(5)) && contains(spine_revisit_note(s), spine_label(7)));
+	check("confidence drop triggers try something different and continue or rebase", s.revisit == 1 && contains(spine_revisit_note(s), spine_label(15)) && contains(spine_revisit_note(s), spine_label(17)));
+	var s2 = Spine{}; spine_open("cf", s2);
+	check("confidence survives reload", s2.conf == s.conf && s2.recheck == 1);
+	let rb = spine_readback(s2, "context was compacted");
+	check("readback includes confidence history and willingness", contains(rb, "CONFIDENCE HISTORY:") && contains(rb, "the request is explicit") && contains(rb, "APPROACH WILLINGNESS:"));
+	var lo = Spine{}; lo.conf = 300;
+	var hi = Spine{}; hi.conf = 900;
+	check("low confidence means smaller reversible moves and asking", contains(spine_willingness(lo), "smaller, reversible moves") && contains(spine_willingness(lo), "ask the speaker"));
+	check("high confidence allows bolder steps", contains(spine_willingness(hi), "Bold, larger steps"));
+	check("review weighs low-confidence findings", contains(spine_review_prompt(s2), "Weigh low-confidence findings"));
+	var j byte[>..] = []; read_file(spine_file(s, ".spine.jsonl"), j);
+	check("journal entry stores confidence and reason", contains(j, "\"confidence\":") && contains(j, "confidence_reason"));
+}
+fn test_correction_turns() {
+	let url = getenv_or("SPINE_TEST_URL", ""); if url.len == 0 { return; }
+	var ms Mcp[>..] = []; var tr byte[>..] = []; var o byte[>..] = [];
+	let ok1 = agent_chat(url, "You are a test assistant.", "parse the config and report the port", ms, 30, "corr1", tr, o);
+	var s1 = Spine{}; spine_open("corr1", s1);
+	let c1 = s1.conf;
+	var tr2 byte[>..] = []; var o2 byte[>..] = [];
+	let ok2 = agent_chat(url, "You are a test assistant.", "thanks, can you also list the skills?", ms, 30, "corr1", tr2, o2);
+	var s2 = Spine{}; spine_open("corr1", s2);
+	check("follow-up that is not a correction keeps confidence", ok1 && ok2 && s2.conf == c1 && s2.recheck == 0);
+	var tr3 byte[>..] = []; var o3 byte[>..] = [];
+	let ok3 = agent_chat(url, "You are a test assistant.", "that is wrong, the port should be 9090", ms, 30, "corr1", tr3, o3);
+	var s3 = Spine{}; spine_open("corr1", s3);
+	check("direct user correction drops confidence sharply", ok3 && c1 - s3.conf >= 300 && contains(tr3, "user correction detected"));
+	check("direct user correction sends it back to re-check assumptions", s3.recheck == 1 && s3.revisit == 1);
+}
 fn main() {
 	test_steps();
 	test_journal();
 	test_speaker();
 	test_forced_compaction();
+	test_confidence();
+	if getenv_or("SPINE_SCENARIO", "") == "correction" { test_correction_turns(); }
 	test_loop_compaction();
 	test_loop_rebase();
 	print("spine tests: ", PASS, " passed, ", FAILS, " failed");

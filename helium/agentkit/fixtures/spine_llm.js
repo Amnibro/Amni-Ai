@@ -23,13 +23,14 @@ const s = http.createServer((q, r) => {
     const msgs = body.messages || [];
     const sys = msgs.filter(m => m.role === "system").map(m => m.content).join("\n");
     const all = JSON.stringify(msgs);
-    const side = sys.includes("running summary") || sys.includes("compile an agent's recorded findings") || sys.includes("review a game plan");
+    const side = sys.includes("directly corrects the assistant") || sys.includes("running summary") || sys.includes("compile an agent's recorded findings") || sys.includes("review a game plan");
     if (!side) n++;
     const users = msgs.filter(m => m.role === "user");
     if (!side && msgs.length === 2 && users.length === 1 && !String(users[0].content).includes("Execute it now")) n = 1;
     fs.appendFileSync(log, JSON.stringify({ n, sys, all }) + "\n");
     let content;
-    if (sys.includes("compile an agent's recorded findings")) content = "GAME PLAN:\n1. Confirm port = 8080 under [server] in config.toml.\n2. Run the start script and confirm it binds 8080.";
+    if (sys.includes("directly corrects the assistant")) content = /wrong|not what i asked|incorrect/i.test(String((users[users.length - 1] || {}).content || "")) ? "CORRECTION: YES" : "CORRECTION: NO";
+    else if (sys.includes("compile an agent's recorded findings")) content = "GAME PLAN:\n1. Confirm port = 8080 under [server] in config.toml.\n2. Run the start script and confirm it binds 8080.";
     else if (sys.includes("review a game plan")) content = "REVIEW: OK";
     else if (all.includes("executing") || all.includes("Execute it now")) content = "FINAL: port fixed and verified";
     else if (sys.includes("running summary")) content = "summary: earlier steps are recorded in the spine journal";

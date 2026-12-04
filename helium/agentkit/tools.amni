@@ -148,6 +148,8 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, project_notes(cwd)), c) { out.append("bad context id"); return false; }
 	var sp = Spine{}; let spine = spine_on() && spine_open(c.id, sp);
 	let rthr = if spine { rebase_threshold(url) } else { 0 };
+	if spine && sp.turns > 0 { spine_correction_check(url, sp, spine_prev_answer(c), user, trace); }
+	if spine { sp.turns++; spine_save_state(sp); }
 	var ur byte[>..] = []; ur.append(user); var rx byte[>..] = []; if ctx_expand_refs(c, user, rx) > 0 { ur.append(rx); } ctx_add(c, msg("user", ur));
 	let spill = env_int("AMNI_SPILL_BYTES", 2777);
 	var msgs byte[>..][>..] = [];
@@ -193,6 +195,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 			var res byte[>..] = [];
 			if !cut { let cs2 = ctl_poll(c.id, rd); if cs2 > 0 { cut = true; ctl_send(c.id, if cs2 == 1 { str("stop") } else { str("redirect ", rd) }); } }
 			let ok = if cut { res.append("[skipped: the owner interrupted]"); false } else { tool_run(ms, calls[k].name, calls[k].args, res) };
+			if spine && !ok && !cut { spine_conf_apply(sp, 0, -1, str("tool ", calls[k].name, " failed: ", cut_utf8(trim(replace(res, "\n", " ")), 120)), "setback"); }
 			trace.append(str(if via_native { "native " } else { "fenced " }, calls[k].name, " ", cut_utf8(calls[k].args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
 			var scr byte[>..] = []; screen_ext(calls[k].name, res, scr);
 			let prior = ctx_seen(c, str(calls[k].name, " ", calls[k].args), res, c.offs.len);
