@@ -57,7 +57,7 @@ fn appimage_env() {
 }
 fn cfg_val(v const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(v, d); if e.len == 0 { str(jstr(d, r)) } else { str(v) } }
 fn cfg_read() {
-	URL = getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8807/v1/chat/completions"); STEPS = getenv_or("AMNI_TOOL_STEPS", "7"); SYS.clear(); PROV = false; WS = home();
+	URL = getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8797/v1/chat/completions"); STEPS = getenv_or("AMNI_TOOL_STEPS", "7"); SYS.clear(); PROV = false; WS = home();
 	var raw byte[>..] = []; if !read_file(cfg_path(), raw) { return; }
 	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" && v.len > 0 { URL = copy(v); } else if k == "steps" && v.len > 0 { STEPS = copy(v); } else if k == "system" { SYS = copy(v); } else if k == "providers" { PROV = v == "1"; } else if k == "workspace" && v.len > 0 { WS = copy(v); } }
 }
@@ -74,11 +74,96 @@ fn drain(p Proc&, out byte[>..]&) { var ln byte[>..] = []; while proc_line(p, 1,
 fn finish(p Proc&) { c_close(p.wfd as i32); c_close(p.rfd as i32); p.pid = -1; }
 fn new_chat() { SID.clear(); BL.clear(); LOFF = 0; VIEW = 0; ERR.clear(); FOLLOW = true; FOCUS = true; }
 fn open_session(id const byte[:]) { SID = str(id); BL.clear(); LOFF = 0; VIEW = 0; ERR.clear(); FOLLOW = true; FOCUS = true; }
+struct Prop { path byte[>..] = [], st byte[>..] = [], state int = 0 }
+var PROPS Prop[>..] = []; var PROP_SEL = -1; var SNAP_GIT byte[>..] = []; var SNAP_T0 byte[>..] = []; var SNAP_T1 byte[>..] = []; var SNAP_ON = false;
+var PROP_DIFF byte[>..] = []; var PROP_MSG byte[>..] = [];
+fn cap(cmd const byte[:]) byte[>..] {
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(copy(cmd));
+	var p = Proc{}; var o byte[>..] = [];
+	if !spawn(av, p) { return o; }
+	var ln byte[>..] = []; while proc_line(p, 2777, ln) { o.append(ln); o.push('\n'); }
+	o.append(p.buf[..]); p.buf.clear();
+	var rc = 0; for i in 0..277 { if reaped(p, rc) { break; } sleep_ms(10); }
+	finish(p); o
+}
+var TERM_ON = false; var TSH = Proc{}; var TSH_ON = false; var TOUT byte[>..] = []; var TIN byte[>..] = []; var TERM_WS byte[>..] = [];
+fn term_start() {
+	if TSH_ON && TERM_WS == WS { return; }
+	if TSH_ON { c_kill(TSH.pid as i32, 15); finish(TSH); TSH_ON = false; }
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("cd \"$1\" 2>/dev/null; exec stdbuf -oL -eL bash --norc --noprofile 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS));
+	TOUT.clear(); TERM_WS = copy(WS);
+	TSH_ON = spawn(av, TSH);
+	if TSH_ON { TOUT = str(tilde(WS), " $ shell ready\n"); } else { TOUT = str("Could not start the shell\n"); }
+}
+fn term_poll() {
+	if !TSH_ON { return; }
+	var chunk byte[>..] = []; chunk.resize(65536, 0);
+	for i in 0..17 { if !fd_ready(TSH.rfd, 0) { break; } let n = c_read(TSH.rfd as i32, ffi::ptr(chunk[..]), 65536 as uint); if n <= 0 { break; } TOUT.append(chunk[..n]); }
+	if TOUT.len > 200000 { var cut = TOUT.len - 150000; while cut < TOUT.len && TOUT[cut] != '\n' { cut++; } var rest byte[>..] = []; rest.append(TOUT[cut..]); TOUT.clear(); TOUT.append(rest); }
+}
+fn term_send() {
+	if trim(TIN).len == 0 { return; }
+	if !TSH_ON { term_start(); }
+	TOUT.append(str(tilde(WS), " $ ", TIN, "\n"));
+	proc_write(TSH, str(TIN, "\n"));
+	TIN.clear();
+}
+fn snap_git() byte[>..] { if SNAP_GIT.len == 0 { SNAP_GIT = str(ctx_dir(), "/desk-snap.git"); } SNAP_GIT }
+fn snap_cmd(args const byte[:]) byte[>..] { str("git -c core.hooksPath=/dev/null --git-dir=", shq(snap_git()), " --work-tree=", shq(WS), " ", args, " 2>/dev/null") }
+fn snap_tree() byte[>..] {
+	if !is_dir(snap_git()) { cap(str("git init -q --bare ", shq(snap_git()))); }
+	cap(snap_cmd("add -A ."));
+	str(trim(cap(snap_cmd("write-tree"))))
+}
+fn snap_begin() { SNAP_ON = WS.len > 1 && WS != home(); if !SNAP_ON { return; } if PROPS.len > 0 { prop_clear(); } SNAP_T0 = snap_tree(); }
+fn snap_collect() {
+	if !SNAP_ON || SNAP_T0.len == 0 { return; }
+	SNAP_T1 = snap_tree(); SNAP_ON = false;
+	if SNAP_T1 == SNAP_T0 { return; }
+	PROPS.clear(); PROP_SEL = -1;
+	for ln in split(cap(snap_cmd(str("--no-pager diff --no-color --name-status ", SNAP_T0, " ", SNAP_T1))), '\n') {
+		let t = find(ln, "\t", 0); if t <= 0 { continue; }
+		PROPS.push(Prop{ path: str(ln[t + 1..]), st: str(ln[..t]), state: 0 });
+	}
+	if PROPS.len > 0 { prop_select(0); VIEW = 2; }
+}
+fn prop_path(i int) byte[>..] { str(WS, "/", PROPS[i].path) }
+fn prop_select(i int) {
+	PROP_SEL = i; if i < 0 || i >= PROPS.len { return; }
+	PROP_DIFF = cap(snap_cmd(str("--no-pager diff --no-color ", SNAP_T0, " ", SNAP_T1, " -- ", shq(PROPS[i].path))));
+	PROP_MSG.clear();
+	DLINES.clear(); DLW = 0.0; DIFF_ON = true;
+	ED_PATH = prop_path(i);
+}
+fn prop_pending() int { var n = 0; for p in PROPS { if p.state == 0 { n++; } } n }
+fn prop_apply(i int) {
+	if i < 0 || i >= PROPS.len || PROPS[i].state != 0 { return; }
+	PROPS[i].state = 1; PROP_MSG = str("Applied ", PROPS[i].path, ". Undo restores the version from before the agent turn.");
+	if ED_PATH == prop_path(i) { let keep = copy(ED_PATH); open_file(keep); DIFF_ON = true; }
+}
+fn prop_restore(i int, from const byte[:]) {
+	let full = prop_path(i);
+	let in_src = trim(cap(snap_cmd(str("ls-tree --name-only ", from, " -- ", shq(PROPS[i].path))))).len > 0;
+	if in_src { cap(snap_cmd(str("restore --source=", from, " --worktree -- ", shq(PROPS[i].path)))); } else if file_exists(full) { delete_file(full); }
+}
+fn prop_reject(i int) {
+	if i < 0 || i >= PROPS.len || PROPS[i].state != 0 { return; }
+	prop_restore(i, SNAP_T0); PROPS[i].state = 2; PROP_MSG = str("Rejected ", PROPS[i].path, ". Restored the version from before the agent turn.");
+	if ED_PATH == prop_path(i) { let keep = copy(ED_PATH); open_file(keep); DIFF_ON = true; }
+}
+fn prop_undo(i int) {
+	if i < 0 || i >= PROPS.len || PROPS[i].state == 0 { return; }
+	if PROPS[i].state == 1 { prop_restore(i, SNAP_T0); } else { prop_restore(i, SNAP_T1); }
+	PROPS[i].state = 0; PROP_MSG = str("Undid the decision on ", PROPS[i].path);
+	if ED_PATH == prop_path(i) { let keep = copy(ED_PATH); open_file(keep); DIFF_ON = true; }
+}
+fn prop_clear() { PROPS.clear(); PROP_SEL = -1; PROP_DIFF.clear(); PROP_MSG.clear(); SNAP_T0.clear(); SNAP_T1.clear(); }
 fn start_turn(p const byte[:]) {
 	if RUNNING || trim(p).len == 0 { return; }
 	if SID.len == 0 { SID = str("desk-", time_ns() / 1000); BL.clear(); LOFF = 0; }
 	RSID = copy(SID); make_dirs(ctx_dir()); write_file(str(ctx_dir(), "/", RSID, ".stream"), "");
 	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("cd \"$1\" 2>/dev/null; exec \"$2\" chat \"$3\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS)); av.push(agent_bin()); av.push(str(p));
+	snap_begin();
 	if spawn(av, RUN) { RUNNING = true; T0 = clock(); STOP_T = 0.0; OUT.clear(); ERR.clear(); SBUF.clear(); SOFF = 0; FOLLOW = true; SS_T = -10.0; } else { ERR = str("Could not start ", agent_bin()); }
 }
 fn stop_turn() { if RUNNING && STOP_T == 0.0 { append_file(str(ctx_dir(), "/", RSID, ".ctl"), "stop\n"); STOP_T = clock(); } }
@@ -89,7 +174,7 @@ fn poll_turn() {
 	var rd byte[>..] = []; if read_file_range(str(ctx_dir(), "/", RSID, ".stream"), SOFF, 65536, rd) && rd.len > 0 { SBUF.append(rd); SOFF += rd.len; }
 	if STOP_T > 0.0 && clock() - STOP_T > 3.0 { c_kill(RUN.pid as i32, 15); STOP_T = -1.0; }
 	var rc = 0; if !reaped(RUN, rc) { return; }
-	drain(RUN, OUT); finish(RUN); RUNNING = false; LAST_S = clock() - T0; SBUF.clear(); SS_T = -10.0;
+	drain(RUN, OUT); finish(RUN); RUNNING = false; LAST_S = clock() - T0; SBUF.clear(); SS_T = -10.0; snap_collect();
 	if rc != 0 && STOP_T == 0.0 { ERR = err_tail(OUT); if ERR.len == 0 { ERR = str("The agent exited with code ", rc); } }
 	if rc != 0 { probe(); }
 }
@@ -384,10 +469,11 @@ fn settings(c ui::Context, x f32, w f32) {
 		label(c, cx, y, cw, "Model endpoint"); y += 28.0;
 		let _u = field(c, cx, y, cw, 44.0, URL, false, "url"); y += 56.0;
 		txt(c, cx, y, cw, 20.0, fit("OpenAI-compatible chat completions URL: llama-server or mlx_lm.server on this machine.", F_SMALL, cw), F_SMALL, C_DIM); y += 32.0;
-		let pw = (cw - 24.0) / 3.0;
-		if btn(c, cx, y, pw, 44.0, "llama-server :8807", 0) { URL = str("http://127.0.0.1:8807/v1/chat/completions"); probe(); }
-		if btn(c, cx + pw + 12.0, y, pw, 44.0, "mlx_lm :8080", 0) { URL = str("http://127.0.0.1:8080/v1/chat/completions"); probe(); }
-		if btn(c, cx + 2.0 * (pw + 12.0), y, pw, 44.0, "Test connection", 0) { probe(); }
+		let pw = (cw - 36.0) / 4.0;
+		if btn(c, cx, y, pw, 44.0, "Bonsai 27B :8797", if contains(URL, ":8797/") { 2 } else { 0 }) { URL = str("http://127.0.0.1:8797/v1/chat/completions"); probe(); }
+		if btn(c, cx + pw + 12.0, y, pw, 44.0, "Bonsai 9B :8807", if contains(URL, ":8807/") { 2 } else { 0 }) { URL = str("http://127.0.0.1:8807/v1/chat/completions"); probe(); }
+		if btn(c, cx + 2.0 * (pw + 12.0), y, pw, 44.0, "mlx_lm :8080", if contains(URL, ":8080/") { 2 } else { 0 }) { URL = str("http://127.0.0.1:8080/v1/chat/completions"); probe(); }
+		if btn(c, cx + 3.0 * (pw + 12.0), y, pw, 44.0, "Test connection", 0) { probe(); }
 		y += 56.0; txt(c, cx, y, cw, 20.0, ep_label(), F_SMALL, if EP_ST == 2 { C_ERR } else { C_SOFT }); y += 46.0;
 		label(c, cx, y, cw, "Max tool steps per turn"); y += 28.0;
 		let _s = field(c, cx, y, 120.0, 44.0, STEPS, false, "steps"); y += 70.0;
@@ -482,6 +568,7 @@ fn hunk_start(l const byte[:]) int { let p = find(l, "+", 0); if !starts_with(l,
 fn diff_lines(text const byte[:], w f32, out Line[>..]&) {
 	out.clear(); var no = 0; var inh = false;
 	for ln in split(text, '\n') {
+		if !inh && (starts_with(ln, "diff --git ") || starts_with(ln, "index ") || starts_with(ln, "--- ") || starts_with(ln, "+++ ") || starts_with(ln, "deleted file mode") || starts_with(ln, "new file mode") || starts_with(ln, "old mode") || starts_with(ln, "new mode") || starts_with(ln, "similarity index") || starts_with(ln, "rename ")) { continue; }
 		let h = hunk_start(ln); if starts_with(ln, "@@") { no = h; inh = true; }
 		let add = inh && starts_with(ln, "+"); let del = inh && starts_with(ln, "-");
 		if inh && !add && !starts_with(ln, "@@") && !starts_with(ln, "\\") { no++; }
@@ -490,15 +577,65 @@ fn diff_lines(text const byte[:], w f32, out Line[>..]&) {
 		out.push(Line{ t: str(pfx, ln), m: false, b: add });
 	}
 }
+var TLINES Line[>..] = []; var TLW = 0.0; var TLEN = -1;
+fn plain(t const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < t.len {
+		let ch = t[i];
+		if ch == 27 && i + 1 < t.len && t[i + 1] == '[' { i += 2; while i < t.len && !((t[i] >= 'A' && t[i] <= 'Z') || (t[i] >= 'a' && t[i] <= 'z')) { i++; } i++; continue; }
+		if ch == 27 && i + 1 < t.len && t[i + 1] == ']' { i += 2; while i < t.len && t[i] != 7 && !(t[i] == 27 && i + 1 < t.len && t[i + 1] == '\\') { i++; } i += if i < t.len && t[i] == 7 { 1 } else { 2 }; continue; }
+		if ch == '\r' { i++; continue; }
+		if ch == '\t' { o.append("    "); i++; continue; }
+		o.push(ch); i++;
+	}
+	o
+}
+fn term_pane(c ui::Context, ex f32, ty f32, ew f32, th f32, bw f32) {
+	ui::fill_rect(c, ui::rect(ex, ty, ew, th), 0.0, col(C_BG2));
+	ui::stroke_line(c, ex, ty + 0.5, ex + ew, ty + 0.5, 1.0, col(C_BORDER));
+	let bx = ex + 16.0;
+	txt(c, bx, ty + 12.0, bw - 120.0, 44.0, fit(str("Terminal  ", tilde(WS)), F_SMALL, bw - 120.0), F_SMALL, C_DIM);
+	if btn(c, ex + ew - 16.0 - 100.0, ty + 12.0, 100.0, 44.0, "Hide", 0) { TERM_ON = false; }
+	let oy = ty + 68.0; let ih = 44.0; let oh = th - 68.0 - ih - 24.0;
+	if TLW != bw || TLEN != TOUT.len { TLINES.clear(); for ln in split(plain(TOUT), '\n') { wrap_into(ln, F_MONO, bw - 16.0, false, false, TLINES); } TLW = bw; TLEN = TOUT.len; }
+	let lh = 20.0; let vis = (oh / lh) as int; let first = if TLINES.len > vis { TLINES.len - vis } else { 0 };
+	ui::fill_rect(c, ui::rect(bx, oy, bw, oh), 4.0, col(C_BG));
+	reg(ui::rect(bx, oy, bw, oh), 2, "terminal output");
+	var yy = oy + 4.0; for k in first..TLINES.len { txt(c, bx + 8.0, yy, bw - 16.0, lh, TLINES[k].t, F_MONO, C_SOFT); yy += lh; }
+	let iy = ty + th - ih - 12.0;
+	txt(c, bx, iy, 24.0, ih, "$", F_MONO, C_GOLD);
+	let _pf = ui::style_push_font(c, F_MONO);
+	ui::layout_space_push(c, ui::rect(bx + 24.0 - PX, iy - PY, bw - 24.0 - 112.0, ih));
+	let e = ui::edit_string(c, (ui::EDIT_FIELD | ui::EDIT_SIG_ENTER) as int, TIN, ui::FILTER_DEFAULT as int);
+	let _pp = ui::style_pop_font(c);
+	reg(ui::rect(bx + 24.0, iy, bw - 24.0 - 100.0, ih), 1, "terminal input");
+	if (e & ui::EDIT_COMMITTED as int) != 0 { term_send(); }
+	if btn(c, ex + ew - 16.0 - 88.0, iy, 88.0, ih, "Run", 1) { term_send(); }
+}
 fn code_view(c ui::Context, x f32, w f32) {
-	let CBW f32 = 112.0; let TW f32 = if w < 800.0 { 240.0 } else { 300.0 };
+	let TW f32 = if w < 800.0 { 240.0 } else { 300.0 };
+	let CBW f32 = min(112.0, (w - TW - 32.0 - 5.0 * 12.0) / 4.0);
 	let top f32 = 68.0; let hf = H as f32; let tw f32 = TW;
 	if FT_DIR.len == 0 || !starts_with(FT_DIR, WS) { FT_DIR = copy(WS); scan_tree(); }
 	if pane(c, "files", x, top, tw, hf - top, true) {
-		let rows = FT.len + 1; ui::layout_space_begin(c, ui::STATIC as int, max(hf - top, 24.0 + rows as f32 * 44.0 + 16.0), 9999); PY = top; CY0 = top; CY1 = hf;
+		let rows = FT.len + 1 + (if PROPS.len > 0 { PROPS.len + 2 } else { 0 }); ui::layout_space_begin(c, ui::STATIC as int, max(hf - top, 24.0 + rows as f32 * 44.0 + 16.0), 9999); PY = top; CY0 = top; CY1 = hf;
 		txt(c, x + 16.0, top + 12.0, tw - 32.0, 24.0, fit(tilde(FT_DIR), F_SMALL, tw - 32.0), F_SMALL, C_DIM);
-		var NAV byte[..] = []; var OPEN byte[..] = [];
+		var NAV byte[..] = []; var OPEN byte[..] = []; var PICKP = -1;
 		var y = top + 44.0;
+		if PROPS.len > 0 {
+			txt(c, x + 16.0, y, tw - 32.0, 24.0, str("Agent edits (", prop_pending(), " to review)"), F_SMALL, C_GOLD); y += 32.0;
+			for k in 0..PROPS.len {
+				let st, r = slot(c, x + 16.0, y, tw - 32.0, 44.0); reg(r, 2, str("edit ", PROPS[k].path)); let on = k == PROP_SEL; let hv = ui::input_is_mouse_hovering_rect(c, r);
+				if on || hv { ui::fill_rect(c, r, 4.0, col(C_PANEL2)); }
+				let tag = if PROPS[k].state == 1 { "applied" } else if PROPS[k].state == 2 { "rejected" } else if starts_with(PROPS[k].st, "A") { "added" } else if starts_with(PROPS[k].st, "D") { "deleted" } else { "modified" };
+				let tgw = ui::text_width(F_SMALL, tag);
+				txt(c, r.x + 12.0, r.y, r.w - 36.0 - tgw, r.h, tail_fit(PROPS[k].path, F_MONO, r.w - 36.0 - tgw), F_MONO, if on { C_TEXT } else { C_SOFT });
+				txt(c, r.x + r.w - 12.0 - tgw, r.y + 12.0, tgw, 20.0, tag, F_SMALL, if PROPS[k].state == 1 { C_ASOFT } else if PROPS[k].state == 2 { C_ERR } else { C_DIM });
+				if hit(c, r) { PICKP = k; }
+				y += 44.0;
+			}
+			y += 12.0;
+		}
 		if FT_DIR != WS && parent_dir(FT_DIR).len > 0 { let st, r = slot(c, x + 16.0, y, tw - 32.0, 44.0); reg(r, 2, ".."); let hv = ui::input_is_mouse_hovering_rect(c, r); if hv { ui::fill_rect(c, r, 4.0, col(C_PANEL2)); } txt(c, r.x + 12.0, r.y, r.w - 24.0, r.h, "..", F_MONO, C_SOFT); if hit(c, r) { NAV = str(parent_dir(FT_DIR)); } y += 44.0; }
 		for e in FT {
 			let st, r = slot(c, x + 16.0, y, tw - 32.0, 44.0); reg(r, 2, e.name); let on = !e.dir && joinp(FT_DIR, e.name) == ED_PATH; let hv = ui::input_is_mouse_hovering_rect(c, r);
@@ -507,7 +644,7 @@ fn code_view(c ui::Context, x f32, w f32) {
 			if hit(c, r) { if e.dir { NAV = joinp(FT_DIR, e.name); } else { OPEN = joinp(FT_DIR, e.name); } }
 			y += 44.0;
 		}
-		if NAV.len > 0 { FT_DIR = str(NAV); scan_tree(); } if OPEN.len > 0 { open_file(OPEN); }
+		if NAV.len > 0 { FT_DIR = str(NAV); scan_tree(); } if OPEN.len > 0 { PROP_SEL = -1; open_file(OPEN); } if PICKP >= 0 { prop_select(PICKP); }
 		ui::layout_space_end(c);
 	}
 	ui::end(c); CY0 = 0.0; CY1 = 99999.0;
@@ -518,20 +655,36 @@ fn code_view(c ui::Context, x f32, w f32) {
 		let bx = ex + 16.0; let bw = w - tw - 32.0;
 		let dirty = ED_BUF != ED_ORIG;
 		let rx = ex + w - tw - 16.0;
-		let pw = rx - 3.0 * CBW - 36.0 - bx; if pw >= 120.0 { txt(c, bx, top + 12.0, pw, 44.0, tail_fit(if ED_PATH.len == 0 { str("Pick a file from the tree") } else { str(relp(ED_PATH), if dirty { " *" } else { "" }) }, F_SEMI, pw), F_SEMI, C_TEXT); }
-		if btn(c, rx - CBW, top + 12.0, CBW, 44.0, "Save", if dirty { 1 } else { 0 }) { save_file(); }
-		if btn(c, rx - 2.0 * CBW - 12.0, top + 12.0, CBW, 44.0, if DIFF_ON { "Edit" } else { "Diff" }, 0) { if DIFF_ON { DIFF_ON = false; } else { start_diff(); } }
-		if btn(c, rx - 3.0 * CBW - 24.0, top + 12.0, CBW, 44.0, "Ask agent", 0) { if ED_PATH.len > 0 { INPUT = str("Look at @file:", ED_PATH, " and "); VIEW = 0; FOCUS = true; } }
-		let ey = top + 68.0; let eh = hf - ey - 44.0;
+		let reviewing = PROP_SEL >= 0 && PROP_SEL < PROPS.len;
+		let nb = if reviewing { 3.0 } else { 4.0 };
+		let pw = rx - nb * CBW - (nb + 1.0) * 12.0 - bx; if pw >= 120.0 { txt(c, bx, top + 12.0, pw, 44.0, tail_fit(if ED_PATH.len == 0 { str("Pick a file from the tree") } else { str(relp(ED_PATH), if dirty { " *" } else { "" }) }, F_SEMI, pw), F_SEMI, C_TEXT); }
+		if reviewing {
+			let ps = PROPS[PROP_SEL].state;
+			if ps == 0 {
+				if btn(c, rx - CBW, top + 12.0, CBW, 44.0, "Apply", 1) { prop_apply(PROP_SEL); }
+				if btn(c, rx - 2.0 * CBW - 12.0, top + 12.0, CBW, 44.0, "Reject", 0) { prop_reject(PROP_SEL); }
+			} else {
+				if btn(c, rx - CBW, top + 12.0, CBW, 44.0, "Undo", 0) { prop_undo(PROP_SEL); }
+			}
+			if btn(c, rx - 3.0 * CBW - 24.0, top + 12.0, CBW, 44.0, "Done", 0) { if prop_pending() == 0 { prop_clear(); } else { PROP_SEL = -1; DIFF_ON = false; } }
+		} else {
+			if btn(c, rx - CBW, top + 12.0, CBW, 44.0, "Save", if dirty { 1 } else { 0 }) { save_file(); }
+			if btn(c, rx - 2.0 * CBW - 12.0, top + 12.0, CBW, 44.0, if DIFF_ON { "Edit" } else { "Diff" }, 0) { if DIFF_ON { DIFF_ON = false; } else { start_diff(); } }
+			if btn(c, rx - 3.0 * CBW - 24.0, top + 12.0, CBW, 44.0, "Ask agent", 0) { if ED_PATH.len > 0 { INPUT = str("Look at @file:", ED_PATH, " and "); VIEW = 0; FOCUS = true; } }
+			if btn(c, rx - 4.0 * CBW - 36.0, top + 12.0, CBW, 44.0, "Terminal", if TERM_ON { 2 } else { 0 }) { TERM_ON = !TERM_ON; if TERM_ON { term_start(); } }
+		}
+		let th = if TERM_ON { 277.0 } else { 0.0 };
+		let ey = top + 68.0; let eh = hf - ey - 44.0 - th;
 		if DIFF_ON {
-			if DLW != bw { diff_lines(if DF_OUT.len == 0 && !DF_ON { str("No uncommitted changes in this file.") } else { DF_OUT[..] }, bw, DLINES); DLW = bw; }
+			if DLW != bw { diff_lines(if reviewing { PROP_DIFF[..] } else if DF_OUT.len == 0 && !DF_ON { str("No uncommitted changes in this file.") } else { DF_OUT[..] }, bw, DLINES); DLW = bw; }
 			var yy = ey; for l in DLINES { if yy > hf { break; } if l.b { ui::fill_rect(c, ui::rect(bx, yy, bw, 20.0), 0.0, col(C_PANEL2)); } txt(c, bx + 8.0, yy, bw - 16.0, 20.0, l.t, F_MONO, if l.b { C_ASOFT } else if starts_with(trim(l.t), "-") && !starts_with(trim(l.t), "---") { C_ERR } else { C_SOFT }); yy += 20.0; }
 		} else {
 			ui::layout_space_push(c, ui::rect(bx - PX, ey - PY, bw, eh)); reg(ui::rect(bx, ey, bw, eh), 1, "editor");
 			let _pf = ui::style_push_font(c, F_MONO); let _e = ui::edit_string(c, ui::EDIT_BOX as int, ED_BUF, ui::FILTER_DEFAULT as int); let _pp = ui::style_pop_font(c);
 		}
 		var lines = 1; for ch in ED_BUF { if ch == '\n' { lines++; } }
-		txt(c, bx, hf - 36.0, bw, 24.0, fit(if ED_MSG.len > 0 { copy(ED_MSG) } else { str(lines, " lines, ", ED_BUF.len, " bytes", if dirty { ", unsaved changes" } else { "" }) }, F_SMALL, bw), F_SMALL, C_DIM);
+		txt(c, bx, hf - 36.0 - th, bw, 24.0, fit(if reviewing && PROP_MSG.len > 0 { copy(PROP_MSG) } else if ED_MSG.len > 0 { copy(ED_MSG) } else { str(lines, " lines, ", ED_BUF.len, " bytes", if dirty { ", unsaved changes" } else { "" }) }, F_SMALL, bw), F_SMALL, C_DIM);
+		if TERM_ON { term_pane(c, ex, hf - th, w - tw, th, bw); }
 		ui::layout_space_end(c);
 	}
 	ui::end(c);
@@ -564,7 +717,7 @@ fn audit(path const byte[:]) int {
 	print(str("geometry: ", CTLS.len, " controls, ", bad, " failures")); bad
 }
 fn tick(c ui::Context, target gfx::Texture, live bool) {
-	poll_turn(); poll_helper(); poll_probe(); poll_picker(); poll_diff();
+	poll_turn(); poll_helper(); poll_probe(); poll_picker(); poll_diff(); term_poll();
 	if clock() - SS_T > 2.0 { scan_sessions(); } if clock() - PEND_T > 1.0 { refresh_pending(); }
 	load_ctx();
 	if live { ui::input_from_gfx(c); if INJ > 0 { ui::input_begin(c); ui::input_motion(c, IX, IY); ui::input_button(c, ui::BUTTON_LEFT as int, IX, IY, INJ == 1); ui::input_end(c); INJ = if INJ == 1 { 2 } else { 0 }; } let ss = gfx::screen_size(); W = ss.x as int; H = ss.y as int; } else { ui::input_begin(c); ui::input_end(c); }
@@ -580,6 +733,15 @@ fn main() {
 	var vw byte[>..] = []; if env("AMNI_DESKTOP_VIEW", vw) && vw == "settings" { VIEW = 1; } if vw == "code" { VIEW = 2; }
 	var ef byte[>..] = []; if env("AMNI_DESKTOP_FILE", ef) && ef.len > 0 { open_file(ef); }
 	if getenv_or("AMNI_DESKTOP_DIFF", "") == "1" { start_diff(); }
+	if getenv_or("AMNI_DESKTOP_TERM", "") == "1" { TERM_ON = true; VIEW = 2; term_start(); var tc byte[>..] = []; if env("AMNI_DESKTOP_TERM_CMD", tc) && tc.len > 0 { TIN = copy(tc); term_send(); for i in 0..77 { term_poll(); sleep_ms(10); } } }
+	if getenv_or("AMNI_DESKTOP_REVIEW", "") == "1" { snap_begin(); var rc_ byte[>..] = []; if env("AMNI_DESKTOP_REVIEW_CMD", rc_) && rc_.len > 0 { cap(str("cd ", shq(WS), " && ", rc_)); } snap_collect(); }
+	var ra byte[>..] = []; if env("AMNI_DESKTOP_REVIEW_ACT", ra) {
+		for act in split(ra, ',') {
+			let c_ = find(act, ":", 0); if c_ <= 0 { continue; }
+			let op = act[..c_]; let k, kok = parse_int(act[c_ + 1..]); if !kok { continue; }
+			if k >= 0 && k < PROPS.len { prop_select(k); if op == "apply" { prop_apply(k); } else if op == "reject" { prop_reject(k); } else if op == "undo" { prop_undo(k); } else if op == "select" { } }
+		}
+	}
 	var sid byte[>..] = []; if env("AMNI_DESKTOP_SESSION", sid) && sid.len > 0 { open_session(sid); }
 	if SHOT { if !gfx::open_headless(64, 64) { print("amni-ai-desktop: no GPU device"); exit(1); } } else if !gfx::open("Amni-AI", W, H, 17) { print("amni-ai-desktop: cannot open a window: ", gfx::error()[..]); exit(1); }
 	let ad = assets(); let fa = ui::create_font_atlas();

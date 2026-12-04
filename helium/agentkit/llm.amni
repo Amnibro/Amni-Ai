@@ -2,7 +2,7 @@ import json;
 import net.http;
 import agentkit.sys;
 import agentkit.providers;
-fn llm_url() byte[>..] { getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8807/v1/chat/completions") }
+fn llm_url() byte[>..] { getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8797/v1/chat/completions") }
 fn llm_sse(line const byte[:], sf const byte[:], content byte[>..]&, ids byte[>..][>..]&, names byte[>..][>..]&, args byte[>..][>..]&, used int&) {
 	if !starts_with(line, "data:") { return; } let t = trim(line[5..]); if t.len == 0 || t == "[DONE]" { return; }
 	var d = json::Doc{}; let r, e = json::parse(t, d); if e.len != 0 { return; }
