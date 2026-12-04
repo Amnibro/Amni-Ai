@@ -12,9 +12,10 @@ import agentkit.hooks;
 import agentkit.screen;
 import agentkit.curator;
 import agentkit.checkpoints;
+import agentkit.plan;
 import net.http;
 struct Call { id byte[>..] = [], name byte[>..] = [], args byte[>..] = [] }
-fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk. Returns ranked snippets with session and role.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills, one line each with name and when to use it.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read the full SKILL.md of one skill before following it.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill. It is checked and waits for the owner's approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"spawn_subagents\",\"description\":\"Run several independent subtasks in parallel, each in its own isolated agent with its own small disk-backed context and the same tools. Use it to fan out independent work; each returns only its final answer. Returns an array of {id, task, ok, answer}.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"tasks\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run a shell command and get its combined output. Low-risk read-only commands run at once; anything that writes, deletes, installs or pushes waits for the owner to approve the first time and is refused outright if it is clearly destructive. backend is local (default), docker:<container> or ssh:<host>.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"}},\"required\":[\"command\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"context_read\",\"description\":\"Read a large tool output that was stored on disk, by its ref, as a line range like 120-180, or the lines that contain query and do not contain exclude. Both are plain case-insensitive text; separate alternatives with |.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"exclude\":{\"type\":\"string\"}},\"required\":[\"ref\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Find tools on the configured MCP servers by keywords. Returns server, name, description and input schema.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call a tool found with mcp_search.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}}]" }
+fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk. Returns ranked snippets with session and role.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills, one line each with name and when to use it.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read the full SKILL.md of one skill before following it.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill. It is checked and waits for the owner's approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"spawn_subagents\",\"description\":\"Run several independent subtasks in parallel, each in its own isolated agent with its own small disk-backed context and the same tools. Use it to fan out independent work; each returns only its final answer. Returns an array of {id, task, ok, answer}.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"tasks\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run a shell command and get its combined output. Low-risk read-only commands run at once; anything that writes, deletes, installs or pushes waits for the owner to approve the first time and is refused outright if it is clearly destructive. backend is local (default), docker:<container> or ssh:<host>.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"}},\"required\":[\"command\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"context_read\",\"description\":\"Read a large tool output that was stored on disk, by its ref, as a line range like 120-180, or the lines that contain query and do not contain exclude. Both are plain case-insensitive text; separate alternatives with |.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"exclude\":{\"type\":\"string\"}},\"required\":[\"ref\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Find tools on the configured MCP servers by keywords. Returns server, name, description and input schema.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call a tool found with mcp_search.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"propose_plan\",\"description\":\"Draft a plan before you edit files: ordered steps, the files you will change, and the risks. The owner can edit or approve the plan in the app. When the review policy requires it, file-changing commands wait until the plan is approved. Call it again with a revised plan if the owner asks for changes.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"risks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"steps\"]}}}]" }
 fn tool_spec(ms Mcp[>..]&) byte[>..] {
 	let b = builtin_tools(); var o byte[>..] = []; o.append(b[..b.len - 1]);
 	for i in 0..ms.len {
@@ -49,6 +50,7 @@ fn tool_dispatch(ms Mcp[>..]&, name const byte[:], args const byte[:], out byte[
 	if name == "skill_propose" { return skill_propose(arg_s(d, r, "op"), arg_s(d, r, "name"), arg_s(d, r, "content"), arg_s(d, r, "old_string"), out); }
 	if name == "spawn_subagents" { var ts byte[>..][>..] = []; json::each(d, json::member(d, r, "tasks")) { t => ts.push(str(jstr(d, t))); }; if ts.len == 0 { out.append("tasks must be a non-empty array of strings"); return false; } return sub_run(ts, out); }
 	if name == "terminal" { return term_run(arg_s(d, r, "backend"), arg_s(d, r, "command"), out); }
+	if name == "propose_plan" { return plan_propose(PLAN_CID, args, out); }
 	if name == "context_read" { return context_read(arg_s(d, r, "ref"), arg_s(d, r, "lines"), arg_s(d, r, "query"), arg_s(d, r, "exclude"), out); }
 	if name == "mcp_search" { mcp_search(ms, arg_s(d, r, "query"), 7, out); return true; }
 	let direct = starts_with(name, "mcp__");
@@ -193,6 +195,8 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 	var c = Ctx{};
 	probe_ctx(url); let spill = spill_cap(); SPILL_CAP = spill;
 	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, project_notes(cwd)), c) { out.append("bad context id"); return false; }
+	PLAN_CID = copy(c.id);
+	var scope_files byte[>..][>..] = []; var scope_risk = 0; var plan_hold = false;
 	var ur byte[>..] = []; ur.append(user); var rx byte[>..] = []; if ctx_expand_refs(c, user, rx) > 0 { ur.append(rx); } ctx_add(c, msg("user", ur));
 	var msgs byte[>..][>..] = [];
 	var step = 0;
@@ -208,7 +212,14 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		if note.len > 0 { trace.append(str(note, "\n")); ctx_add(c, msg("user", note)); }
 		let fp = fence_prompt(tools);
 		let ovh = tok_est(if native { tools.len } else { fp.len }); let bud = ctx_budget(url, ovh);
-		let folded = ctx_compress(c, bud, 4) { p, t => summarize(url, p, t) };
+		ctx_reload_sum(c);
+		let trig = max(bud * 17 / 20, 1);
+		let before = ctx_tokens(c);
+		SUM_FAILED = false; CKPT_LAST = 0;
+		let folded = if bud > 0 && before > trig { ctx_compress(c, trig, 4) { p, t => summarize(url, p, t) } } else { 0 };
+		let after = ctx_tokens(c);
+		if folded > 0 { note_add(c.id, "compact", str("{\"before\":", before, ",\"after\":", after, ",\"ckpt\":", CKPT_LAST, ",\"folded\":", folded, ",\"window\":", SRV_CTX, ",\"summary\":", json_q(c.sum), "}")); }
+		if bud > 0 && before > trig && after > bud && !note_last_is(c.id, "giveup") { note_add(c.id, "giveup", str("{\"tokens\":", after, ",\"limit\":", bud, ",\"window\":", SRV_CTX, ",\"reason\":", json_q(if SUM_FAILED { "the summary call failed, so no older turns were folded" } else { "nothing older is left to fold: the recent turns alone exceed the budget" }), "}")); }
 		if getenv_or("AMNI_CTX_DEBUG", "") == "1" { trace.append(str("context window ", SRV_CTX, " (", CTX_SRC, "), model max ", MODEL_CTX, ", budget ", bud, " est tokens, tool output cap ", spill, " bytes, in context ", ctx_tokens(c), " est tokens\n")); }
 		if folded > 0 { trace.append(str("compressed ", folded, " messages into the summary; ", ctx_tokens(c), " tokens in context\n")); }
 		ctx_window(c, msgs);
@@ -233,7 +244,10 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		for k in 0..calls.len {
 			var res byte[>..] = [];
 			if !cut { let cs2 = ctl_poll(c.id, rd); if cs2 > 0 { cut = true; ctl_send(c.id, if cs2 == 1 { str("stop") } else { str("redirect ", rd) }); } }
-			let ok = if cut { res.append("[skipped: the owner interrupted]"); false } else { tool_run(ms, calls[k].name, calls[k].args, res) };
+			var gate = 0; var gmsg byte[>..] = [];
+			if !cut && calls[k].name != "propose_plan" { scope_load(c.id, scope_files, scope_risk); gate = plan_gate(c.id, calls[k].name, calls[k].args, cwd, scope_files, scope_risk, gmsg); scope_save(c.id, scope_files, scope_risk); }
+			let ok = if cut { res.append("[skipped: the owner interrupted]"); false } else if gate > 0 { res.append(gmsg); if gate == 2 { plan_hold = true; } false } else { tool_run(ms, calls[k].name, calls[k].args, res) };
+			if calls[k].name == "propose_plan" { var pp = Plan{}; if plan_load(c.id, pp) && pp.state == "pending" { plan_hold = true; } }
 			trace.append(str(if via_native { "native " } else { "fenced " }, calls[k].name, " ", cut_utf8(calls[k].args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
 			var scr byte[>..] = []; screen_ext(calls[k].name, res, scr);
 			let prior = ctx_seen(c, str(calls[k].name, " ", calls[k].args), res, c.offs.len);
@@ -243,6 +257,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 			else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(calls[k], body)); }
 		}
 		if obs.len > 0 { ctx_add(c, msg("user", obs)); }
+		if plan_hold { trace.append("plan waiting for the owner\n"); out.append("I drafted a plan. Review it in the plan card: edit it if needed, then approve it to build or reject it."); return true; }
 	}
 	false
 }

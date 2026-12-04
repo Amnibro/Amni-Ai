@@ -60,11 +60,34 @@ fn ctx_compress<F>(c Ctx&, budget int, keep int) int {
 		var txt byte[>..] = [];
 		for i in c.upto..cut { txt.append(msg_text(ctx_msg(c, i), 1500)); txt.push('\n'); }
 		let ns = F(c.sum, txt);
-		c.sum.clear(); c.sum.append(if ns.len > 0 { ns } else { str("[", cut - c.upto, " earlier messages are on disk and were not summarized]") });
+		if ns.len == 0 { SUM_FAILED = true; break; }
+		ctx_ckpt_save(c);
+		c.sum.clear(); c.sum.append(ns);
 		folded += cut - c.upto; c.upto = cut;
 		write_file_atomic(ctx_file(c, ".sum"), str(c.upto, "\n", c.sum));
 	}
 	folded
+}
+var SUM_FAILED = false;
+var CKPT_LAST = 0;
+fn ctx_cp_dir(c Ctx&) byte[>..] { str(c.dir, "/", c.id, ".cp") }
+fn ctx_ckpt_save(c Ctx&) int {
+	let d = ctx_cp_dir(c); make_dirs(d);
+	var n = 1; while file_exists(str(d, "/", n, ".sum")) { n++; }
+	var cur byte[>..] = []; if !read_file(ctx_file(c, ".sum"), cur) { cur = str(c.upto, "\n", c.sum); }
+	write_file(str(d, "/", n, ".sum"), cur);
+	if CKPT_LAST == 0 { CKPT_LAST = n; }
+	n
+}
+fn ctx_ckpt_restore(c Ctx&, n int) bool {
+	var t byte[>..] = []; if n <= 0 || !read_file(str(ctx_cp_dir(c), "/", n, ".sum"), t) { return false; }
+	write_file_atomic(ctx_file(c, ".sum"), t);
+	ctx_reload_sum(c); true
+}
+fn ctx_reload_sum(c Ctx&) {
+	var sm byte[>..] = [];
+	if read_file(ctx_file(c, ".sum"), sm) { let nl = find(sm, "\n", 0); let u, ok = parse_int(if nl > 0 { sm[..nl] } else { "" }); if ok && nl > 0 { c.upto = u; c.sum.clear(); c.sum.append(sm[nl + 1..]); } else if sm.len == 0 { c.upto = 1; c.sum.clear(); } }
+	else { c.upto = 1; c.sum.clear(); }
 }
 fn ctx_spill(c Ctx&, body const byte[:], cap int) byte[>..] {
 	if body.len <= cap { return str(body); }

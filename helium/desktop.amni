@@ -8,13 +8,14 @@ import json;
 import net.http;
 import net.tcp;
 import agentkit.sys;
+import agentkit.plan;
 extern "libc.so.6" {
 	fn d_readlink(p uint, b uint, n uint) int = "readlink";
 	fn d_setenv(k uint, v uint, o i32) i32 = "setenv";
 	fn d_execv(p uint, a uint) i32 = "execv";
 }
 struct Line { t byte[>..] = [], m bool = false, b bool = false }
-struct Block { kind int = 0, text byte[>..] = [], tool byte[>..] = [], args byte[>..] = [], res byte[>..] = [], id byte[>..] = [], tok byte[>..] = [], skill byte[>..] = [], st int = 0, open bool = false, lines Line[>..] = [], lw f32 = 0.0, h f32 = 0.0 }
+struct Block { kind int = 0, text byte[>..] = [], tool byte[>..] = [], args byte[>..] = [], res byte[>..] = [], id byte[>..] = [], tok byte[>..] = [], skill byte[>..] = [], st int = 0, open bool = false, lines Line[>..] = [], lw f32 = 0.0, h f32 = 0.0, before int = 0, after int = 0, ckpt int = 0, folded int = 0, win int = 0, rev int = 0, mi int = 0 }
 struct Sess { id byte[>..] = [], title byte[>..] = [], mt int = 0 }
 struct Ctl { x f32 = 0.0, y f32 = 0.0, w f32 = 0.0, h f32 = 0.0, g int = 0, name byte[>..] = [] }
 let C_BG = 0x08090B; let C_BG2 = 0x0D0F12; let C_PANEL = 0x111418; let C_PANEL2 = 0x161A20; let C_BORDER = 0x20242B; let C_BORDER2 = 0x2E343D;
@@ -39,7 +40,7 @@ fn none() ui::Color { ui::rgba(0, 0, 0, 0) }
 fn ctx_dir() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
 fn cfg_path() byte[>..] { getenv_or("AMNI_DESKTOP_CONFIG", home_path(".config/amni/desktop.toml")) }
 fn home() byte[>..] { var h byte[>..] = []; env("HOME", h); h }
-fn shq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for ch in s { if ch == '\'' { o.append("'\\''"); } else { o.push(ch); } } o.push('\''); o }
+fn desk_shq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for ch in s { if ch == '\'' { o.append("'\\''"); } else { o.push(ch); } } o.push('\''); o }
 fn tail_fit(s const byte[:], f ui::Font, w f32) byte[>..] { if ui::text_width(f, s) <= w { return str(s); } var n = s.len; while n > 0 && (ui::text_width(f, str("...", s[s.len - n..])) > w || (n < s.len && (s[s.len - n] & 0xC0) == 0x80)) { n--; } str("...", s[s.len - n..]) }
 fn relp(p const byte[:]) byte[>..] { if WS.len > 0 && p.len > WS.len + 1 && starts_with(p, WS) && p[WS.len] == '/' { str(p[WS.len + 1..]) } else { str(tilde(p)) } }
 fn tilde(p const byte[:]) byte[>..] { let h = home(); if h.len > 0 && starts_with(p, h) { str("~", p[h.len..]) } else { str(p) } }
@@ -58,22 +59,24 @@ fn appimage_env() {
 fn cfg_val(v const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(v, d); if e.len == 0 { str(jstr(d, r)) } else { str(v) } }
 fn cfg_read() {
 	URL = getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8797/v1/chat/completions"); STEPS = getenv_or("AMNI_TOOL_STEPS", "7"); SYS.clear(); PROV = false; WS = home();
+	PLAN_POLICY = plan_policy();
 	var raw byte[>..] = []; if !read_file(cfg_path(), raw) { return; }
-	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" && v.len > 0 { URL = copy(v); } else if k == "steps" && v.len > 0 { STEPS = copy(v); } else if k == "system" { SYS = copy(v); } else if k == "providers" { PROV = v == "1"; } else if k == "workspace" && v.len > 0 { WS = copy(v); } }
+	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" && v.len > 0 { URL = copy(v); } else if k == "steps" && v.len > 0 { STEPS = copy(v); } else if k == "system" { SYS = copy(v); } else if k == "providers" { PROV = v == "1"; } else if k == "workspace" && v.len > 0 { WS = copy(v); } else if k == "plan_policy" && (v == "always" || v == "worthwhile" || v == "skip") { PLAN_POLICY = copy(v); } }
 }
-fn cfg_save() { var o byte[>..] = []; o.append("url = "); jq(o, URL); o.append("\nsteps = "); jq(o, STEPS); o.append("\nsystem = "); jq(o, SYS); o.append(if PROV { "\nproviders = \"1\"\nworkspace = " } else { "\nproviders = \"0\"\nworkspace = " }); jq(o, WS); o.push('\n'); let p = cfg_path(); make_dirs(parent_dir(p)); write_file_atomic(p, o); SAVED = clock(); }
+fn cfg_save() { var o byte[>..] = []; o.append("url = "); jq(o, URL); o.append("\nsteps = "); jq(o, STEPS); o.append("\nsystem = "); jq(o, SYS); o.append(if PROV { "\nproviders = \"1\"\nworkspace = " } else { "\nproviders = \"0\"\nworkspace = " }); jq(o, WS); o.append("\nplan_policy = "); jq(o, PLAN_POLICY); o.push('\n'); let p = cfg_path(); make_dirs(parent_dir(p)); write_file_atomic(p, o); SAVED = clock(); }
 fn child_env() byte[>..][>..] {
 	var raw byte[>..] = []; read_file("/proc/self/environ", raw); var o byte[>..][>..] = [];
-	for kv in split(raw, 0 as! byte) { if kv.len == 0 || starts_with(kv, "AMNI_LLM_URL=") || starts_with(kv, "AMNI_CTX_ID=") || starts_with(kv, "AMNI_STREAM_FILE=") || starts_with(kv, "AMNI_TOOL_STEPS=") || starts_with(kv, "AMNI_SYSTEM=") || starts_with(kv, "AMNI_PROVIDERS_ENABLED=") || starts_with(kv, "AMNI_WORKDIR=") { continue; } o.push(str(kv)); }
+	for kv in split(raw, 0 as! byte) { if kv.len == 0 || starts_with(kv, "AMNI_LLM_URL=") || starts_with(kv, "AMNI_CTX_ID=") || starts_with(kv, "AMNI_STREAM_FILE=") || starts_with(kv, "AMNI_TOOL_STEPS=") || starts_with(kv, "AMNI_SYSTEM=") || starts_with(kv, "AMNI_PROVIDERS_ENABLED=") || starts_with(kv, "AMNI_WORKDIR=") || starts_with(kv, "AMNI_PLAN_POLICY=") { continue; } o.push(str(kv)); }
 	o.push(str("AMNI_LLM_URL=", URL)); o.push(str("AMNI_TOOL_STEPS=", STEPS)); o.push(str("AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" })); o.push(str("AMNI_WORKDIR=", WS)); if SYS.len > 0 { o.push(str("AMNI_SYSTEM=", SYS)); }
+	o.push(str("AMNI_PLAN_POLICY=", PLAN_POLICY));
 	o
 }
 fn spawn(av byte[>..][>..]&, p Proc&) bool { var ev = child_env(); if RSID.len > 0 { ev.push(str("AMNI_CTX_ID=", RSID)); ev.push(str("AMNI_STREAM_FILE=", ctx_dir(), "/", RSID, ".stream")); } proc_spawn(av, ev, p) }
 fn reaped(p Proc&, rc int&) bool { var st byte[>..] = []; st.resize(8, 0); if c_waitpid(p.pid as i32, ffi::ptr(st[..]), 1) != p.pid as i32 { return false; } rc = (le32(st, 0) >> 8) & 255; true }
 fn drain(p Proc&, out byte[>..]&) { var ln byte[>..] = []; while proc_line(p, 1, ln) { out.append(ln); out.push('\n'); } }
 fn finish(p Proc&) { c_close(p.wfd as i32); c_close(p.rfd as i32); p.pid = -1; }
-fn new_chat() { SID.clear(); BL.clear(); LOFF = 0; VIEW = 0; ERR.clear(); FOLLOW = true; FOCUS = true; }
-fn open_session(id const byte[:]) { SID = str(id); BL.clear(); LOFF = 0; VIEW = 0; ERR.clear(); FOLLOW = true; FOCUS = true; }
+fn new_chat() { SID.clear(); BL.clear(); LOFF = 0; NOTE_OFF = 0; MSG_N = 0; NOTES.clear(); PLAN = Plan{}; PLAN_REV = -1; PLAN_EDIT.clear(); PLAN_DIRTY = false; VIEW = 0; ERR.clear(); FOLLOW = true; FOCUS = true; }
+fn open_session(id const byte[:]) { SID = str(id); BL.clear(); LOFF = 0; NOTE_OFF = 0; MSG_N = 0; NOTES.clear(); PLAN = Plan{}; PLAN_REV = -1; PLAN_EDIT.clear(); PLAN_DIRTY = false; VIEW = 0; ERR.clear(); FOLLOW = true; FOCUS = true; }
 struct Prop { path byte[>..] = [], st byte[>..] = [], state int = 0 }
 var PROPS Prop[>..] = []; var PROP_SEL = -1; var SNAP_GIT byte[>..] = []; var SNAP_T0 byte[>..] = []; var SNAP_T1 byte[>..] = []; var SNAP_ON = false;
 var PROP_DIFF byte[>..] = []; var PROP_MSG byte[>..] = [];
@@ -109,9 +112,9 @@ fn term_send() {
 	TIN.clear();
 }
 fn snap_git() byte[>..] { if SNAP_GIT.len == 0 { SNAP_GIT = str(ctx_dir(), "/desk-snap.git"); } SNAP_GIT }
-fn snap_cmd(args const byte[:]) byte[>..] { str("git -c core.hooksPath=/dev/null --git-dir=", shq(snap_git()), " --work-tree=", shq(WS), " ", args, " 2>/dev/null") }
+fn snap_cmd(args const byte[:]) byte[>..] { str("git -c core.hooksPath=/dev/null --git-dir=", desk_shq(snap_git()), " --work-tree=", desk_shq(WS), " ", args, " 2>/dev/null") }
 fn snap_tree() byte[>..] {
-	if !is_dir(snap_git()) { cap(str("git init -q --bare ", shq(snap_git()))); }
+	if !is_dir(snap_git()) { cap(str("git init -q --bare ", desk_shq(snap_git()))); }
 	cap(snap_cmd("add -A ."));
 	str(trim(cap(snap_cmd("write-tree"))))
 }
@@ -130,7 +133,7 @@ fn snap_collect() {
 fn prop_path(i int) byte[>..] { str(WS, "/", PROPS[i].path) }
 fn prop_select(i int) {
 	PROP_SEL = i; if i < 0 || i >= PROPS.len { return; }
-	PROP_DIFF = cap(snap_cmd(str("--no-pager diff --no-color ", SNAP_T0, " ", SNAP_T1, " -- ", shq(PROPS[i].path))));
+	PROP_DIFF = cap(snap_cmd(str("--no-pager diff --no-color ", SNAP_T0, " ", SNAP_T1, " -- ", desk_shq(PROPS[i].path))));
 	PROP_MSG.clear();
 	DLINES.clear(); DLW = 0.0; DIFF_ON = true;
 	ED_PATH = prop_path(i);
@@ -143,8 +146,8 @@ fn prop_apply(i int) {
 }
 fn prop_restore(i int, from const byte[:]) {
 	let full = prop_path(i);
-	let in_src = trim(cap(snap_cmd(str("ls-tree --name-only ", from, " -- ", shq(PROPS[i].path))))).len > 0;
-	if in_src { cap(snap_cmd(str("restore --source=", from, " --worktree -- ", shq(PROPS[i].path)))); } else if file_exists(full) { delete_file(full); }
+	let in_src = trim(cap(snap_cmd(str("ls-tree --name-only ", from, " -- ", desk_shq(PROPS[i].path))))).len > 0;
+	if in_src { cap(snap_cmd(str("restore --source=", from, " --worktree -- ", desk_shq(PROPS[i].path)))); } else if file_exists(full) { delete_file(full); }
 }
 fn prop_reject(i int) {
 	if i < 0 || i >= PROPS.len || PROPS[i].state != 0 { return; }
@@ -160,7 +163,7 @@ fn prop_undo(i int) {
 fn prop_clear() { PROPS.clear(); PROP_SEL = -1; PROP_DIFF.clear(); PROP_MSG.clear(); SNAP_T0.clear(); SNAP_T1.clear(); }
 fn start_turn(p const byte[:]) {
 	if RUNNING || trim(p).len == 0 { return; }
-	if SID.len == 0 { SID = str("desk-", time_ns() / 1000); BL.clear(); LOFF = 0; }
+	if SID.len == 0 { SID = str("desk-", time_ns() / 1000); BL.clear(); LOFF = 0; NOTE_OFF = 0; MSG_N = 0; NOTES.clear(); }
 	RSID = copy(SID); make_dirs(ctx_dir()); write_file(str(ctx_dir(), "/", RSID, ".stream"), "");
 	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("cd \"$1\" 2>/dev/null; exec \"$2\" chat \"$3\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS)); av.push(agent_bin()); av.push(str(p));
 	snap_begin();
@@ -197,9 +200,9 @@ fn pick_folder() {
 }
 fn poll_picker() { if !PICKING { return; } drain(PICK, POUT); var rc = 0; if !reaped(PICK, rc) { return; } drain(PICK, POUT); finish(PICK); PICKING = false; let p = trim(POUT); if rc == 0 && p.len > 0 && is_dir(p) { WS = str(p); FT_DIR = str(p); scan_tree(); cfg_save(); } }
 fn open_terminal() {
-	var pre byte[>..] = []; pre.append(str("AMNI_LLM_URL=", shq(URL), " AMNI_TOOL_STEPS=", shq(STEPS), " AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" }, " AMNI_WORKDIR=", shq(WS)));
-	let inner = str("t=$(command -v konsole || command -v kitty || command -v alacritty || command -v foot || command -v gnome-terminal || command -v xterm); exec env ", pre, " \"$t\" -e ", shq(agent_bin()), " tui");
-	run_command(str("cd ", shq(WS), " && setsid -f sh -c ", shq(inner), " >/dev/null 2>&1"));
+	var pre byte[>..] = []; pre.append(str("AMNI_LLM_URL=", desk_shq(URL), " AMNI_TOOL_STEPS=", desk_shq(STEPS), " AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" }, " AMNI_WORKDIR=", desk_shq(WS)));
+	let inner = str("t=$(command -v konsole || command -v kitty || command -v alacritty || command -v foot || command -v gnome-terminal || command -v xterm); exec env ", pre, " \"$t\" -e ", desk_shq(agent_bin()), " tui");
+	run_command(str("cd ", desk_shq(WS), " && setsid -f sh -c ", desk_shq(inner), " >/dev/null 2>&1"));
 }
 fn ep_base() byte[>..] { let v = find(URL, "/v1/", 0); if v > 0 { str(URL[..v]) } else { str(URL) } }
 fn probe() { EP = net::http_start("GET", str(ep_base(), "/v1/models"), "Accept: application/json\r\n", ""); EP_ON = true; EP_T = clock(); EP_ST = 0; }
@@ -228,10 +231,66 @@ fn add_line(ln const byte[:]) {
 }
 fn load_ctx() {
 	if SID.len == 0 { return; }
-	var rd byte[>..] = []; if !read_file_range(str(ctx_dir(), "/", SID, ".jsonl"), LOFF, 4194304, rd) || rd.len == 0 { return; }
-	let e = last_nl(rd); if e < 0 { return; }
-	for ln in split(rd[..e], '\n') { if ln.len > 0 { add_line(ln); } }
+	var rd byte[>..] = []; if !read_file_range(str(ctx_dir(), "/", SID, ".jsonl"), LOFF, 4194304, rd) || rd.len == 0 { load_notes(); return; }
+	let e = last_nl(rd); if e < 0 { load_notes(); return; }
+	for ln in split(rd[..e], '\n') { if ln.len > 0 { let b0 = BL.len; add_line(ln); MSG_N++; for k in b0..BL.len { BL[k].mi = MSG_N; } } }
 	LOFF += e + 1;
+	load_notes();
+}
+var NOTE_OFF = 0; var MSG_N = 0;
+var PLAN = Plan{}; var PLAN_EDIT byte[>..] = []; var PLAN_DIRTY = false; var PLAN_REV = -1; var PLAN_POLICY byte[>..] = [];
+var NOTES Note[>..] = [];
+struct Note { kind byte[>..] = [], summary byte[>..] = [], at int = 0, before int = 0, after int = 0, ckpt int = 0, folded int = 0, win int = 0, rev int = 0, state byte[>..] = [], reason byte[>..] = [], used bool = false }
+fn load_notes() {
+	if SID.len == 0 { return; }
+	var rd byte[>..] = []; if read_file_range(note_path(SID), NOTE_OFF, 4194304, rd) && rd.len > 0 {
+		let e = last_nl(rd);
+		if e >= 0 {
+			for ln in split(rd[..e], '\n') {
+				if ln.len == 0 { continue; }
+				var d = json::Doc{}; let r, er = json::parse(ln, d); if er.len != 0 { continue; }
+				var n = Note{}; n.kind = str(jstr(d, json::member(d, r, "kind"))); n.at = jint(d, json::member(d, r, "at"), 0);
+				n.before = jint(d, json::member(d, r, "before"), jint(d, json::member(d, r, "tokens"), 0)); n.after = jint(d, json::member(d, r, "after"), jint(d, json::member(d, r, "limit"), 0)); n.ckpt = jint(d, json::member(d, r, "ckpt"), 0);
+				n.folded = jint(d, json::member(d, r, "folded"), 0); n.win = jint(d, json::member(d, r, "window"), 0); n.rev = jint(d, json::member(d, r, "rev"), 0);
+				n.state = str(jstr(d, json::member(d, r, "state"))); n.reason = str(jstr(d, json::member(d, r, "reason")));
+				n.summary = str(jstr(d, json::member(d, r, "summary")));
+				NOTES.push(copy(n));
+			}
+			NOTE_OFF += e + 1;
+		}
+	}
+	place_notes();
+	plan_sync();
+}
+fn note_block(n Note&) Block {
+	var b = Block{}; b.mi = n.at;
+	if n.kind == "compact" { b.kind = 4; } else if n.kind == "giveup" { b.kind = 6; b.text = copy(n.reason); } else { b.kind = 5; }
+	if n.kind == "compact" && getenv_or("AMNI_DESKTOP_EXPAND", "") == "1" { b.open = true; }
+	b.before = n.before; b.after = n.after; b.ckpt = n.ckpt; b.folded = n.folded; b.win = n.win; b.rev = n.rev; b.res = copy(n.state);
+	if n.kind == "compact" { b.text = copy(n.summary); } else if n.kind == "giveup" { b.text = str(n.reason, ". Nothing was dropped: the full transcript stays on disk. Start a new chat, or raise the model's context window."); }
+	b
+}
+fn place_notes() {
+	for i in 0..NOTES.len {
+		if NOTES[i].used { continue; }
+		if NOTES[i].kind == "plan" { NOTES[i].used = true; continue; }
+		if NOTES[i].at > MSG_N { continue; }
+		var pos = BL.len;
+		for k in 0..BL.len { if BL[k].mi > NOTES[i].at { pos = k; break; } }
+		var b = note_block(NOTES[i]);
+		var nb Block[>..] = [];
+		for k in 0..pos { nb.push(copy(BL[k])); }
+		nb.push(copy(b));
+		for k in pos..BL.len { nb.push(copy(BL[k])); }
+		BL.clear(); for x in nb { BL.push(copy(x)); }
+		NOTES[i].used = true;
+	}
+}
+fn plan_sync() {
+	var p = Plan{}; let had = plan_load(SID, p);
+	if !had { PLAN = Plan{}; PLAN_REV = -1; PLAN_EDIT.clear(); PLAN_DIRTY = false; return; }
+	if p.rev != PLAN_REV || p.state != PLAN.state { if !PLAN_DIRTY || p.rev != PLAN_REV { PLAN_EDIT = copy(p.text); PLAN_DIRTY = false; } PLAN_REV = p.rev; }
+	PLAN = copy(p);
 }
 fn title_of(id const byte[:], p const byte[:]) byte[>..] {
 	for k in 0..TC_ID.len { if TC_ID[k] == id { return copy(TC_T[k]); } }
@@ -247,11 +306,11 @@ fn scan_sessions() {
 		var k = SS.len; SS.push(copy(s)); while k > 0 && SS[k - 1].mt < SS[k].mt { let t = copy(SS[k - 1]); SS[k - 1] = copy(SS[k]); SS[k] = copy(t); k--; }
 	}
 }
-fn term_dir() byte[>..] { getenv_or("AMNI_TERM_DIR", home_path(".local/share/ami-atex/term")) }
+fn desk_term_dir() byte[>..] { getenv_or("AMNI_TERM_DIR", home_path(".local/share/ami-atex/term")) }
 fn skill_pend() byte[>..] { let s = getenv_or("AMNI_SKILL_DIRS", home_path(".config/amni/skills")); let c = find(s, ":", 0); str(if c > 0 { s[..c] } else { s[..] }, "/.pending") }
 fn refresh_pending() {
 	PEND_T = clock(); PT.clear(); PC.clear(); PS.clear();
-	var t byte[>..] = []; if read_file(str(term_dir(), "/pending.jsonl"), t) { for ln in split(t, '\n') { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len == 0 { PT.push(str(jstr(d, json::member(d, r, "token")))); PC.push(str(jstr(d, json::member(d, r, "cmd")))); } } }
+	var t byte[>..] = []; if read_file(str(desk_term_dir(), "/pending.jsonl"), t) { for ln in split(t, '\n') { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len == 0 { PT.push(str(jstr(d, json::member(d, r, "token")))); PC.push(str(jstr(d, json::member(d, r, "cmd")))); } } }
 	var ls byte[>..] = []; if list_dir(skill_pend(), ls) { for n in split(ls, '\n') { if ends_with(n, ".op") { PS.push(str(n[..n.len - 3])); } } }
 }
 fn pend_cmd(tok const byte[:]) int { for k in 0..PT.len { if PT[k] == tok { return k; } } -1 }
@@ -334,8 +393,8 @@ fn sidebar(c ui::Context, sw f32) {
 		}
 		if SS.len == 0 { txt(c, 16.0, 156.0, sw - 32.0, 22.0, "No sessions yet", F_SMALL, C_DIM); }
 		let ry = hf - 16.0 - 3.0 * 44.0 - 2.0 * 12.0;
-		if btn(c, 16.0, ry, hw0(sw), 44.0, "Remote", 0) { run_command(str("setsid -f xdg-open ", shq(remote_url("")), " >/dev/null 2>&1")); }
-		if btn(c, 16.0 + hw0(sw) + 12.0, ry, hw0(sw), 44.0, "Holo", 0) { run_command(str("setsid -f xdg-open ", shq(remote_url("/xr")), " >/dev/null 2>&1")); }
+		if btn(c, 16.0, ry, hw0(sw), 44.0, "Remote", 0) { run_command(str("setsid -f xdg-open ", desk_shq(remote_url("")), " >/dev/null 2>&1")); }
+		if btn(c, 16.0 + hw0(sw) + 12.0, ry, hw0(sw), 44.0, "Holo", 0) { run_command(str("setsid -f xdg-open ", desk_shq(remote_url("/xr")), " >/dev/null 2>&1")); }
 		if btn(c, 16.0, hf - 16.0 - 44.0 - 12.0 - 44.0, sw - 32.0, 44.0, if PICKING { str("Choosing folder...") } else { str("Folder: ", tilde(WS)) }, 0) { pick_folder(); }
 		let hw = (sw - 32.0 - 12.0) * 0.5;
 		if btn(c, 16.0, hf - 16.0 - 44.0, hw, 44.0, "Terminal", 0) { open_terminal(); }
@@ -365,8 +424,32 @@ fn header(c ui::Context, x f32, w f32) {
 }
 fn block_h(b Block&, cw f32) f32 {
 	if b.kind == 2 { if b.lw != cw { lay(str(cut_utf8(if b.res.len > 0 { b.res[..] } else { "(waiting for result)" }, 6000)), cw - 24.0, false, F_MONO, b.lines); for k in 0..b.lines.len { b.lines[k].m = true; } b.lw = cw; } return 44.0 + (if b.open { min(b.lines.len, 40) as f32 * 20.0 + 12.0 } else { 0.0 }); }
+	if b.kind == 4 { if !b.open { return 44.0; } if b.lw != cw { lay(copy(b.text), cw - 32.0, false, F_SMALL, b.lines); b.lw = cw; } return 44.0 + 12.0 + lines_h(b.lines) + 12.0; }
+	if b.kind == 6 { if b.lw != cw { lay(copy(b.text), cw - 32.0, false, F_SMALL, b.lines); b.lw = cw; } return 12.0 + 22.0 + 8.0 + lines_h(b.lines) + 12.0; }
 	if b.lw != cw { lay(copy(b.text), if b.kind == 0 { cw - 32.0 } else { cw }, b.kind == 1, if b.kind == 3 { F_SMALL } else { F_BODY }, b.lines); b.lw = cw; }
 	lines_h(b.lines) + (if b.kind == 0 { 24.0 } else { 0.0 })
+}
+fn commas(n int) byte[..] {
+	let s = str(n); var o byte[>..] = [];
+	for i in 0..s.len { if i > 0 && (s.len - i) % 3 == 0 { o.push(','); } o.push(s[i]); }
+	o
+}
+fn compact_chip(c ui::Context, b Block&, x f32, y f32, w f32, h f32) {
+	let st, r = slot(c, x, y, w, h); if st == 0 { return; }
+	ui::fill_rect(c, r, 4.0, col(C_PANEL)); ui::stroke_rect(c, r, 4.0, 1.0, col(C_BORDER));
+	let label = str("Context compacted  ", commas(b.before), " -> ", commas(b.after), " tokens");
+	let rb = if b.ckpt > 0 { 176.0 } else { 0.0 }; let sb = 140.0;
+	let bx2 = r.x + r.w - 12.0 - rb; let bx1 = (if b.ckpt > 0 { bx2 } else { r.x + r.w - 12.0 }) - 12.0 - sb;
+	txt(c, r.x + 16.0, r.y, bx1 - r.x - 28.0, 44.0, fit(label, F_SMALL, bx1 - r.x - 28.0), F_SMALL, C_SOFT);
+	if btn(c, bx1, y, sb, 44.0, if b.open { "Hide summary" } else { "Show summary" }, 0) { b.open = !b.open; b.lw = 0.0; }
+	if b.ckpt > 0 && btn(c, bx2, y, rb, 44.0, if b.st == 1 { "Checkpoint restored" } else { "Restore checkpoint" }, if b.st == 1 { 2 } else { 0 }) && b.st != 1 && !RUNNING { var cx = Ctx{}; if ctx_open(SID, "", cx) && ctx_ckpt_restore(cx, b.ckpt) { b.st = 1; } }
+	if b.open { var yy = r.y + 44.0 + 12.0; ui::stroke_line(c, r.x + 16.0, r.y + 44.0, r.x + r.w - 16.0, r.y + 44.0, 1.0, col(C_BORDER)); for l in b.lines { txt(c, r.x + 16.0, yy, r.w - 32.0, lh(l), l.t, F_SMALL, C_TEXT); yy += lh(l); } }
+}
+fn giveup_notice(c ui::Context, b Block&, x f32, y f32, w f32, h f32) {
+	let st, r = slot(c, x, y, w, h); if st == 0 { return; }
+	ui::fill_rect(c, r, 4.0, col(C_PANEL)); ui::stroke_rect(c, r, 4.0, 1.0, col(C_ERR));
+	txt(c, r.x + 16.0, r.y + 12.0, r.w - 32.0, 22.0, fit(str("Context compaction gave up: ", commas(b.before), " tokens still over the ", commas(b.after), "-token budget"), F_SEMI, r.w - 32.0), F_SEMI, C_ERR);
+	var yy = r.y + 12.0 + 22.0 + 8.0; for l in b.lines { txt(c, r.x + 16.0, yy, r.w - 32.0, lh(l), l.t, F_SMALL, C_SOFT); yy += lh(l); }
 }
 fn draw_lines(c ui::Context, ls Line[>..]&, x f32, y f32, w f32, fg int, f ui::Font) {
 	var yy = y;
@@ -403,11 +486,64 @@ fn step(c ui::Context, b Block&, x f32, y f32, w f32, h f32) {
 	if b.open { var yy = r.y + 44.0; for k in 0..min(b.lines.len, 40) { txt(c, r.x + 12.0, yy, r.w - 24.0, 20.0, b.lines[k].t, F_MONO, C_SOFT); yy += 20.0; } }
 	if hit(c, head) { b.open = !b.open; }
 }
+fn plan_visible() bool { SID.len > 0 && PLAN.state.len > 0 }
+fn plan_edit_h() f32 { var ls Line[>..] = []; lay(copy(PLAN_EDIT), 728.0 - 56.0, false, F_BODY, ls); min(max(lines_h(ls) + 24.0, 132.0), 308.0) }
+fn plan_card_h(cw f32) f32 {
+	if !plan_visible() { return 0.0; }
+	var ls Line[>..] = []; lay(copy(PLAN_EDIT), cw - 56.0, false, F_BODY, ls); let eh = min(max(lines_h(ls) + 24.0, 132.0), 308.0);
+	16.0 + 24.0 + 4.0 + 20.0 + 12.0 + eh + 12.0 + 44.0 + 16.0
+}
+fn plan_title() byte[..] {
+	if PLAN.state == "pending" { return str("Plan ready for review"); }
+	if PLAN.state == "approved" { return str("Plan approved"); }
+	if PLAN.state == "rejected" { return str("Plan rejected"); }
+	str("Plan recorded, no review needed")
+}
+fn plan_card(c ui::Context, x f32, y f32, w f32) {
+	let h = plan_card_h(w) - 16.0;
+	let st, r = slot(c, x, y, w, h); if st == 0 { return; }
+	let pending = PLAN.state == "pending";
+	ui::fill_rect(c, r, 4.0, col(C_PANEL)); ui::stroke_rect(c, r, 4.0, 1.0, col(if pending { C_BORDER2 } else { C_BORDER }));
+	let t = plan_title(); txt(c, r.x + 16.0, r.y + 16.0, r.w - 32.0, 24.0, t, F_SEMI, if PLAN.state == "rejected" { C_ERR } else { C_TEXT });
+	let sub = str(PLAN.why, if pending { ". Edit the steps, files or risks, then approve to build." } else { "" });
+	txt(c, r.x + 16.0, r.y + 44.0, r.w - 32.0, 20.0, fit(sub, F_SMALL, r.w - 32.0), F_SMALL, C_DIM);
+	var ls Line[>..] = []; lay(copy(PLAN_EDIT), r.w - 56.0, false, F_BODY, ls); let eh = min(max(lines_h(ls) + 24.0, 132.0), 308.0);
+	let ey = y + 16.0 + 24.0 + 4.0 + 20.0 + 12.0;
+	if pending {
+		let before = copy(PLAN_EDIT);
+		let est, er = slot(c, x + 16.0, ey, w - 32.0, eh); reg(er, 1, "plan editor");
+		let _f = ui::edit_string(c, ui::EDIT_BOX as int, PLAN_EDIT, ui::FILTER_DEFAULT as int);
+		if PLAN_EDIT != before { PLAN_DIRTY = true; }
+	} else {
+		ui::fill_rect(c, ui::rect(r.x + 16.0, ey, r.w - 32.0, eh), 4.0, col(C_BG2)); ui::stroke_rect(c, ui::rect(r.x + 16.0, ey, r.w - 32.0, eh), 4.0, 1.0, col(C_BORDER));
+		var yy = ey + 12.0; for l in ls { if yy + lh(l) > ey + eh - 8.0 { break; } txt(c, r.x + 28.0, yy, r.w - 56.0, lh(l), l.t, F_BODY, C_SOFT); yy += lh(l); }
+	}
+	let by = ey + eh + 12.0; let bw = 176.0;
+	if pending {
+		if btn(c, x + 16.0, by, bw, 44.0, "Approve plan", 1) { plan_decide_ui("approved"); }
+		if btn(c, x + 16.0 + bw + 12.0, by, bw, 44.0, "Reject plan", 0) { plan_decide_ui("rejected"); }
+	} else if PLAN.state == "rejected" {
+		txt(c, r.x + 16.0, by, r.w - 32.0, 44.0, fit("The agent will not build this plan. Send a message to ask for a new one.", F_SMALL, r.w - 32.0), F_SMALL, C_DIM);
+	} else {
+		txt(c, r.x + 16.0, by, r.w - 32.0, 44.0, fit("The agent builds from this plan.", F_SMALL, r.w - 32.0), F_SMALL, C_DIM);
+	}
+}
+fn plan_decide_ui(state const byte[:]) {
+	if RUNNING || HELPING || SID.len == 0 { return; }
+	PLAN.state = str(state);
+	if state == "approved" { PLAN.text = copy(PLAN_EDIT); }
+	PLAN_DIRTY = false;
+	plan_save(SID, PLAN);
+	note_add(SID, "plan", str("{\"state\":", json_q(state), ",\"rev\":", PLAN.rev, "}"));
+	if state == "approved" { start_turn(str("[plan approved] The owner approved this plan. Build it as written:\n", PLAN.text)); }
+	else { start_turn(str("[plan rejected] The owner rejected the plan. Do not build it. Ask what to change, or draft a new plan with propose_plan.")); }
+}
 fn transcript(c ui::Context, x f32, w f32) {
 	let top f32 = 68.0; let hh = H as f32 - top - 196.0; let cw = min(760.0, w - 48.0); let cx = x + (w - cw) * 0.5;
 	CY0 = top; CY1 = top + hh;
 	if pane(c, "chat", x, top, w, hh, true) {
 		var total f32 = 24.0; for k in 0..BL.len { total += block_h(BL[k], cw) + 16.0 + (if BL[k].kind == 2 { card_h(BL[k]) } else { 0.0 }); }
+		total += plan_card_h(cw);
 		let live = RUNNING && RSID == SID; let pt = if live { partial() } else { str("") }; let show_pt = pt.len > 0 && !(BL.len > 0 && BL[BL.len - 1].kind == 1 && BL[BL.len - 1].text == pt);
 		var pl Line[>..] = []; if show_pt { lay(pt, cw, true, F_BODY, pl); total += lines_h(pl) + 16.0; }
 		if live || HELPING { total += 38.0; } if ERR.len > 0 { total += 60.0; }
@@ -430,12 +566,16 @@ fn transcript(c ui::Context, x f32, w f32) {
 				if BL[k].kind == 0 { let st, r = slot(c, cx, y, cw, h); if st != 0 { ui::fill_rect(c, r, 4.0, col(C_PANEL2)); ui::stroke_rect(c, r, 4.0, 1.0, col(C_BORDER)); draw_lines(c, BL[k].lines, r.x + 16.0, r.y + 12.0, r.w - 32.0, C_TEXT, F_BODY); } }
 				else if BL[k].kind == 1 { let st, r = slot(c, cx, y, cw, h); if st != 0 { draw_lines(c, BL[k].lines, r.x, r.y, r.w, C_TEXT, F_BODY); } }
 				else if BL[k].kind == 3 { let st, r = slot(c, cx, y, cw, h); if st != 0 { draw_lines(c, BL[k].lines, r.x, r.y, r.w, C_DIM, F_SMALL); } }
+				else if BL[k].kind == 4 { compact_chip(c, BL[k], cx, y, cw, h); }
+				else if BL[k].kind == 6 { giveup_notice(c, BL[k], cx, y, cw, h); }
+				else if BL[k].kind == 5 { }
 				else { step(c, BL[k], cx, y, cw, h); }
 				y += h + 16.0;
 				if BL[k].kind == 2 { let ch = card_h(BL[k]); if ch > 0.0 { card(c, BL[k], cx, y, cw); y += ch; } }
 			}
 			if show_pt { let ph = lines_h(pl); let st, r = slot(c, cx, y, cw, ph); if st != 0 { draw_lines(c, pl, r.x, r.y, r.w, C_TEXT, F_BODY); } y += ph + 16.0; }
 			if live || HELPING { let el = if HELPING { str("Running the approved command...") } else { str(if STOP_T != 0.0 { "Stopping" } else { "Working" }, "  ", ((clock() - T0) as int), " s") }; let st, r = slot(c, cx, y, cw, 22.0); if st != 0 { let ph = (clock() * 3.0) as int % 3; for d in 0..3 { ui::fill_circle(c, ui::rect(r.x + d as f32 * 12.0, r.y + 7.0, 7.0, 7.0), col(if d == ph { C_ACCENT } else { C_BORDER2 })); } txt(c, r.x + 44.0, r.y, cw - 44.0, 22.0, el, F_SMALL, C_DIM); } y += 38.0; }
+			if plan_visible() { plan_card(c, cx, y, cw); y += plan_card_h(cw); }
 			if ERR.len > 0 { let st, r = slot(c, cx, y, cw, 44.0); if st != 0 { ui::stroke_rect(c, r, 4.0, 1.0, col(C_ERR)); txt(c, r.x + 12.0, r.y, cw - 24.0, 44.0, fit(str("Turn failed: ", ERR), F_SMALL, cw - 24.0), F_SMALL, C_ERR); } }
 		}
 		ui::layout_space_end(c);
@@ -464,7 +604,7 @@ fn label(c ui::Context, x f32, y f32, w f32, s const byte[:]) { txt(c, x, y, w, 
 fn settings(c ui::Context, x f32, w f32) {
 	let top f32 = 68.0; let hh = H as f32 - top; let cw = min(640.0, w - 48.0); let cx = x + (w - cw) * 0.5;
 	if pane(c, "settings", x, top, w, hh, true) {
-		ui::layout_space_begin(c, ui::STATIC as int, max(hh, 720.0), 99); PY = top;
+		ui::layout_space_begin(c, ui::STATIC as int, max(hh, 860.0), 99); PY = top;
 		var y = top + 26.0;
 		label(c, cx, y, cw, "Model endpoint"); y += 28.0;
 		let _u = field(c, cx, y, cw, 44.0, URL, false, "url"); y += 56.0;
@@ -482,6 +622,12 @@ fn settings(c ui::Context, x f32, w f32) {
 		label(c, cx, y, cw, "Hosted providers"); y += 28.0;
 		if btn(c, cx, y, 88.0, 44.0, if PROV { "On" } else { "Off" }, if PROV { 2 } else { 0 }) { PROV = !PROV; }
 		txt(c, cx + 100.0, y, cw - 100.0, 44.0, fit(if PROV { "Failed local calls fall back to ~/.config/amni/providers.tsv." } else { "Off: every request stays on this machine." }, F_SMALL, cw - 100.0), F_SMALL, C_DIM); y += 70.0;
+		label(c, cx, y, cw, "Plan review before the agent builds"); y += 28.0;
+		let qw = (cw - 24.0) / 3.0;
+		if btn(c, cx, y, qw, 44.0, "Always", if PLAN_POLICY == "always" { 2 } else { 0 }) { PLAN_POLICY = str("always"); }
+		if btn(c, cx + qw + 12.0, y, qw, 44.0, "When worthwhile", if PLAN_POLICY == "worthwhile" { 2 } else { 0 }) { PLAN_POLICY = str("worthwhile"); }
+		if btn(c, cx + 2.0 * (qw + 12.0), y, qw, 44.0, "Skip", if PLAN_POLICY == "skip" { 2 } else { 0 }) { PLAN_POLICY = str("skip"); }
+		y += 56.0; txt(c, cx, y, cw, 20.0, fit(if PLAN_POLICY == "always" { "Always: every plan waits for your review before the agent edits files." } else if PLAN_POLICY == "skip" { "Skip: the agent builds without stopping for plan review." } else { "When worthwhile: review only when the task spans several files or uses risky tools." }, F_SMALL, cw), F_SMALL, C_DIM); y += 46.0;
 		if btn(c, cx, y, 120.0, 44.0, "Save", 1) { let sv, sok = parse_int(trim(STEPS)); STEPS = if sok && sv > 0 { str(sv) } else { str("7") }; cfg_save(); probe(); }
 		if btn(c, cx + 132.0, y, 120.0, 44.0, "Back", 0) { VIEW = 0; }
 		if clock() - SAVED < 3.0 { txt(c, cx + 264.0, y, 200.0, 44.0, str("Saved to ", tilde(cfg_path())), F_SMALL, C_SOFT); }
@@ -734,7 +880,7 @@ fn main() {
 	var ef byte[>..] = []; if env("AMNI_DESKTOP_FILE", ef) && ef.len > 0 { open_file(ef); }
 	if getenv_or("AMNI_DESKTOP_DIFF", "") == "1" { start_diff(); }
 	if getenv_or("AMNI_DESKTOP_TERM", "") == "1" { TERM_ON = true; VIEW = 2; term_start(); var tc byte[>..] = []; if env("AMNI_DESKTOP_TERM_CMD", tc) && tc.len > 0 { TIN = copy(tc); term_send(); for i in 0..77 { term_poll(); sleep_ms(10); } } }
-	if getenv_or("AMNI_DESKTOP_REVIEW", "") == "1" { snap_begin(); var rc_ byte[>..] = []; if env("AMNI_DESKTOP_REVIEW_CMD", rc_) && rc_.len > 0 { cap(str("cd ", shq(WS), " && ", rc_)); } snap_collect(); }
+	if getenv_or("AMNI_DESKTOP_REVIEW", "") == "1" { snap_begin(); var rc_ byte[>..] = []; if env("AMNI_DESKTOP_REVIEW_CMD", rc_) && rc_.len > 0 { cap(str("cd ", desk_shq(WS), " && ", rc_)); } snap_collect(); }
 	var ra byte[>..] = []; if env("AMNI_DESKTOP_REVIEW_ACT", ra) {
 		for act in split(ra, ',') {
 			let c_ = find(act, ":", 0); if c_ <= 0 { continue; }

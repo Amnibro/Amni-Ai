@@ -1,0 +1,183 @@
+var PLAN_CID byte[>..] = [];
+import os;
+import json;
+import agentkit.sys;
+import agentkit.context;
+import agentkit.terminal;
+struct Plan { state byte[>..] = [], text byte[>..] = [], why byte[>..] = [], files int = 0, risk int = 0, rev int = 0 }
+fn plan_path(id const byte[:]) byte[>..] { str(ctx_root(), "/", id, ".plan") }
+fn plan_policy() byte[>..] { let p = lc(trim(getenv_or("AMNI_PLAN_POLICY", "worthwhile"))); if p == "always" || p == "skip" { p } else { str("worthwhile") } }
+fn plan_load(id const byte[:], p Plan&) bool {
+	p.state.clear(); p.text.clear(); p.why.clear(); p.files = 0; p.risk = 0; p.rev = 0;
+	if !safe_id(id) { return false; }
+	var raw byte[>..] = []; if !read_file(plan_path(id), raw) { return false; }
+	var d = json::Doc{}; let r, e = json::parse(raw, d); if e.len != 0 { return false; }
+	p.state.append(jstr(d, json::member(d, r, "state"))); p.text.append(jstr(d, json::member(d, r, "text"))); p.why.append(jstr(d, json::member(d, r, "why")));
+	p.files = jint(d, json::member(d, r, "files"), 0); p.risk = jint(d, json::member(d, r, "risk"), 0); p.rev = jint(d, json::member(d, r, "rev"), 0);
+	p.state.len > 0
+}
+fn plan_save(id const byte[:], p Plan&) bool {
+	if !safe_id(id) { return false; }
+	var o byte[>..] = []; o.append("{\"state\":"); jq(o, p.state); o.append(",\"text\":"); jq(o, p.text); o.append(",\"why\":"); jq(o, p.why);
+	o.append(str(",\"files\":", p.files, ",\"risk\":", p.risk, ",\"rev\":", p.rev, "}"));
+	make_dirs(ctx_root()); write_file_atomic(plan_path(id), o)
+}
+fn plan_risk_name(r int) byte[>..] { if r >= 3 { str("refused") } else if r == 2 { str("high") } else if r == 1 { str("medium") } else { str("low") } }
+fn plan_worth(files int, risk int, why byte[>..]&) bool {
+	why.clear();
+	if files >= 2 { why.append(str(files, " files")); }
+	if risk >= 2 { if why.len > 0 { why.append(", "); } why.append(str(plan_risk_name(risk), "-risk tools")); }
+	why.len > 0
+}
+fn plan_needs_review(policy const byte[:], files int, risk int) bool {
+	if policy == "skip" { return false; }
+	if policy == "always" { return true; }
+	var why byte[>..] = []; plan_worth(files, risk, why)
+}
+fn plan_ext_ok(e const byte[:]) bool {
+	if e.len == 0 || e.len > 7 { return false; }
+	var letter = false;
+	for ch in e { if isalpha(ch) { letter = true; } else if !isdigit(ch) { return false; } }
+	letter
+}
+fn plan_token_path(cwd const byte[:], tok const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var t = str(tok);
+	while t.len > 0 && (t[0] == '\'' || t[0] == '"' || t[0] == '(' || t[0] == '<' || t[0] == '>' || t[0] == '=') { t = str(t[1..]); }
+	while t.len > 0 && (t[t.len - 1] == '\'' || t[t.len - 1] == '"' || t[t.len - 1] == ')' || t[t.len - 1] == ';' || t[t.len - 1] == ',' || t[t.len - 1] == ':') { t = str(t[..t.len - 1]); }
+	if t.len < 2 || t.len > 240 || starts_with(t, "-") || contains(t, "://") || t == "/dev/null" || starts_with(t, "/dev/") { return false; }
+	var dots = 0; var digits = 0; var letters = 0;
+	for ch in t { if ch == '.' { dots++; } else if isdigit(ch) { digits++; } else if isalpha(ch) { letters++; } }
+	if dots == t.len || (digits > 0 && letters == 0 && !contains(t, "/")) { return false; }
+	let full = if starts_with(t, "/") { copy(t) } else { str(cwd, if ends_with(cwd, "/") { "" } else { "/" }, t) };
+	let slash = t[0] == '/' || contains(t, "/");
+	var base_at = t.len; while base_at > 0 && t[base_at - 1] != '/' { base_at--; }
+	let base = t[base_at..];
+	var dot = base.len - 1; while dot > 0 && base[dot] != '.' { dot--; }
+	let ext_ok = dot > 0 && dot < base.len - 1 && plan_ext_ok(base[dot + 1..]);
+	if file_exists(full) { if is_dir(full) { return false; } out.append(full); return true; }
+	if ext_ok || (slash && base.len > 0) { out.append(full); return true; }
+	false
+}
+fn plan_scan(cwd const byte[:], text const byte[:], files byte[>..][>..]&) {
+	var cur byte[>..] = []; var q = 0 as! byte;
+	var i = 0;
+	while i <= text.len {
+		let ch = if i < text.len { text[i] } else { ' ' as! byte };
+		let sep = q == 0 && (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '|' || ch == '&');
+		if (q != 0 && ch == q) || sep || i == text.len {
+			if cur.len > 0 { var pth byte[>..] = []; if plan_token_path(cwd, cur, pth) { var dup = false; for f in files { if f == pth { dup = true; } } if !dup { files.push(copy(pth)); } } cur.clear(); }
+			if q != 0 && ch == q { q = 0; }
+		} else if q == 0 && (ch == '\'' || ch == '"') { q = ch; }
+		else { cur.push(ch); }
+		i++;
+	}
+}
+fn plan_tool_risk(name const byte[:], args const byte[:]) int {
+	if name == "terminal" { var d = json::Doc{}; let r, e = json::parse(if args.len > 0 { args } else { "{}" }, d); let rk = if e.len == 0 { risk_of(plan_arg(d, r, "command")) } else { str("medium") }; return if rk == "low" { 0 } else if rk == "medium" { 1 } else if rk == "high" { 2 } else { 3 }; }
+	if name == "skill_propose" { return 1; }
+	if starts_with(name, "mcp__") || name == "mcp_call" { return 1; }
+	0
+}
+fn plan_arg(d json::Doc&, r int, k const byte[:]) const byte[:] { jstr(d, json::member(d, r, k)) }
+fn plan_json_list(args const byte[:], key const byte[:], out byte[>..][>..]&) {
+	var d = json::Doc{}; let r, e = json::parse(if args.len > 0 { args } else { "{}" }, d); if e.len != 0 { return; }
+	let m = json::member(d, r, key); if m < 0 { return; }
+	if json::kind(d, m) == json::K_STR { for ln in split(jstr(d, m), '\n') { if trim(ln).len > 0 { out.push(str(trim(ln))); } } return; }
+	json::each(d, m) { t => let s = if json::kind(d, t) == json::K_STR { str(jstr(d, t)) } else { jtext(d, t) }; if trim(s).len > 0 { out.push(str(trim(s))); } };
+}
+fn plan_compose(steps byte[>..][>..]&, files byte[>..][>..]&, risks byte[>..][>..]&) byte[>..] {
+	var o byte[>..] = []; o.append("Steps:");
+	for i in 0..steps.len { o.append(str("\n", i + 1, ". ", steps[i])); }
+	if steps.len == 0 { o.append("\n1. (no steps given)"); }
+	o.append("\n\nFiles:");
+	for f in files { o.append("\n- "); o.append(f); }
+	if files.len == 0 { o.append("\n- (none listed)"); }
+	o.append("\n\nRisks:");
+	for r in risks { o.append("\n- "); o.append(r); }
+	if risks.len == 0 { o.append("\n- (none listed)"); }
+	o
+}
+fn plan_text_files(cwd const byte[:], text const byte[:], files byte[>..][>..]&) {
+	var in_files = false;
+	for ln in split(text, '\n') {
+		let t = trim(ln); let l = lc(t);
+		if starts_with(l, "files") { in_files = true; continue; }
+		if starts_with(l, "steps") || starts_with(l, "risks") { in_files = false; continue; }
+		if !in_files { continue; }
+		var item = str(t); while item.len > 0 && (item[0] == '-' || item[0] == '*' || item[0] == ' ') { item = str(item[1..]); }
+		if item.len == 0 || starts_with(item, "(") { continue; }
+		var pth byte[>..] = []; if plan_token_path(cwd, item, pth) { var dup = false; for f in files { if f == pth { dup = true; } } if !dup { files.push(copy(pth)); } }
+	}
+}
+fn plan_decide(id const byte[:], text const byte[:], files int, risk int) int {
+	let pol = plan_policy(); var p = Plan{}; let had = plan_load(id, p);
+	var why byte[>..] = []; let worth = plan_worth(files, risk, why);
+	var review = if pol == "skip" { false } else if pol == "always" { true } else { worth };
+	let kept = had && p.state == "approved" && trim(p.text) == trim(text);
+	if kept { review = false; }
+	p.text = str(text); p.files = files; p.risk = risk; p.rev++;
+	p.why = if pol == "always" { str("review policy: always") } else if pol == "skip" { str("review policy: skip") } else if worth { str("when worthwhile: ", why) } else { str("when worthwhile: ", files, if files == 1 { " file" } else { " files" }, ", ", plan_risk_name(risk), "-risk tools") };
+	p.state = str(if kept { "approved" } else if review { "pending" } else { "auto" });
+	plan_save(id, p);
+	note_add(id, "plan", str("{\"state\":", json_q(p.state), ",\"rev\":", p.rev, "}"));
+	if review { 2 } else { 0 }
+}
+fn json_q(s const byte[:]) byte[>..] { var o byte[>..] = []; jq(o, s); o }
+fn note_path(id const byte[:]) byte[>..] { str(ctx_root(), "/", id, ".notes") }
+fn note_add(id const byte[:], kind const byte[:], fields const byte[:]) {
+	if !safe_id(id) { return; }
+	var at = 0; var raw byte[>..] = [];
+	if read_file(str(ctx_root(), "/", id, ".jsonl"), raw) { for ln in split(raw, '\n') { if ln.len > 0 { at++; } } }
+	var o byte[>..] = []; o.append("{\"kind\":"); jq(o, kind); o.append(str(",\"at\":", at)); if fields.len > 2 { o.push(','); o.append(fields[1..fields.len - 1]); } o.append("}\n");
+	append_file(note_path(id), o);
+}
+fn plan_cwd() byte[..] { var cwd byte[>..] = []; if !env("AMNI_WORKDIR", cwd) || cwd.len == 0 { cwd.clear(); env("PWD", cwd); } cwd }
+fn plan_propose(id const byte[:], args const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if !safe_id(id) { out.append("no context id for the plan"); return false; }
+	var steps byte[>..][>..] = []; var files byte[>..][>..] = []; var risks byte[>..][>..] = [];
+	plan_json_list(args, "steps", steps); plan_json_list(args, "files", files); plan_json_list(args, "risks", risks);
+	if steps.len == 0 { out.append("steps must be a non-empty list of strings"); return false; }
+	let text = plan_compose(steps, files, risks);
+	var found byte[>..][>..] = []; let cwd = plan_cwd();
+	for f in files { var pth byte[>..] = []; if plan_token_path(cwd, f, pth) { var dup = false; for g in found { if g == pth { dup = true; } } if !dup { found.push(copy(pth)); } } }
+	var sf byte[>..][>..] = []; var sr = 0; scope_load(id, sf, sr);
+	for f in sf { var dup = false; for g in found { if g == f { dup = true; } } if !dup { found.push(copy(f)); } }
+	let verdict = plan_decide(id, text, found.len, sr);
+	if verdict == 2 { out.append("plan drafted and waiting for the owner to review it in the app. Do not edit files until it is approved."); return true; }
+	out.append(str("plan recorded (", plan_policy(), " review policy, no review needed). Continue with the task.")); true
+}
+fn plan_gate(id const byte[:], name const byte[:], args const byte[:], cwd const byte[:], files byte[>..][>..]&, risk int&, out byte[>..]&) int {
+	out.clear();
+	let tr = plan_tool_risk(name, args);
+	if tr == 0 || !safe_id(id) { return 0; }
+	if name == "terminal" { var d = json::Doc{}; let r, e = json::parse(args, d); if e.len == 0 { plan_scan(cwd, plan_arg(d, r, "command"), files); } }
+	if tr > risk { risk = tr; }
+	var p = Plan{}; let had = plan_load(id, p);
+	if had && p.state == "pending" { out.append("held: a plan is waiting for the owner to review it in the app. Do not edit files until it is approved."); return 2; }
+	let pol = plan_policy();
+	if had && p.state == "approved" { return 0; }
+	if had && p.state == "auto" && !plan_needs_review(pol, files.len, risk) { return 0; }
+	if !plan_needs_review(pol, files.len, risk) { return 0; }
+	var why byte[>..] = []; let _w = plan_worth(files.len, risk, why);
+	out.append(str("held: this task needs a plan before edits (", if pol == "always" { str("review policy: always") } else { str("when worthwhile: ", why) }, "). Call propose_plan with steps, files and risks, then wait for the owner."));
+	1
+}
+fn scope_path(id const byte[:]) byte[>..] { str(ctx_root(), "/", id, ".scope") }
+fn scope_load(id const byte[:], files byte[>..][>..]&, risk int&) {
+	files.clear(); risk = 0;
+	var raw byte[>..] = []; if !safe_id(id) || !read_file(scope_path(id), raw) { return; }
+	for ln in split(raw, '\n') { if starts_with(ln, "risk ") { let v, ok = parse_int(trim(ln[5..])); if ok { risk = v; } } else if ln.len > 0 { files.push(str(ln)); } }
+}
+fn scope_save(id const byte[:], files byte[>..][>..]&, risk int) {
+	var o byte[>..] = []; o.append(str("risk ", risk, "\n")); for f in files { o.append(f); o.push('\n'); }
+	write_file_atomic(scope_path(id), o);
+}
+fn note_last_is(id const byte[:], kind const byte[:]) bool {
+	var raw byte[>..] = []; if !safe_id(id) || !read_file(note_path(id), raw) { return false; }
+	var last byte[>..] = [];
+	for ln in split(raw, '\n') { if ln.len > 0 { last = str(ln); } }
+	if last.len == 0 { return false; }
+	var d = json::Doc{}; let r, e = json::parse(last, d); e.len == 0 && jstr(d, json::member(d, r, "kind")) == kind
+}

@@ -5,6 +5,7 @@ import agentkit.sessions;
 import agentkit.cron;
 import agentkit.tools;
 import agentkit.context;
+import agentkit.plan;
 import agentkit.terminal;
 import agentkit.subagents;
 import agentkit.oauth;
@@ -607,6 +608,43 @@ fn test_node() {
 	var d4 byte[>..] = []; check("node dispatch bad json", !node_dispatch("not json", d4));
 	var d5 byte[>..] = []; check("node dispatch unknown kind", !node_dispatch("{\"kind\":\"boom\",\"node\":\"x\",\"body\":\"\"}", d5));
 }
+fn test_plan_compact() {
+	check("policy always reviews one low-risk file", plan_needs_review("always", 1, 0));
+	check("policy skip never reviews", !plan_needs_review("skip", 5, 3));
+	check("worthwhile: one low-risk file skips review", !plan_needs_review("worthwhile", 1, 0));
+	check("worthwhile: two files review", plan_needs_review("worthwhile", 2, 0));
+	check("worthwhile: one file high-risk tool reviews", plan_needs_review("worthwhile", 1, 2));
+	var files byte[>..][>..] = [];
+	plan_scan(tb(), "sed -i 's/a/b/' src/app.amni && cp src/app.amni src/app2.amni; cat README.md | wc -l; echo 3.14 > /dev/null", files);
+	check("scan finds three distinct files", files.len == 3);
+	check("terminal high risk maps to 2", plan_tool_risk("terminal", "{\"command\":\"rm -r build\"}") == 2);
+	check("read tool risk 0", plan_tool_risk("session_search", "{}") == 0);
+	var p = Plan{}; let v = plan_decide("plantest", "Steps:\n1. Edit src/app.amni\n\nFiles:\n- src/app.amni\n- src/app2.amni\n\nRisks:\n- none", 2, 0);
+	check("decide with default worthwhile policy waits on two files", v == 2 && plan_load("plantest", p) && p.state == "pending" && contains(p.why, "2 files"));
+	var files2 byte[>..][>..] = []; plan_text_files(tb(), p.text, files2);
+	check("files parsed back from plan text", files2.len == 2);
+	var o byte[>..] = []; var g = plan_gate("plantest", "terminal", "{\"command\":\"mv src/app.amni src/app2.amni\"}", tb(), files2, v, o);
+	check("gate holds edits while plan pending", g == 2 && contains(o, "waiting for the owner"));
+	p.state = str("approved"); plan_save("plantest", p);
+	g = plan_gate("plantest", "terminal", "{\"command\":\"mv src/app.amni src/app2.amni\"}", tb(), files2, v, o);
+	check("gate lets edits through after approval", g == 0);
+	var notes byte[>..] = []; check("plan note written", read_file(note_path("plantest"), notes) && contains(notes, "\"kind\":\"plan\"") && contains(notes, "\"at\":"));
+	var c = Ctx{}; ctx_open("cptest", "sys", c);
+	ctx_add(c, msg("user", "task"));
+	for i in 0..9 { ctx_add(c, msg("assistant", str("step ", i, " ", "padding padding padding padding padding padding padding padding padding padding"))); }
+	let upto0 = c.upto;
+	let folded = ctx_compress(c, 120, 3) { p, t => str(p, "summary of ", t.len, " bytes") };
+	check("compaction folds and saves a checkpoint", folded > 0 && CKPT_LAST == 1 && file_exists(str(ctx_cp_dir(c), "/1.sum")));
+	let upto1 = c.upto;
+	check("checkpoint restores earlier summary pointer", ctx_ckpt_restore(c, 1) && c.upto == upto0 && upto1 > upto0);
+	c.upto = upto1; write_file_atomic(ctx_file(c, ".sum"), str(c.upto, "\n", c.sum));
+	var c2 = Ctx{}; ctx_open("cpfail", "sys", c2);
+	ctx_add(c2, msg("user", "task"));
+	for i in 0..9 { ctx_add(c2, msg("assistant", str("step ", i, " ", "padding padding padding padding padding padding padding padding padding padding"))); }
+	SUM_FAILED = false;
+	let f2 = ctx_compress(c2, 60, 3) { p, t => str("") };
+	check("failed summary does not fold or drop turns", f2 == 0 && SUM_FAILED && c2.upto == 1 && c2.sum.len == 0);
+}
 fn main() {
 	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") || getenv_or("AMNI_GW_STATE", "") != str(tb(), "/gateway.tsv") || getenv_or("AMNI_GW_ALLOW", "") != str(tb(), "/gateway-allow.txt") || getenv_or("AMNI_HW_FILE", "") != str(tb(), "/peripherals.tsv") || getenv_or("AMNI_COWORK_FILE", "") != str(tb(), "/cowork") || getenv_or("AMNI_WAKE_FILE", "") != str(tb(), "/wake-word") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -615,6 +653,7 @@ fn main() {
 	test_cron();
 	test_tools();
 	test_context();
+	test_plan_compact();
 	test_control();
 	test_terminal();
 	test_subagents();
