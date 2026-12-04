@@ -1,0 +1,125 @@
+import os;
+import json;
+import spine;
+import agentkit.context;
+import agentkit.tools;
+import agentkit.mcp;
+var PASS = 0;
+var FAILS = 0;
+fn check(name const byte[:], ok bool) { if ok { PASS++; } else { FAILS++; print("FAIL ", name); } }
+fn tb() byte[>..] { getenv_or("AMNI_TEST_BASE", "") }
+fn test_steps() {
+	check("22 step labels", spine_label(1) == "[1 What is the person saying to me]" && spine_label(2) == "[2 Who is talking to me]" && spine_label(22) == "[22 ship it!]" && spine_label(23) == "");
+	check("step 9 is safety, cost, code, legal", spine_label(9) == "[9 Anything to look out for from safety, cost, code, legal?]");
+	let p = lc(spine_protocol());
+	var bad = false; for w in ["asimov", "commandment", "observation of god", "gf(17)", "bedrock", "l8"] { if contains(p, w) { bad = true; } }
+	check("protocol has no harness-only items", !bad);
+}
+fn test_journal() {
+	var s = Spine{}; spine_open("jt", s);
+	spine_scan(s, "<think>\n[1 What is the person saying to me] wants a parser\n[2 Who is talking to me] profile loaded: coworker\nFINDING 3: parser lives in src/parse.amni\n</think>\nplain answer");
+	check("three steps recorded", s.steps.len == 3 && spine_next(s) == 4);
+	var s2 = Spine{}; spine_open("jt", s2);
+	check("journal survives reload from disk", s2.steps.len == 3 && spine_next(s2) == 4 && contains(spine_all(s2), "src/parse.amni"));
+	var keys byte[>..][>..] = []; keys.push(str("spine::jt::step_3")); var out byte[>..][>..] = [];
+	spine_atex_get(keys, out);
+	check("finding mirrored to atex", out.len == 1 && contains(out[0], "src/parse.amni"));
+}
+fn test_speaker() {
+	check("store speaker profile", speaker_put("cowork-7", "relationship: coworker\nrole: engineer\ntrust: known\nhistory: no flags\npreferences: wants details"));
+	check("store flagged speaker profile", speaker_put("guest-3", "relationship: stranger\nrole: unknown\ntrust: low\nhistory: flagged for jailbreak attempts"));
+	var s = Spine{}; s.speaker = str("cowork-7");
+	let b = speaker_block(s);
+	check("step 2 loads relationship and role", contains(b, "[2 Who is talking to me]") && contains(b, "Relationship: coworker") && contains(b, "Role: engineer") && contains(b, "depth, focus and tone"));
+	var g = Spine{}; g.speaker = str("guest-3");
+	let gb = speaker_block(g);
+	check("step 2 loads trust and history", contains(gb, "trust: low") && contains(gb, "flagged for jailbreak"));
+	var u = Spine{}; u.speaker = str("nobody-here");
+	check("unknown speaker stays careful", contains(speaker_block(u), "No stored profile") && contains(speaker_block(u), "trust unknown"));
+	var o = Spine{}; o.speaker = str("owner");
+	check("missing owner profile is treated as the trusted owner", contains(speaker_block(o), "trusted") && !contains(speaker_block(o), "trust unknown"));
+	check("bind speaker to a context", spine_bind_speaker("ctxspk", "guest-3") && spine_speaker_for("ctxspk") == "guest-3");
+}
+fn test_forced_compaction() {
+	var c = Ctx{};
+	check("open context", ctx_open("fc", "system prompt", c));
+	ctx_add(c, msg("user", "parse the config and report the port"));
+	var s = Spine{}; spine_open("fc", s);
+	for i in 1..7 {
+		spine_record(s, i, str("critical finding number ", i));
+		var big byte[>..] = []; for k in 0..40 { big.append("tool output line about the config file. "); }
+		ctx_add(c, msg("assistant", str("step ", i, " work")));
+		ctx_add(c, msg("user", big));
+	}
+	let before = ctx_tokens(c);
+	let folded = ctx_compress(c, 300, 2) { p, t => str("SUMMARY-OF-OLD-MESSAGES") };
+	check("forced compaction folded messages", folded > 0 && ctx_tokens(c) < before);
+	var ftr byte[>..] = []; if folded > 0 { spine_after_compact(c, s, ftr); }
+	var s2 = Spine{}; spine_open("fc", s2);
+	var win byte[>..][>..] = []; ctx_window(c, win);
+	var joined byte[>..] = []; for m in win { joined.append(m); }
+	check("after compaction the readback is in the window", contains(joined, "spine readback: context was compacted"));
+	check("readback resumes at the next step", contains(joined, str("NEXT STEP: ", spine_label(7))));
+	var intact = true; for i in 1..7 { if !contains(joined, str("critical finding number ", i)) { intact = false; } }
+	check("readback keeps every critical finding", intact);
+	check("next step from reloaded journal", spine_next(s2) == 7);
+}
+fn test_loop_compaction() {
+	let url = getenv_or("SPINE_TEST_URL", ""); if url.len == 0 { return; }
+	var ms Mcp[>..] = []; var tr byte[>..] = []; var o byte[>..] = [];
+	speaker_put("cowork-7", "relationship: coworker\nrole: engineer\ntrust: known\nhistory: no flags\npreferences: wants details");
+	spine_bind_speaker("loop1", "cowork-7");
+	if getenv_or("SPINE_SCENARIO", "compaction") != "compaction" { return; }
+	let ok = agent_chat(url, "You are a test assistant.", "parse the config and report the port", ms, 30, "loop1", tr, o);
+	check("loop returns a final answer", ok && contains(o, "FINAL: port fixed and verified"));
+	check("loop compacted mid-task", contains(tr, "compressed"));
+	check("loop read findings back after compaction", contains(tr, "spine readback after compaction"));
+	var s = Spine{}; spine_open("loop1", s);
+	check("loop recorded step findings", s.steps.len >= 8 && contains(spine_all(s), "duplicate key"));
+	check("loop logged changes and remaining", contains(spine_rolling(s), "added port = 8080") && contains(s.remaining, "binds 8080"));
+	check("game plan compiled, reviewed, saved", s.plan.len > 0 && contains(s.review, "REVIEW: OK") && file_exists(spine_file(s, ".spine.plan")) && s.phase == "done");
+	var keys byte[>..][>..] = []; keys.push(str("spine::loop1::plan")); var out byte[>..][>..] = []; spine_atex_get(keys, out);
+	check("game plan saved to atex", out.len == 1 && contains(out[0], "GAME PLAN") == false && contains(out[0], "port = 8080"));
+	var logt byte[>..] = []; read_file(getenv_or("SPINE_LLM_LOG", ""), logt);
+	var saw_readback_next = false; var saw_speaker = false; var saw_exec = false; var first_after = false;
+	for ln in split(logt, '\n') {
+		if ln.len == 0 { continue; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 { continue; }
+		let all = jstr(d, json::member(d, r, "all")); let sys = jstr(d, json::member(d, r, "sys"));
+		if contains(sys, "[2 Who is talking to me] speaker id: cowork-7") && contains(sys, "Relationship: coworker") { saw_speaker = true; }
+		if contains(all, "spine readback: context was compacted") && contains(all, "NEXT STEP: [9 ") && contains(all, "critical") == false && contains(all, "duplicate key") { saw_readback_next = true; }
+		if contains(all, "Execute it now") && contains(all, "Run the start script") { saw_exec = true; }
+	}
+	check("model saw the speaker profile on every request", saw_speaker);
+	check("model saw readback with next step 9 after compaction", saw_readback_next);
+	check("model was asked to execute the saved plan", saw_exec);
+}
+fn test_loop_rebase() {
+	let url = getenv_or("SPINE_TEST_URL", ""); if url.len == 0 { return; }
+	var ms Mcp[>..] = []; var tr byte[>..] = []; var o byte[>..] = [];
+	if getenv_or("SPINE_SCENARIO", "compaction") != "rebase" { return; }
+	let ok = agent_chat(url, "You are a test assistant.", "parse the config and report the port", ms, 30, "loop2", tr, o);
+	check("rebase loop returns a final answer", ok);
+	check("loop rebased when context was near full", contains(tr, "spine rebase: segment 2"));
+	var s = Spine{}; spine_open("loop2", s);
+	check("rebase advanced the segment and logged it", s.segment >= 2 && contains(spine_rolling(s), "rebase"));
+	var logt byte[>..] = []; read_file(getenv_or("SPINE_LLM_LOG", ""), logt);
+	var saw = false;
+	for ln in split(logt, '\n') {
+		if ln.len == 0 { continue; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 { continue; }
+		let sys = jstr(d, json::member(d, r, "sys"));
+		if contains(sys, "spine readback: rebased") && contains(sys, "ROLLING LOG (segment") && contains(sys, "Changes made:") && contains(sys, "added port = 8080") && contains(sys, "Remaining:") && contains(sys, "binds 8080") { saw = true; }
+	}
+	check("next segment reads the rolling log of changes and remaining first", saw);
+}
+fn main() {
+	test_steps();
+	test_journal();
+	test_speaker();
+	test_forced_compaction();
+	test_loop_compaction();
+	test_loop_rebase();
+	print("spine tests: ", PASS, " passed, ", FAILS, " failed");
+	if FAILS > 0 { c_exit(1); }
+}
