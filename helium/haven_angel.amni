@@ -58,6 +58,7 @@ var g_haven_token byte[>..] = [];
 var g_last_img_prompt byte[>..] = [];
 var g_azno_up byte[>..] = [];
 var g_azno_facts byte[>..] = [];
+var g_azno_lbl byte[>..] = [];
 var g_cur_bot byte[..32];
 var g_atex3d_ready bool = false;
 var g_haven_turbo_on bool = true;
@@ -554,6 +555,24 @@ fn wants_azno_chart(msg const byte[:], ctx const byte[:], tk byte[>..]&, tf byte
 	azno_spec(u, true, tk, tf);
 	tk.len > 0
 }
+fn azno_reply_ok(reply const byte[:], facts const byte[:]) bool {
+	var r byte[>..] = [];
+	for c in reply { if c != ',' { r.push(c); } }
+	let fp = facts["last price $".len..];
+	let fe = at_of(fp, ",");
+	if fe <= 0 || !contains(r[..], fp[..fe]) || contains_ci(r[..], "say that plainly") || contains_ci(r[..], "your own words") { return false; }
+	var i = 0;
+	while i < r.len {
+		if r[i] != '$' { i += 1; continue; }
+		let a = i + 1;
+		var j = a;
+		while j < r.len && ((r[j] >= '0' && r[j] <= '9') || r[j] == '.') { j += 1; }
+		while j > a && r[j - 1] == '.' { j -= 1; }
+		if j > a && !contains(facts, r[a..j]) { return false; }
+		i = j + 1;
+	}
+	true
+}
 fn up_url(res const byte[:]) const byte[:] {
 	if !starts_with(res, "GENERATED_IMAGE_UPLOADED: ") { return ""; }
 	let ul = res[27 - 1..];
@@ -577,7 +596,7 @@ fn azno_fetch(tk const byte[:], tf const byte[:], tmp const byte[:]) {
 	var host byte[>..] = []; if !env("AZNO_SSH", host) || host.len == 0 { host.clear(); host.append("macmini"); }
 	var port byte[>..] = []; if !env("AZNO_PORT", port) || port.len == 0 { port.clear(); port.append("7060"); }
 	let sh = str(tmp, "/get.sh"); let png = str(tmp, "/c.png"); let st = str(tmp, "/st.txt");
-	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o -E '\"(x|c)\":[0-9.]+' | tail -360 | awk -F: 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}{v=$2+0}/x/{if(fx==0)fx=v;lx=v}/c/{if(n==0){f=v;lo=v;hi=v}n++;l=v;if(v<lo)lo=v;if(v>hi)hi=v}END{h=(lx-fx)/3600000;if(n>0&&f>0)printf \"last price $%s, %+.2f%% over the past %s, low $%s, high $%s\",p(l),(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.0f days\",h/24)),p(lo),p(hi)}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
+	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o -E '\"(x|c)\":[0-9.]+' | tail -360 | awk -F: -v now=$(date +%s) 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}{v=$2+0}/x/{if(fx==0)fx=v;lx=v}/c/{if(n==0){f=v;lo=v;hi=v}n++;l=v;if(v<lo)lo=v;if(v>hi)hi=v}END{h=(lx-fx)/3600000;if(n>0&&f>0)printf \"last price $%s, %+.2f%% over the past %s, low $%s, high $%s\",p(l),(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.0f days\",h/24)),p(lo),p(hi);a=now/3600-lx/3600000;if(n>0&&f>0&&a>96)printf \", Azno data for it is %.0f days old\",a/24}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
 	run_command(str("ssh -o BatchMode=yes -o ConnectTimeout=7 '", host[..], "' sh <'", sh, "' >'", png, "' 2>'", st, "'"));
 }
 fn azno_spool(dir const byte[:]) {
@@ -619,6 +638,7 @@ fn azno_chart(arg const byte[:], out byte[>..]&) {
 	var sb byte[>..] = []; read_file(str(tmp, "/st.txt"), sb);
 	let facts = if starts_with(sb[..], "last price ") { cut(sb[..], 177) } else { "" };
 	g_azno_facts.clear(); g_azno_facts.append(facts);
+	g_azno_lbl.clear(); format(g_azno_lbl, tk[..], " on the ", tf[..], " chart");
 	var pb byte[>..] = []; read_file(png, pb);
 	if pb.len < 777 || pb[1] != 'P' || pb[2] != 'N' || pb[3] != 'G' {
 		run_command(str("rm -rf '", tmp, "'"));
@@ -1410,6 +1430,8 @@ fn tools_selftest() bool {
 	let z4 = !wants_azno_chart("draw a pie chart of sales", "", ztk, ztf) && !wants_azno_chart("can you chart a path forward for me", "", ztk, ztf) && !wants_azno_chart("what are you doing", "", ztk, ztf) && !wants_azno_chart("how about lunch", "we talked about food", ztk, ztf) && !wants_azno_chart("how is it going", "", ztk, ztf) && wants_azno_chart("how is tesla looking today", "", ztk, ztf) && ztk[..] == "TSLA" && wants_azno_chart("Can you show me a chart of gme?", "", ztk, ztf) && ztk[..] == "GME" && wants_azno_chart("pull up the amd chart", "", ztk, ztf) && ztk[..] == "AMD";
 	azno_spec("eth 4h", false, ztk, ztf);
 	if !z1 || !z2 || !z3 || !z4 || ztk[..] != "ETH" || ztf[..] != "4h" { print("tools_selftest FAIL azno_chart parse: ", z1, z2, z3, z4, " ", ztk, " ", ztf); run_command(str("rm -rf '", td, "'")); return false; }
+	let zf = "last price $46886.91, -22.52% over the past 7 days, low $41312.28, high $61250.18";
+	if !azno_reply_ok("Bitcoin's at $46,886.91, down 22.52% over the past 7 days.", zf) || azno_reply_ok("Bitcoin is trading at $46,886.91, lower than last week's close of $58,378.27.", zf) || azno_reply_ok("Azno doesn't track CBRS as a ticker. Say that plainly in one short sentence and invent no prices.", zf) { print("tools_selftest FAIL azno reply guard"); run_command(str("rm -rf '", td, "'")); return false; }
 	var zlive byte[>..] = [];
 	if env("AZNO_SELFTEST", zlive) && zlive.len > 0 {
 		o.clear(); azno_chart(zlive[..], o); print("azno_chart live: ", o);
@@ -2848,8 +2870,9 @@ struct PostCuration {
 }
 var g_post_cur = PostCuration { pending: false, want_lesson: false, md: [], bot: [], spk: [], msg: [], rctx: [], tlog: [], out: [] };
 fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, game bool, pdir const byte[:], out byte[>..]&) bool {
-	g_azno_up.clear();
+	g_azno_up.clear(); g_azno_facts.clear();
 	let ok = llm_reply_core(a, llm_url, env_url, llm_base, bot_name, facts, speaker, msg, reply_ctx, chan_hist, corpus, owner, game, pdir, out);
+	if ok && g_azno_facts.len > 0 && !azno_reply_ok(out[..], g_azno_facts[..]) { out.clear(); format(out, "Here's ", g_azno_lbl[..], ": ", g_azno_facts[..], "."); }
 	if ok && g_azno_up.len > 0 && !contains(out[..], g_azno_up[..]) { while out.len > 0 && out[out.len - 1] <= 32 { out.pop(); } out.push('\n'); out.append(g_azno_up[..]); }
 	ok
 }
