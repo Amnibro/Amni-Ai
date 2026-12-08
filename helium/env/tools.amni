@@ -10,27 +10,40 @@ fn tool_add(out byte[>..]&, name const byte[:], prop const byte[:], desc const b
 	if prop.len > 0 { format(out, "\"", prop, "\""); }
 	out.append("]}}}");
 }
-fn tool_specs(game bool) byte[>..] {
+struct ToolCall { name byte[..64], arg byte[..2048] }
+fn tool_specs(game bool, desktop bool = false) byte[>..] {
 	var out byte[>..] = [];
 	out.push('[');
 	tool_add(out, "eval_expression", "expression", "Native Helium math evaluator (+,-,*,/,%,^,(),sqrt,abs,round,floor,ceil,log,exp,sin,cos,pow,min,max,pi,e).");
 	tool_add(out, "count_tally", "items", "Native Helium exact counter, frequency tally, %, and numeric stats (sum, mean, min, max, pstdev).");
-	tool_add(out, "hc_run", "code", "Compile and run sandboxed Helium (.he/.amni) code, returning status, ms, and stdout.");
-	tool_add(out, "web_search", "query", "Live web search for facts, news, weather, prices, scores, or anything you are unsure of.");
+	tool_add(out, "hc_run", "code", "Compile and run sandboxed Helium (.he/.amni) code (shares workspace files and auto-repairs minor syntax slips), returning status, ms, and stdout.");
+	tool_add(out, "web_search", "query", "Live web search for facts, news, weather, prices, scores, release dates, or anything you are unsure of.");
 	tool_add(out, "web_fetch", "url", "Fetch a webpage, GitHub repo (README + file tree), or raw file (#grep=keyword supported).");
+	tool_add(out, "deep_research", "query", "Multi-source research engine: searches live web + news (or fetches '|' separated URLs), reads up to 3 full pages, and returns numbered [1]..[3] verified sources for inline [n] citations.");
+	tool_add(out, "knowledge_vault", "spec", "Persistent linked-entity Knowledge Vault with [[WikiLink]] backlinks and source provenance ('save:Entity|source\\nNote with [[Linked]]', 'get:Entity', 'links:Entity', 'search:term', or 'list').");
 	tool_add(out, "tier0_recall", "keywords", "Search permanent knowledge banks by keywords.");
-	tool_add(out, "remember", "fact", "Save one verified durable lesson to long-term memory.");
+	if !desktop { tool_add(out, "remember", "fact", "Save one verified durable lesson to long-term memory."); }
 	tool_add(out, "session_set", "kv", "Store short-lived session state as key=value.");
 	tool_add(out, "session_get", "key", "Read a session key (or empty string to list all).");
 	tool_add(out, "read_file", "path", "Read workspace file (optional path:start-end).");
 	tool_add(out, "write_file", "spec", "Write workspace file (line 1: filename, rest: content).");
+	tool_add(out, "edit_file", "spec", "Surgical workspace file edit (line 1: filename, then <<<OLD\\n...\\n===\\n...\\n>>>NEW).");
 	tool_add(out, "list_directory", "path", "List files in scratch workspace (. for root).");
 	tool_add(out, "search_files", "query", "Search filenames and contents in scratch workspace.");
 	tool_add(out, "get_time", "timezone", "Get exact current UTC and local date/time.");
 	tool_add(out, "self_info", "", "Live model name, GPU, context size, and speed.");
-	tool_add(out, "haven_kb", "topic", "Official Haven self-hosting docs (topic: selfhost).");
+	tool_add(out, "haven_kb", "topic", "Official Haven chat server & app docs: self-hosting, Admin Auto-Cleanup, uploads limit, deleted-attachments purge, bots, webhooks, and message APIs.");
+	tool_add(out, "amni_kb", "product", "Official Amni-Scient product specs, algorithms, features, and verified public GitHub/Play links from amni-scient.com (e.g. amni-gen, amni-crypt, amni-core, amni-cad, amni-code, amni-browse, amni-chat, amni-connect, amni-os, amni-llm, braid, symphony, waystone, amnitex).");
+	if !desktop {
+		tool_add(out, "amni_gen", "prompt", "Generate a safe-for-work image locally via Amni-Gen (MOSS-Image on GPU) and upload it directly to Haven chat (returns /uploads/... path to include in your reply). Strictly SFW only.");
+		tool_add(out, "azno_chart", "spec", "Post a live price chart with buy and sell signals from Azno (the Amni-Scient trading engine) to Haven chat: pass a ticker and an optional timeframe (1m, 5m, 15m, 30m, 1h, 4h, 1d), e.g. 'BTC 1h' or 'TSLA 15m' (returns /uploads/... path to include in your reply).");
+		tool_add(out, "channel_history", "query", "Fetch or search message history in this Haven channel (default last 24h, or pass e.g. '24h', '48h', '7d', '30d', 'all', 'from:Username', or keywords; reads messages sent before you woke up).");
+		tool_add(out, "delegate_subagent", "task", "Spawn isolated specialist subagent(s) on background KV slot with 22-Step Spine reasoning ('researcher|goal', 'coder|goal', or 'auditor|goal'; join multiple tasks with ' || ' for multi-subagent fan-out).");
+	}
+	tool_add(out, "skill_playbook", "spec", "Create, refine, or search reusable Markdown Skill Playbooks ('save:slug\\ntriggers: kw1, kw2\\n# Title\\n...', 'search:keywords', or 'list').");
+	tool_add(out, "task_flow", "spec", "Manage persistent multi-turn TaskFlow goals ('add:goal', 'step:id:progress', 'done:id', or 'list').");
 	tool_add(out, "list_tools", "", "List available tools and input formats.");
-	if game {
+	if game && !desktop {
 		tool_add(out, "act", "goal", "Operate the game or bot in this chat channel toward a goal. It reads the game's own help, sends only commands the game printed, and returns what happened. Games here use virtual points, never real money, so play whenever asked. Give the goal in plain words and keep any command the user named.");
 	}
 	out.push(']');
@@ -44,32 +57,44 @@ fn tool_find(s const byte[:], sub const byte[:], from int) int {
 	}
 	return -1;
 }
+fn native_calls(reply const byte[:], calls ToolCall[>..]&) int {
+	calls.clear();
+	var pos = 0;
+	while pos < reply.len && calls.len < 4 {
+		let func = tool_find(reply, "<function=", pos);
+		if func < 0 { break; }
+		let start = func + 10;
+		let end = tool_find(reply, ">", start);
+		if end < 0 { break; }
+		let nm = trim(reply[start..end]);
+		let fn_close = tool_find(reply, "</function>", end + 1);
+		let lim = if fn_close >= 0 { fn_close } else { reply.len };
+		var av byte[>..] = [];
+		let param = tool_find(reply[..lim], "<parameter=", end + 1);
+		if param >= 0 {
+			let open = tool_find(reply[..lim], ">", param + 11);
+			if open >= 0 {
+				let close = tool_find(reply[..lim], "</parameter>", open + 1);
+				if close >= 0 { av.append(trim(reply[open + 1..close])); }
+			}
+		}
+		if nm.len > 0 && !eq_ci(nm, "none") {
+			var tc = ToolCall { name: "", arg: "" };
+			tc.name.append(cut(nm, 63));
+			tc.arg.append(cut(av[..], 2047));
+			calls.push(tc);
+		}
+		pos = if fn_close >= 0 { fn_close + 11 } else { lim };
+	}
+	return calls.len;
+}
 fn native_call(reply const byte[:], name byte[>..]&, arg byte[>..]&) bool {
 	name.clear();
 	arg.clear();
-	let call = tool_find(reply, "<tool_call>", 0);
-	if call < 0 { return false; }
-	let body = call + 11;
-	let func = tool_find(reply, "<function=", body);
-	if func >= 0 {
-		let start = func + 10;
-		let end = tool_find(reply, ">", start);
-		if end < 0 { return false; }
-		name.append(reply[start..end]);
-		let param = tool_find(reply, "<parameter=", end + 1);
-		if param >= 0 {
-			let open = tool_find(reply, ">", param + 11);
-			if open >= 0 {
-				let close = tool_find(reply, "</parameter>", open + 1);
-				if close >= 0 { arg.append(trim(reply[open + 1..close])); }
-			}
-		}
-	}
-	if name.len == 0 || eq_ci(name[..], "none") {
-		name.clear();
-		arg.clear();
-		return false;
-	}
+	var calls ToolCall[>..] = [];
+	if native_calls(reply, calls) == 0 { return false; }
+	name.append(calls[0].name[..]);
+	arg.append(calls[0].arg[..]);
 	return true;
 }
 fn drop_calls(text const byte[:], out byte[>..]&) {
@@ -82,8 +107,18 @@ fn drop_calls(text const byte[:], out byte[>..]&) {
 			i = close + 12;
 			continue;
 		}
+		if starts_with(text[i..], "<function=") {
+			let close = tool_find(text, "</function>", i + 10);
+			if close < 0 { break; }
+			i = close + 11;
+			continue;
+		}
 		if starts_with(text[i..], "</tool_call>") {
 			i += 12;
+			continue;
+		}
+		if starts_with(text[i..], "</function>") {
+			i += 11;
 			continue;
 		}
 		kept.push(text[i]);
