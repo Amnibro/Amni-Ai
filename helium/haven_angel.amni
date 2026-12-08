@@ -56,6 +56,7 @@ fn find_img_token(txt const byte[:], haven_base const byte[:], out byte[>..]&, w
 var g_haven_url byte[>..] = [];
 var g_haven_token byte[>..] = [];
 var g_last_img_prompt byte[>..] = [];
+var g_azno_up byte[>..] = [];
 var g_cur_bot byte[..32];
 var g_atex3d_ready bool = false;
 var g_haven_turbo_on bool = true;
@@ -512,7 +513,7 @@ fn enrich_moss_prompt(p_raw const byte[:], is_i2i bool, out byte[>..]&) {
 	out.append(trim(p_raw));
 }
 fn azno_tf(w const byte[:]) const byte[:] { if eq_ci(w, "1m") { "1m" } else if eq_ci(w, "5m") { "5m" } else if eq_ci(w, "15m") { "15m" } else if eq_ci(w, "30m") { "30m" } else if eq_ci(w, "1h") || eq_ci(w, "hourly") { "1h" } else if eq_ci(w, "4h") { "4h" } else if eq_ci(w, "1d") || eq_ci(w, "daily") { "1d" } else { "" } }
-fn azno_coin(w const byte[:]) const byte[:] { if eq_ci(w, "bitcoin") { "BTC" } else if eq_ci(w, "ethereum") { "ETH" } else if eq_ci(w, "solana") { "SOL" } else if eq_ci(w, "dogecoin") { "DOGE" } else { "" } }
+fn azno_coin(w const byte[:]) const byte[:] { if eq_ci(w, "bitcoin") { "BTC" } else if eq_ci(w, "ethereum") { "ETH" } else if eq_ci(w, "solana") { "SOL" } else if eq_ci(w, "dogecoin") { "DOGE" } else if eq_ci(w, "tesla") { "TSLA" } else if eq_ci(w, "nvidia") { "NVDA" } else if eq_ci(w, "apple") { "AAPL" } else if eq_ci(w, "microsoft") { "MSFT" } else if eq_ci(w, "amazon") { "AMZN" } else if eq_ci(w, "google") { "GOOGL" } else { "" } }
 fn azno_spec(s const byte[:], strict bool, tk byte[>..]&, tf byte[>..]&) {
 	tk.clear(); tf.clear();
 	var i = 0;
@@ -540,7 +541,7 @@ fn wants_azno_chart(msg const byte[:], tk byte[>..]&, tf byte[>..]&) bool {
 	var nl = msg.len;
 	for i in msg.len { if msg[i] == '\n' { nl = i; break; } }
 	let u = msg[..nl];
-	if !contains_ci(u, "chart") || contains_ci(u, "pie chart") || contains_ci(u, "bar chart") || contains_ci(u, "flow chart") || contains_ci(u, "flowchart") { return false; }
+	if !(contains_ci(u, "chart") || contains_ci(u, "price action") || contains_ci(u, "price of ") || contains_ci(u, "price on ") || contains_ci(u, " doing") || contains_ci(u, " looking") || contains_ci(u, " trading")) || contains_ci(u, "pie chart") || contains_ci(u, "bar chart") || contains_ci(u, "flow chart") || contains_ci(u, "flowchart") { return false; }
 	azno_spec(u, true, tk, tf);
 	tk.len > 0
 }
@@ -571,9 +572,12 @@ fn azno_chart(arg const byte[:], out byte[>..]&) {
 	var port byte[>..] = []; if !env("AZNO_PORT", port) || port.len == 0 { port.clear(); port.append("7060"); }
 	let tmp = str("/tmp/azno-chart-", time_ns());
 	make_dir(tmp);
-	let sh = str(tmp, "/get.sh"); let png = str(tmp, "/", tk[..], "_", tf[..], ".png"); let up = str(tmp, "/up.json");
-	write_file(sh, str("p=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
-	let rc = run_command(str("ssh -o BatchMode=yes -o ConnectTimeout=7 '", host[..], "' sh <'", sh, "' >'", png, "' 2>/dev/null"));
+	let sh = str(tmp, "/get.sh"); let png = str(tmp, "/", tk[..], "_", tf[..], ".png"); let up = str(tmp, "/up.json"); let st = str(tmp, "/st.txt");
+	let mins = if tf[..] == "1m" { "1" } else if tf[..] == "5m" { "5" } else if tf[..] == "15m" { "15" } else if tf[..] == "30m" { "30" } else if tf[..] == "4h" { "240" } else if tf[..] == "1d" { "1440" } else { "60" };
+	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o '\"c\":[0-9.]*' | tail -180 | cut -d: -f2 | awk 'NR==1{f=$1;lo=$1;hi=$1}{l=$1;if($1<lo)lo=$1;if($1>hi)hi=$1}END{h=NR*", mins, "/60;if(NR>0&&f>0)printf \"last price $%s, %+.2f%% across the chart (about %s of trading), low $%s, high $%s\",l,(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.1f days\",h/24)),lo,hi}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
+	let rc = run_command(str("ssh -o BatchMode=yes -o ConnectTimeout=7 '", host[..], "' sh <'", sh, "' >'", png, "' 2>'", st, "'"));
+	var sb byte[>..] = []; read_file(st, sb);
+	let facts = if starts_with(sb[..], "last price ") { cut(sb[..], 177) } else { "" };
 	var pb byte[>..] = []; read_file(png, pb);
 	if rc != 0 || pb.len < 777 || pb[1] != 'P' || pb[2] != 'N' || pb[3] != 'G' {
 		run_command(str("rm -rf '", tmp, "'"));
@@ -583,8 +587,9 @@ fn azno_chart(arg const byte[:], out byte[>..]&) {
 	var uurl byte[>..] = [];
 	let ru = haven_upload(png, "image/png", up, uurl);
 	run_command(str("rm -rf '", tmp, "'"));
-	if ru != 0 { out.append("azno_chart error: chart rendered but Haven upload failed."); return; }
-	format(out, "GENERATED_IMAGE_UPLOADED: ", uurl[..], "\nAzno chart for ", tk[..], " on ", tf[..], ". Include this exact ", uurl[..], " path on its own line in your reply so Haven renders the image inline!");
+	if ru != 0 { format(out, "azno_chart error: the chart image could not be posted to Haven.", if facts.len > 0 { str(" Azno figures for ", tk[..], " on the ", tf[..], " timeframe: ", facts, ".") } else { "" }); return; }
+	format(out, "GENERATED_IMAGE_UPLOADED: ", uurl[..], "\nAzno chart for ", tk[..], " on the ", tf[..], " timeframe", if facts.len > 0 { ": " } else { "" }, facts, ". The chart marks Azno's buy and sell signals. Talk about it naturally in a sentence or two with only these figures, give no trading advice, and put this exact ", uurl[..], " path on its own line so Haven shows the image.");
+	g_azno_up.clear(); g_azno_up.append(uurl[..]);
 }
 fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir const byte[:], out byte[>..]&) {
 	if eq_ci(tool, "web_fetch") {
@@ -1361,13 +1366,13 @@ fn tools_selftest() bool {
 	let z1 = wants_azno_chart("@adam post the TSLA chart 15m", ztk, ztf) && ztk[..] == "TSLA" && ztf[..] == "15m";
 	let z2 = wants_azno_chart("show me a chart of bitcoin", ztk, ztf) && ztk[..] == "BTC" && ztf[..] == "1h";
 	let z3 = wants_azno_chart("$nvda daily chart please", ztk, ztf) && ztk[..] == "NVDA" && ztf[..] == "1d";
-	let z4 = !wants_azno_chart("draw a pie chart of sales", ztk, ztf) && !wants_azno_chart("can you chart a path forward for me", ztk, ztf) && !wants_azno_chart("what is TSLA doing", ztk, ztf);
+	let z4 = !wants_azno_chart("draw a pie chart of sales", ztk, ztf) && !wants_azno_chart("can you chart a path forward for me", ztk, ztf) && !wants_azno_chart("what are you doing", ztk, ztf) && wants_azno_chart("how is tesla looking today", ztk, ztf) && ztk[..] == "TSLA";
 	azno_spec("eth 4h", false, ztk, ztf);
 	if !z1 || !z2 || !z3 || !z4 || ztk[..] != "ETH" || ztf[..] != "4h" { print("tools_selftest FAIL azno_chart parse: ", z1, z2, z3, z4, " ", ztk, " ", ztf); run_command(str("rm -rf '", td, "'")); return false; }
 	var zlive byte[>..] = [];
 	if env("AZNO_SELFTEST", zlive) && zlive.len > 0 {
 		o.clear(); azno_chart(zlive[..], o); print("azno_chart live: ", o);
-		if !contains(o[..], "GENERATED_IMAGE_UPLOADED") && !contains(o[..], "upload failed") { run_command(str("rm -rf '", td, "'")); return false; }
+		if !contains(o[..], "GENERATED_IMAGE_UPLOADED") && !contains(o[..], "could not be posted") { run_command(str("rm -rf '", td, "'")); return false; }
 	}
 	true
 }
@@ -2131,7 +2136,7 @@ fn is_vocative_or_direct(content const byte[:], bot_name const byte[:], my_user 
 fn is_stop_cmd(msg const byte[:], bot_name const byte[:]) bool {
 	is_env_stop_text(msg, bot_name, true)
 }
-fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, game bool, pdir const byte[:], out byte[>..]&) bool {
+fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, game bool, pdir const byte[:], out byte[>..]&) bool {
 	g_cur_bot.clear(); g_cur_bot.append(cut(bot_name, 31));
 	g_post_cur.pending = false;
 	if is_stop_cmd(msg, bot_name) {
@@ -2218,15 +2223,16 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			print(bot_name, " [auto channel_history (", if explicit_hist { "requested" } else { "cold_backfill" }, ") -> ", ch_live.len, " bytes]"); flush_stdout();
 		}
 	}
-	var az_tk byte[>..] = []; var az_tf byte[>..] = [];
+	var az_tk byte[>..] = []; var az_tf byte[>..] = []; var az_hit = false;
 	if !game && wants_azno_chart(msg, az_tk, az_tf) {
 		let az_arg = str(az_tk[..], " ", az_tf[..]);
 		print(bot_name, " [step=0 zero-llm-wake azno_chart: ", az_arg, "]"); flush_stdout();
 		status_set(bot_name, "azno_chart", az_arg, "running");
 		var gres_z byte[>..] = []; exec_tool("azno_chart", az_arg, llm_base, pdir, gres_z); status_set(bot_name, "azno_chart", az_arg, "done");
-		out.clear();
-		if up_url(gres_z).len > 0 { format(out, "Here is the Azno chart for ", az_tk[..], " (", az_tf[..], ")!\n", up_url(gres_z)); } else { format(out, "Azno has no chart for ", az_tk[..], " on ", az_tf[..], " right now."); }
-		return true;
+		tools_log.append("- azno_chart("); tools_log.append(az_arg); tools_log.append(") -> "); tools_log.append(cut(gres_z, 140)); tools_log.push('\n');
+		az_hit = contains(gres_z[..], "last price ");
+		if az_hit { sp_tool.clear(); }
+		convo.append(if up_url(gres_z).len > 0 { "\n\nAZNO CHART ALREADY FETCHED FOR THIS MESSAGE (do not call azno_chart again): " } else { "\n\nAZNO LOOKUP FOR THIS MESSAGE (no chart image; say that plainly, use only figures given here and invent none): " }); convo.append(gres_z);
 	}
 	var edit_img_u byte[>..] = [];
 	if !game && wants_image_reangle(msg) && g_last_img_prompt.len > 0 && (trim(reply_ctx).len > 0 || contains_ci(msg, "it") || contains_ci(msg, "that") || contains_ci(msg, "same") || find_img_token(tail(chan_hist, 1200), hbase[..], edit_img_u, true)) {
@@ -2335,7 +2341,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 			return true;
 		}
 	}
-	let want_deep0 = !game && !has_vis && !has_fetch && (sp_tool == "deep_research" || (needs_live_fact_check(q) && sp_tool != "amni_kb" && sp_tool != "haven_kb" && sp_tool != "self_info" && sp_tool != "channel_history"));
+	let want_deep0 = !game && !az_hit && !has_vis && !has_fetch && (sp_tool == "deep_research" || (needs_live_fact_check(q) && sp_tool != "amni_kb" && sp_tool != "haven_kb" && sp_tool != "self_info" && sp_tool != "channel_history"));
 	if want_deep0 {
 		var dq byte[>..] = []; clean_fact_query(msg, dq);
 		if dq.len >= 3 {
@@ -2554,8 +2560,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 				flush_stdout();
 				tools_log.append("- "); tools_log.append(cn); tools_log.push('('); tools_log.append(cut(ca, 90)); tools_log.append(") -> "); tools_log.append(cut(tres, 140)); tools_log.push('\n');
 				if !thin && !is_spa && !is_gen_err && tres.len > 0 { format(did, cn, "(", cut(ca, 80), "); "); if dsrc.len == 0 { format(dsrc, "tool:", cn); } }
-				if eq_ci(cn, "azno_chart") && batch_calls.len == 1 && up_url(tres).len > 0 { out.clear(); format(out, "Here is the Azno chart!\n", up_url(tres)); grade.clear(); grade.append("done"); fin = true; img_done = true; break; }
-				if eq_ci(cn, "amni_gen") && batch_calls.len == 1 {
+								if eq_ci(cn, "amni_gen") && batch_calls.len == 1 {
 					if starts_with(tres, "GENERATED_IMAGE_UPLOADED: ") {
 						let uline = tres[27 - 1..];
 						let unl = at_of(uline, "\n");
@@ -2621,7 +2626,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 		let used_gen = contains_ci(tools_log, "amni_gen");
 		let sfw_refusal = contains_ci(clean, "safe-for-work") || contains_ci(clean, "cannot generate") || contains_ci(clean, "can't generate");
 		let fake_upload = !contains_ci(tools_log, "GENERATED_IMAGE_UPLOADED") && (contains(clean, "/uploads/") || contains_ci(clean, "@amni_scient") || (wants_image_gen(q) && (contains_ci(clean, ".jpg") || contains_ci(clean, ".png") || contains_ci(clean, ".webp"))));
-		if !game && !used_gen && !sfw_refusal && (fake_upload || sp_goal == "image_gen" || wants_image_gen(q)) && step < 10 {
+		if !game && !used_gen && !sfw_refusal && (fake_upload || sp_goal == "image_gen" || wants_image_gen(q)) && g_azno_up.len == 0 && step < 10 {
 			var gp byte[>..] = []; extract_image_prompt(msg, bot_name, gp);
 			print(bot_name, " [step=", step, " direct amni_gen gate: ", cut(gp[..], 90), "]"); flush_stdout();
 			status_set(bot_name, "amni_gen", gp[..], "running");
@@ -2800,6 +2805,12 @@ struct PostCuration {
 	out byte[>..]
 }
 var g_post_cur = PostCuration { pending: false, want_lesson: false, md: [], bot: [], spk: [], msg: [], rctx: [], tlog: [], out: [] };
+fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byte[:], bot_name const byte[:], facts const byte[:], speaker const byte[:], msg const byte[:], reply_ctx const byte[:], chan_hist const byte[:], corpus const byte[:], owner bool, game bool, pdir const byte[:], out byte[>..]&) bool {
+	g_azno_up.clear();
+	let ok = llm_reply_core(a, llm_url, env_url, llm_base, bot_name, facts, speaker, msg, reply_ctx, chan_hist, corpus, owner, game, pdir, out);
+	if ok && g_azno_up.len > 0 && !contains(out[..], g_azno_up[..]) { while out.len > 0 && out[out.len - 1] <= 32 { out.pop(); } out.push('\n'); out.append(g_azno_up[..]); }
+	ok
+}
 fn run_post_turn_curation(env_url const byte[:], llm_url const byte[:], pdir const byte[:]) {
 	if !g_post_cur.pending { return; }
 	g_post_cur.pending = false;
