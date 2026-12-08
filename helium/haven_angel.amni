@@ -57,6 +57,7 @@ var g_haven_url byte[>..] = [];
 var g_haven_token byte[>..] = [];
 var g_last_img_prompt byte[>..] = [];
 var g_azno_up byte[>..] = [];
+var g_azno_facts byte[>..] = [];
 var g_cur_bot byte[..32];
 var g_atex3d_ready bool = false;
 var g_haven_turbo_on bool = true;
@@ -536,17 +537,20 @@ fn azno_spec(s const byte[:], strict bool, tk byte[>..]&, tf byte[>..]&) {
 		var j = i;
 		while j < s.len && !is_tok(s[j]) { j += 1; }
 		let pre = near || (j + 5 <= s.len && eq_ci(s[j..j + 5], "chart"));
-		near = eq_ci(w, "of") || eq_ci(w, "for") || eq_ci(w, "on") || eq_ci(w, "chart");
-		let filler = eq_ci(w, "that") || eq_ci(w, "this") || eq_ci(w, "it") || eq_ci(w, "your") || eq_ci(w, "his") || eq_ci(w, "her") || eq_ci(w, "our") || eq_ci(w, "their") || eq_ci(w, "you") || eq_ci(w, "is") || eq_ci(w, "was") || eq_ci(w, "what") || eq_ci(w, "how") || eq_ci(w, "can") || eq_ci(w, "see") || eq_ci(w, "with") || eq_ci(w, "from") || eq_ci(w, "in") || eq_ci(w, "to") || eq_ci(w, "an") || eq_ci(w, "one") || eq_ci(w, "some") || eq_ci(w, "any") || eq_ci(w, "new") || eq_ci(w, "live") || eq_ci(w, "price") || eq_ci(w, "stock") || eq_ci(w, "please");
+		near = eq_ci(w, "of") || eq_ci(w, "for") || eq_ci(w, "on") || eq_ci(w, "chart") || eq_ci(w, "about") || eq_ci(w, "is") || eq_ci(w, "hows") || eq_ci(w, "whats") || eq_ci(w, "and");
+		let filler = eq_ci(w, "that") || eq_ci(w, "this") || eq_ci(w, "it") || eq_ci(w, "your") || eq_ci(w, "his") || eq_ci(w, "her") || eq_ci(w, "our") || eq_ci(w, "their") || eq_ci(w, "you") || eq_ci(w, "is") || eq_ci(w, "was") || eq_ci(w, "what") || eq_ci(w, "how") || eq_ci(w, "can") || eq_ci(w, "see") || eq_ci(w, "with") || eq_ci(w, "from") || eq_ci(w, "in") || eq_ci(w, "to") || eq_ci(w, "an") || eq_ci(w, "one") || eq_ci(w, "some") || eq_ci(w, "any") || eq_ci(w, "new") || eq_ci(w, "live") || eq_ci(w, "price") || eq_ci(w, "stock") || eq_ci(w, "please") || eq_ci(w, "ticker") || eq_ci(w, "going") || eq_ci(w, "doing") || eq_ci(w, "there") || eq_ci(w, "here") || eq_ci(w, "life") || eq_ci(w, "work") || eq_ci(w, "going") || eq_ci(w, "today") || eq_ci(w, "now") || eq_ci(w, "he") || eq_ci(w, "she") || eq_ci(w, "they") || eq_ci(w, "we") || eq_ci(w, "all") || eq_ci(w, "about") || eq_ci(w, "so") || eq_ci(w, "then") || eq_ci(w, "not") || eq_ci(w, "no") || eq_ci(w, "yes") || eq_ci(w, "s") || eq_ci(w, "hows") || eq_ci(w, "whats") || eq_ci(w, "meant") || eq_ci(w, "mean");
 		if alpha && !stop && w.len <= 7 && (cash || !strict || (caps && w.len >= 2) || (pre && !filler && w.len >= 2 && w.len <= 5)) { for c in w { tk.push(if c >= 'a' && c <= 'z' { c - 32 } else { c }); } }
 	}
 	if tf.len == 0 { tf.append("1h"); }
 }
-fn wants_azno_chart(msg const byte[:], tk byte[>..]&, tf byte[>..]&) bool {
+fn wants_azno_chart(msg const byte[:], ctx const byte[:], tk byte[>..]&, tf byte[>..]&) bool {
 	var nl = msg.len;
 	for i in msg.len { if msg[i] == '\n' { nl = i; break; } }
 	let u = msg[..nl];
-	if !(contains_ci(u, "chart") || contains_ci(u, "price action") || contains_ci(u, "price of ") || contains_ci(u, "price on ") || contains_ci(u, " doing") || contains_ci(u, " looking") || contains_ci(u, " trading")) || contains_ci(u, "pie chart") || contains_ci(u, "bar chart") || contains_ci(u, "flow chart") || contains_ci(u, "flowchart") { return false; }
+	let c = tail(ctx, 777);
+	let follow = (contains_ci(u, "how about ") || contains_ci(u, "what about ") || contains_ci(u, "i meant ") || (trim(u).len >= 4 && eq_ci(trim(u)[..4], "and "))) && (contains_ci(c, "azno") || contains_ci(c, "chart") || contains_ci(c, "ticker") || contains_ci(c, "last price") || contains_ci(c, "trading at"));
+	let ask = contains_ci(u, "chart") || contains_ci(u, "ticker") || contains_ci(u, "price action") || contains_ci(u, "price of ") || contains_ci(u, "price on ") || contains_ci(u, " doing") || contains_ci(u, " looking") || contains_ci(u, " trading");
+	if !(ask || follow) || contains_ci(u, "pie chart") || contains_ci(u, "bar chart") || contains_ci(u, "flow chart") || contains_ci(u, "flowchart") { return false; }
 	azno_spec(u, true, tk, tf);
 	tk.len > 0
 }
@@ -573,8 +577,7 @@ fn azno_fetch(tk const byte[:], tf const byte[:], tmp const byte[:]) {
 	var host byte[>..] = []; if !env("AZNO_SSH", host) || host.len == 0 { host.clear(); host.append("macmini"); }
 	var port byte[>..] = []; if !env("AZNO_PORT", port) || port.len == 0 { port.clear(); port.append("7060"); }
 	let sh = str(tmp, "/get.sh"); let png = str(tmp, "/c.png"); let st = str(tmp, "/st.txt");
-	let mins = if tf[..] == "1m" { "1" } else if tf[..] == "5m" { "5" } else if tf[..] == "15m" { "15" } else if tf[..] == "30m" { "30" } else if tf[..] == "4h" { "240" } else if tf[..] == "1d" { "1440" } else { "60" };
-	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o '\"c\":[0-9.]*' | tail -180 | cut -d: -f2 | awk 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}NR==1{f=$1;lo=$1;hi=$1}{l=$1;if($1<lo)lo=$1;if($1>hi)hi=$1}END{h=NR*", mins, "/60;if(NR>0&&f>0)printf \"last price $%s, %+.2f%% across the chart (about %s of trading), low $%s, high $%s\",p(l),(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.1f days\",h/24)),p(lo),p(hi)}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
+	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o -E '\"(x|c)\":[0-9.]+' | tail -360 | awk -F: 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}{v=$2+0}/x/{if(fx==0)fx=v;lx=v}/c/{if(n==0){f=v;lo=v;hi=v}n++;l=v;if(v<lo)lo=v;if(v>hi)hi=v}END{h=(lx-fx)/3600000;if(n>0&&f>0)printf \"last price $%s, %+.2f%% over the past %s, low $%s, high $%s\",p(l),(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.0f days\",h/24)),p(lo),p(hi)}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
 	run_command(str("ssh -o BatchMode=yes -o ConnectTimeout=7 '", host[..], "' sh <'", sh, "' >'", png, "' 2>'", st, "'"));
 }
 fn azno_spool(dir const byte[:]) {
@@ -615,6 +618,7 @@ fn azno_chart(arg const byte[:], out byte[>..]&) {
 	let png = str(tmp, "/c.png"); let up = str(tmp, "/up.json");
 	var sb byte[>..] = []; read_file(str(tmp, "/st.txt"), sb);
 	let facts = if starts_with(sb[..], "last price ") { cut(sb[..], 177) } else { "" };
+	g_azno_facts.clear(); g_azno_facts.append(facts);
 	var pb byte[>..] = []; read_file(png, pb);
 	if pb.len < 777 || pb[1] != 'P' || pb[2] != 'N' || pb[3] != 'G' {
 		run_command(str("rm -rf '", tmp, "'"));
@@ -625,7 +629,7 @@ fn azno_chart(arg const byte[:], out byte[>..]&) {
 	let ru = haven_upload(png, "image/png", up, uurl);
 	run_command(str("rm -rf '", tmp, "'"));
 	if ru != 0 { format(out, "azno_chart error: the chart image could not be posted to Haven.", if facts.len > 0 { str(" Azno figures for ", tk[..], " on the ", tf[..], " timeframe: ", facts, ".") } else { "" }); return; }
-	format(out, "GENERATED_IMAGE_UPLOADED: ", uurl[..], "\nAzno chart for ", tk[..], " on the ", tf[..], " timeframe", if facts.len > 0 { ": " } else { "" }, facts, ". The chart marks Azno's buy and sell signals. Talk about it naturally in a sentence or two with only these figures, give no trading advice, and put this exact ", uurl[..], " path on its own line so Haven shows the image.");
+	format(out, "GENERATED_IMAGE_UPLOADED: ", uurl[..], "\nAzno chart for ", tk[..], " on the ", tf[..], " timeframe", if facts.len > 0 { ": " } else { "" }, facts, ". The chart image is attached to your reply automatically.");
 	g_azno_up.clear(); g_azno_up.append(uurl[..]);
 }
 fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir const byte[:], out byte[>..]&) {
@@ -1400,10 +1404,10 @@ fn tools_selftest() bool {
 	run_command(str("rm -rf '", td, "'"));
 	print("tools selftest: 52/52 pure-Helium checks ok (eval_expression+auto_math, seq_hint+cont, count_tally+range, hc_run+multifile+edit_file+3sat, deep_research, knowledge_vault+wikilinks, skill_playbook+triggers, task_flow, delegate_subagent, workspace, session, get_time, strip_html, parse_ddg_lite+rss_news, haven_kb, amni_kb+helium_spec+research+price_guard, channel_history, chat_reactions, vision_extract, asimov_precision, name+cipher_redact, round_unwrap, keep_links, image_gen+img2img+reangle+lora_tune+moss_enrich, vocative_gate, self_you_strip, fact_gate, egress guards)");
 	var ztk byte[>..] = []; var ztf byte[>..] = [];
-	let z1 = wants_azno_chart("@adam post the TSLA chart 15m", ztk, ztf) && ztk[..] == "TSLA" && ztf[..] == "15m";
-	let z2 = wants_azno_chart("show me a chart of bitcoin", ztk, ztf) && ztk[..] == "BTC" && ztf[..] == "1h";
-	let z3 = wants_azno_chart("$nvda daily chart please", ztk, ztf) && ztk[..] == "NVDA" && ztf[..] == "1d";
-	let z4 = !wants_azno_chart("draw a pie chart of sales", ztk, ztf) && !wants_azno_chart("can you chart a path forward for me", ztk, ztf) && !wants_azno_chart("what are you doing", ztk, ztf) && wants_azno_chart("how is tesla looking today", ztk, ztf) && ztk[..] == "TSLA" && wants_azno_chart("Can you show me a chart of gme?", ztk, ztf) && ztk[..] == "GME" && wants_azno_chart("pull up the amd chart", ztk, ztf) && ztk[..] == "AMD";
+	let z1 = wants_azno_chart("@adam post the TSLA chart 15m", "", ztk, ztf) && ztk[..] == "TSLA" && ztf[..] == "15m";
+	let z2 = wants_azno_chart("show me a chart of bitcoin", "", ztk, ztf) && ztk[..] == "BTC" && ztf[..] == "1h" && wants_azno_chart("@Adam how is bitcoin looking", "", ztk, ztf) && ztk[..] == "BTC";
+	let z3 = wants_azno_chart("$nvda daily chart please", "", ztk, ztf) && ztk[..] == "NVDA" && ztf[..] == "1d" && wants_azno_chart("How about cbrs", "Adam: Bitcoin is trading at $47,499", ztk, ztf) && ztk[..] == "CBRS" && wants_azno_chart("No, how is the CBRS ticker looking", "", ztk, ztf) && ztk[..] == "CBRS" && wants_azno_chart("I meant how is CBRS", "Adam: here is the chart", ztk, ztf) && ztk[..] == "CBRS";
+	let z4 = !wants_azno_chart("draw a pie chart of sales", "", ztk, ztf) && !wants_azno_chart("can you chart a path forward for me", "", ztk, ztf) && !wants_azno_chart("what are you doing", "", ztk, ztf) && !wants_azno_chart("how about lunch", "we talked about food", ztk, ztf) && !wants_azno_chart("how is it going", "", ztk, ztf) && wants_azno_chart("how is tesla looking today", "", ztk, ztf) && ztk[..] == "TSLA" && wants_azno_chart("Can you show me a chart of gme?", "", ztk, ztf) && ztk[..] == "GME" && wants_azno_chart("pull up the amd chart", "", ztk, ztf) && ztk[..] == "AMD";
 	azno_spec("eth 4h", false, ztk, ztf);
 	if !z1 || !z2 || !z3 || !z4 || ztk[..] != "ETH" || ztf[..] != "4h" { print("tools_selftest FAIL azno_chart parse: ", z1, z2, z3, z4, " ", ztk, " ", ztf); run_command(str("rm -rf '", td, "'")); return false; }
 	var zlive byte[>..] = [];
@@ -2261,7 +2265,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		}
 	}
 	var az_tk byte[>..] = []; var az_tf byte[>..] = []; var az_hit = false;
-	if !game && wants_azno_chart(msg, az_tk, az_tf) {
+	if !game && wants_azno_chart(msg, str(reply_ctx, "\n", tail(chan_hist, 777)), az_tk, az_tf) {
 		let az_arg = str(az_tk[..], " ", az_tf[..]);
 		print(bot_name, " [step=0 zero-llm-wake azno_chart: ", az_arg, "]"); flush_stdout();
 		status_set(bot_name, "azno_chart", az_arg, "running");
@@ -2269,7 +2273,8 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		tools_log.append("- azno_chart("); tools_log.append(az_arg); tools_log.append(") -> "); tools_log.append(cut(gres_z, 140)); tools_log.push('\n');
 		az_hit = contains(gres_z[..], "last price ");
 		if az_hit { sp_tool.clear(); }
-		if az_hit || up_url(gres_z).len > 0 { convo.append(if up_url(gres_z).len > 0 { "\n\nAZNO CHART ALREADY FETCHED FOR THIS MESSAGE (do not call azno_chart again): " } else { "\n\nAZNO LOOKUP FOR THIS MESSAGE (no chart image; say that plainly, use only figures given here and invent none): " }); convo.append(gres_z); } else if contains(msg, az_tk[..]) { format(convo, "\n\nAZNO HAS NO CHART FOR ", az_tk[..], ": Azno only charts the tickers it tracks. Say that plainly in one short sentence and invent no prices."); }
+		if az_hit { format(convo, "\n\nAZNO LIVE MARKET DATA for the ticker this message asks about, ", az_tk[..], ", on the ", az_tf[..], " chart", if g_azno_up.len > 0 { " (the chart image is attached to your reply automatically)" } else { " (no chart image this time)" }, ": ", g_azno_facts[..], ". Answer about ", az_tk[..], " with these figures in your own words."); }
+		else if g_azno_up.len == 0 && (contains(msg, az_tk[..]) || contains_ci(msg, "chart") || contains_ci(msg, "ticker")) { out.clear(); format(out, "Azno has no data for ", az_tk[..], ", so I can't pull a chart for it."); return true; }
 	}
 	var edit_img_u byte[>..] = [];
 	if !game && wants_image_reangle(msg) && g_last_img_prompt.len > 0 && (trim(reply_ctx).len > 0 || contains_ci(msg, "it") || contains_ci(msg, "that") || contains_ci(msg, "same") || find_img_token(tail(chan_hist, 1200), hbase[..], edit_img_u, true)) {
