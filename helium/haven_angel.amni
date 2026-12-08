@@ -596,7 +596,7 @@ fn azno_fetch(tk const byte[:], tf const byte[:], tmp const byte[:]) {
 	var host byte[>..] = []; if !env("AZNO_SSH", host) || host.len == 0 { host.clear(); host.append("macmini"); }
 	var port byte[>..] = []; if !env("AZNO_PORT", port) || port.len == 0 { port.clear(); port.append("7060"); }
 	let sh = str(tmp, "/get.sh"); let png = str(tmp, "/c.png"); let st = str(tmp, "/st.txt");
-	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o -E '\"(x|c)\":[0-9.]+' | tail -360 | awk -F: -v now=$(date +%s) 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}{v=$2+0}/x/{if(fx==0)fx=v;lx=v}/c/{if(n==0){f=v;lo=v;hi=v}n++;l=v;if(v<lo)lo=v;if(v>hi)hi=v}END{h=(lx-fx)/3600000;if(n>0&&f>0)printf \"last price $%s, %+.2f%% over the past %s, low $%s, high $%s\",p(l),(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.0f days\",h/24)),p(lo),p(hi);a=now/3600-lx/3600000;if(n>0&&f>0&&a>96)printf \", Azno data for it is %.0f days old\",a/24}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
+	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o -E '\"(x|c)\":[0-9.]+' | tail -360 | awk -F: -v now=$(date +%s) 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}{v=$2+0}/x/{if(fx==0)fx=v;lx=v}/c/{if(n==0){f=v;lo=v;hi=v}n++;l=v;if(v<lo)lo=v;if(v>hi)hi=v}END{h=(lx-fx)/3600000;if(n>0&&f>0)printf \"last price $%s, %+.2f%% over the past %s, low $%s, high $%s\",p(l),(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.0f days\",h/24)),p(lo),p(hi);a=now/3600-lx/3600000;if(n>0&&f>0&&a>80)printf \", Azno data for it is %.0f days old\",a/24}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
 	run_command(str("ssh -o BatchMode=yes -o ConnectTimeout=7 '", host[..], "' sh <'", sh, "' >'", png, "' 2>'", st, "'"));
 }
 fn azno_spool(dir const byte[:]) {
@@ -2873,6 +2873,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	g_azno_up.clear(); g_azno_facts.clear();
 	let ok = llm_reply_core(a, llm_url, env_url, llm_base, bot_name, facts, speaker, msg, reply_ctx, chan_hist, corpus, owner, game, pdir, out);
 	if ok && g_azno_facts.len > 0 && !azno_reply_ok(out[..], g_azno_facts[..]) { out.clear(); format(out, "Here's ", g_azno_lbl[..], ": ", g_azno_facts[..], "."); }
+	if ok && contains(g_azno_facts[..], "days old") { while out.len > 0 && out[out.len - 1] <= 32 { out.pop(); } out.append(" That data is old. Azno is refreshing it now, so ask again in a couple of minutes for a current chart."); }
 	if ok && g_azno_up.len > 0 && !contains(out[..], g_azno_up[..]) { while out.len > 0 && out[out.len - 1] <= 32 { out.pop(); } out.push('\n'); out.append(g_azno_up[..]); }
 	ok
 }
