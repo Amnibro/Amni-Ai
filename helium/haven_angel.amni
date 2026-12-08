@@ -569,22 +569,54 @@ fn haven_upload(fpath const byte[:], mime const byte[:], up const byte[:], uurl 
 	uurl.append(u);
 	0
 }
+fn azno_fetch(tk const byte[:], tf const byte[:], tmp const byte[:]) {
+	var host byte[>..] = []; if !env("AZNO_SSH", host) || host.len == 0 { host.clear(); host.append("macmini"); }
+	var port byte[>..] = []; if !env("AZNO_PORT", port) || port.len == 0 { port.clear(); port.append("7060"); }
+	let sh = str(tmp, "/get.sh"); let png = str(tmp, "/c.png"); let st = str(tmp, "/st.txt");
+	let mins = if tf[..] == "1m" { "1" } else if tf[..] == "5m" { "5" } else if tf[..] == "15m" { "15" } else if tf[..] == "30m" { "30" } else if tf[..] == "4h" { "240" } else if tf[..] == "1d" { "1440" } else { "60" };
+	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o '\"c\":[0-9.]*' | tail -180 | cut -d: -f2 | awk 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}NR==1{f=$1;lo=$1;hi=$1}{l=$1;if($1<lo)lo=$1;if($1>hi)hi=$1}END{h=NR*", mins, "/60;if(NR>0&&f>0)printf \"last price $%s, %+.2f%% across the chart (about %s of trading), low $%s, high $%s\",p(l),(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.1f days\",h/24)),p(lo),p(hi)}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
+	run_command(str("ssh -o BatchMode=yes -o ConnectTimeout=7 '", host[..], "' sh <'", sh, "' >'", png, "' 2>'", st, "'"));
+}
+fn azno_spool(dir const byte[:]) {
+	var listing byte[>..] = [];
+	if !list_dir(dir, listing) { return; }
+	for nm in split(listing[..], '\n') {
+		if nm.len < 5 || nm[nm.len - 4..] != ".req" { continue; }
+		let id = nm[..nm.len - 4];
+		var okid = id.len > 0 && id.len <= 27;
+		for c in id { if !(c >= '0' && c <= '9') { okid = false; } }
+		let rq = str(dir, "/", nm);
+		var body byte[>..] = []; read_file(rq, body);
+		delete_file(rq[..]);
+		if !okid { continue; }
+		var tk byte[>..] = []; var tf byte[>..] = [];
+		azno_spec(cut(body[..], 77), false, tk, tf);
+		let wd = str(dir, "/", id, ".d");
+		make_dir(wd);
+		if tk.len > 0 { azno_fetch(tk[..], tf[..], wd); }
+		write_file(str(dir, "/", id, ".done"), "1");
+	}
+}
 fn azno_chart(arg const byte[:], out byte[>..]&) {
 	var tk byte[>..] = []; var tf byte[>..] = [];
 	azno_spec(arg, false, tk, tf);
 	if tk.len == 0 { out.append("azno_chart error: give a ticker and an optional timeframe, like 'BTC 1h'."); return; }
-	var host byte[>..] = []; if !env("AZNO_SSH", host) || host.len == 0 { host.clear(); host.append("macmini"); }
-	var port byte[>..] = []; if !env("AZNO_PORT", port) || port.len == 0 { port.clear(); port.append("7060"); }
-	let tmp = str("/tmp/azno-chart-", time_ns());
-	make_dir(tmp);
-	let sh = str(tmp, "/get.sh"); let png = str(tmp, "/", tk[..], "_", tf[..], ".png"); let up = str(tmp, "/up.json"); let st = str(tmp, "/st.txt");
-	let mins = if tf[..] == "1m" { "1" } else if tf[..] == "5m" { "5" } else if tf[..] == "15m" { "15" } else if tf[..] == "30m" { "30" } else if tf[..] == "4h" { "240" } else if tf[..] == "1d" { "1440" } else { "60" };
-	write_file(sh, str("curl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk[..], "/", tf[..], " | grep -o '\"c\":[0-9.]*' | tail -180 | cut -d: -f2 | awk 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}NR==1{f=$1;lo=$1;hi=$1}{l=$1;if($1<lo)lo=$1;if($1>hi)hi=$1}END{h=NR*", mins, "/60;if(NR>0&&f>0)printf \"last price $%s, %+.2f%% across the chart (about %s of trading), low $%s, high $%s\",p(l),(l-f)/f*100,(h<48?sprintf(\"%.0f hours\",h):sprintf(\"%.1f days\",h/24)),p(lo),p(hi)}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk[..], "\",\"tf\":\"", tf[..], "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
-	let rc = run_command(str("ssh -o BatchMode=yes -o ConnectTimeout=7 '", host[..], "' sh <'", sh, "' >'", png, "' 2>'", st, "'"));
-	var sb byte[>..] = []; read_file(st, sb);
+	var spool byte[>..] = []; if env("AMI_HOME", spool) && spool.len > 0 { spool.append("/azno"); }
+	let via = spool.len > 0 && is_dir(spool[..]);
+	let id = str(time_ns());
+	let tmp = if via { str(spool[..], "/", id, ".d") } else { str("/tmp/azno-chart-", id) };
+	let dn = str(spool[..], "/", id, ".done");
+	if via {
+		write_file(str(spool[..], "/", id, ".req"), str(tk[..], " ", tf[..]));
+		var waited = 0;
+		while waited < 280 && !file_exists(dn) { sleep(0.25); waited += 1; }
+		delete_file(dn[..]);
+	} else { make_dir(tmp); azno_fetch(tk[..], tf[..], tmp); }
+	let png = str(tmp, "/c.png"); let up = str(tmp, "/up.json");
+	var sb byte[>..] = []; read_file(str(tmp, "/st.txt"), sb);
 	let facts = if starts_with(sb[..], "last price ") { cut(sb[..], 177) } else { "" };
 	var pb byte[>..] = []; read_file(png, pb);
-	if rc != 0 || pb.len < 777 || pb[1] != 'P' || pb[2] != 'N' || pb[3] != 'G' {
+	if pb.len < 777 || pb[1] != 'P' || pb[2] != 'N' || pb[3] != 'G' {
 		run_command(str("rm -rf '", tmp, "'"));
 		format(out, "azno_chart error: Azno has no chart for ", tk[..], " on ", tf[..], " right now.");
 		return;
@@ -3176,6 +3208,7 @@ fn main() {
 	if read_env_key(env_buf, "AMI_PEERS", peers) { peer_show.append(peers); for &c in peers { if c == ',' { c = '\n'; } } }
 	let av = args();
 	for x, i in av { if i == 1 && x == "--scrub-amem" { scrub_amem_one("Adam"); scrub_amem_one("Ami"); return; } }
+	for x, i in av { if i == 1 && x == "--azno-spool" { for y, j in av { if j == 2 { azno_spool(y); } } return; } }
 	for x, i in av { if i == 1 && x == "--selftest" { exit(if env_selftest(str(aroot, "/helium/env/fixtures.jsonl")) && tools_selftest() { 0 } else { 1 }); } }
 	env_selftest(str(aroot, "/helium/env/fixtures.jsonl"));
 	for x, i in av { if i == 1 && x == "--replay" { for y, j in av { if j == 2 { replay(y, bot_name, facts, llm_url, env_url, llm_base); } } return; } }
