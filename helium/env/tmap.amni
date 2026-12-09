@@ -832,8 +832,8 @@ fn sphere_tan_deg(node int) int {
 	return cnt;
 }
 fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, out byte[>..]&) {
-	let self_ref = any_ci(msg, "you|your|yourself|self_info") || (bot_name.len > 0 && has_ci(msg, bot_name));
-	if self_ref && any_ci(msg, "vision|lod|sphere|spheres|thinking|layer|layers|setup|architecture|codebase|modules|source code|model|bonsai|vram|gpu|hardware|harness|tmap|atex|ptex|headless|gamescope|self_info|engine|runtime|backend|llama|vulkan|running on|helium base") {
+	let self_ref = any_ci(msg, "you|your|yourself|self_info|amni-ai") || (bot_name.len > 0 && has_ci(msg, bot_name));
+	if self_ref && any_ci(msg, "vision|lod|sphere|spheres|thinking|layer|layers|setup|architecture|codebase|modules|source code|model|bonsai|vram|gpu|hardware|harness|tmap|atex|ptex|headless|gamescope|self_info|engine|runtime|backend|llama|vulkan|running on|helium base|roast yourself|parameter|parameters|same brain|how big are you") {
 		out.append("self_arch");
 		return;
 	}
@@ -841,7 +841,13 @@ fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, o
 		out.append("env_act");
 		return;
 	}
-	if any_ci(msg, "win rate|winrate|chances of|odds|expected value|percent|percentage|how many|tally|count |average|mean|stdev|sum of|calculate|compute|probability") {
+	if any_ci(msg, "count to |count from |count 1|count up|count down|count backward|count on |count me |send the message|follow the pattern") {
+		out.append("seq_gen");
+		return;
+	}
+	var has_dig = false;
+	for c in msg { if c >= '0' && c <= '9' { has_dig = true; break; } }
+	if any_ci(msg, "win rate|winrate|chances of|odds of|expected value|percent|percentage|how many|tally|count the |count words|count letters|average|mean of |arithmetic mean|sample mean|stdev|standard deviation|sum of|calculate|compute|probability|exact value") || (has_dig && any_ci(msg, " * | + | / | ^ |sqrt(")) {
 		out.append("exact_calc");
 		return;
 	}
@@ -849,15 +855,39 @@ fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, o
 		out.append("repo_fetch");
 		return;
 	}
+	if any_ci(msg, "channel history|chat history|search history|search the channel|search messages|earlier messages|previous messages|past messages|last 24 hours|previous 24 hours|past 24 hours|24 hours|24h|48h|72h|before you woke up|before waking up|earlier today|yesterday|last night|days ago|hours ago|last week|past week|last month|past month|past few|last few|scroll up|look back|catch me up|missed today|what did we talk about|what happened in here|what happened earlier") {
+		out.append("chan_hist");
+		return;
+	}
 	if any_ci(msg, "what time|current time|what date|what day is it|today's date") {
 		out.append("time_check");
+		return;
+	}
+	if has_ci(msg, "haven") && any_ci(msg, "server|self-host|selfhost|install|docker|cleanup|auto-cleanup|upload|uploads|attachment|attachments|webhook|webhooks|api|admin|purge|retention|tunnel|voice|bot command|bot commands") {
+		out.append("haven_docs");
+		return;
+	}
+	if !has_ci(msg, "amni-ai") && any_ci(msg, "amni-gen|amnigen|amni-crypt|amnicrypt|amni-core|amni-cad|amni-code|amni-browse|amni-chat|amni-connect|amni-os|amni-llm|amni-companion|amni-mail|amni-price|amni-type|amni-space|amni-drive|amni-drone|amni-explore|amni-learn|amni-life|amni-phone|amni-prayer|amni-tesseract|amni-weather|amnitex|amni-scient|waystone|pom-pom grove|grok-remote") {
+		out.append("amni_docs");
+		return;
+	}
+	if any_ci(msg, "draw |paint |sketch |render |generate |create an image|create a pic|make a pic|make me a pic|picture of |illustration of ") && !any_ci(msg, "ascii|svg|mermaid|amni-cad|draw a conclusion|draw conclusions|draw a blank|draw card|draw cards|image gen |workflow|how fast|how long|generate a script|generate script|generate code|generate a program|generate a function|generate a key|generate a token|generate a password|generate primes|generate numbers|generate a list|generate json|generate sql|generate regex") {
+		out.append("image_gen");
+		return;
+	}
+	if any_ci(msg, "knowledge vault|in the vault|vault entity|wikilink|backlink|backlinks") {
+		out.append("vault_op");
 		return;
 	}
 	if any_ci(msg, "bash|python|helium|docker|script|function|regex|sql|dockerfile|snippet") {
 		out.append("code_synth");
 		return;
 	}
-	if any_ci(msg, "weather|forecast|price|stock|score|standings|news|latest|today|schedule|release date|who won") {
+	if any_ci(msg, "deep research|research report|cite sources|multi-source|compare sources|is it true|fact check|fact-check|verify whether|verify if|rumor that|reportedly") {
+		out.append("deep_research");
+		return;
+	}
+	if any_ci(msg, "search the web|web search|search online|look up |lookup |google |weather|forecast|price|stock|score|standings|news|headline|headlines|latest|today|schedule|release date|edition year|what edition|when did |who won|current version|datacenter loans|data center loans|selling loans|at losses|market cap|interest rate|inflation|tariff|tariffs|lawsuit|indicted|acquisition|bankrupt|layoffs|earnings|ceo of|president of|prime minister|in 202|this week|this month|this year") {
 		out.append("live_lookup");
 		return;
 	}
@@ -890,7 +920,7 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 	var seed_goal byte[>..] = [];
 	sphere_goal_seed(bot_name, msg, game_live, seed_goal);
 	var lut_goal byte[>..] = [];
-	let gpts = if seed_goal == "self_arch" || seed_goal == "env_act" || seed_goal == "exact_calc" || seed_goal == "repo_fetch" || seed_goal == "time_check" { -1000 } else { near(dir, "chat_goal", key[..], 0.62, lut_goal) };
+	let gpts = if seed_goal == "self_arch" || seed_goal == "env_act" || seed_goal == "seq_gen" || seed_goal == "exact_calc" || seed_goal == "repo_fetch" || seed_goal == "chan_hist" || seed_goal == "time_check" || seed_goal == "haven_docs" || seed_goal == "amni_docs" || seed_goal == "image_gen" || seed_goal == "vault_op" || seed_goal == "deep_research" || seed_goal == "live_lookup" { -1000 } else { near(dir, "chat_goal", key[..], 0.57, lut_goal) };
 	if gpts >= 1 && lut_goal.len > 0 { goal_out.append(lut_goal[..]); } else { goal_out.append(seed_goal[..]); }
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
@@ -921,10 +951,23 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 	}
 	if goal_out == "self_arch" {
 		plan_tool_out.append("self_info");
+	} else if goal_out == "seq_gen" {
+	} else if goal_out == "chan_hist" {
+		plan_tool_out.append("channel_history");
+	} else if goal_out == "haven_docs" {
+		plan_tool_out.append("haven_kb");
+	} else if goal_out == "amni_docs" {
+		plan_tool_out.append("amni_kb");
+	} else if goal_out == "image_gen" {
+		plan_tool_out.append("amni_gen");
+	} else if goal_out == "vault_op" {
+		plan_tool_out.append("knowledge_vault");
+	} else if goal_out == "deep_research" {
+		plan_tool_out.append("deep_research");
 	} else if goal_out == "env_act" && game_live {
 		plan_tool_out.append("act");
 	} else if goal_out == "exact_calc" {
-		plan_tool_out.append(if any_ci(msg, "win rate|winrate|tally|count |how many|average|mean|stdev") { "count_tally" } else { "eval_expression" });
+		plan_tool_out.append(if any_ci(msg, "win rate|winrate|tally|count the |count words|count letters|how many|average|mean|stdev") { "count_tally" } else { "eval_expression" });
 	} else if goal_out == "repo_fetch" {
 		plan_tool_out.append("web_fetch");
 	} else if goal_out == "time_check" {
@@ -932,7 +975,9 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 	} else if goal_out == "live_lookup" {
 		plan_tool_out.append("web_search");
 	} else if best_path.len > 0 {
-		if starts_with(best_path[..], "web_search") { plan_tool_out.append("web_search"); }
+		if starts_with(best_path[..], "deep_research") { plan_tool_out.append("deep_research"); }
+		else if starts_with(best_path[..], "knowledge_vault") { plan_tool_out.append("knowledge_vault"); }
+		else if starts_with(best_path[..], "web_search") { plan_tool_out.append("web_search"); }
 		else if starts_with(best_path[..], "web_fetch") { plan_tool_out.append("web_fetch"); }
 		else if starts_with(best_path[..], "count_tally") { plan_tool_out.append("count_tally"); }
 		else if starts_with(best_path[..], "eval_expression") { plan_tool_out.append("eval_expression"); }
@@ -941,6 +986,8 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 		else if starts_with(best_path[..], "get_time") { plan_tool_out.append("get_time"); }
 		else if starts_with(best_path[..], "self_info") { plan_tool_out.append("self_info"); }
 		else if starts_with(best_path[..], "haven_kb") { plan_tool_out.append("haven_kb"); }
+		else if starts_with(best_path[..], "amni_kb") { plan_tool_out.append("amni_kb"); }
+		else if starts_with(best_path[..], "channel_history") { plan_tool_out.append("channel_history"); }
 	}
 	trace_out.append("SPHERE 8-LAYER THINKING TRACE:\n");
 	format(trace_out, "  [L1 Cause] domain=", cat, " s2_nodes=", n_nodes, " c32=", first_c32, "\n");

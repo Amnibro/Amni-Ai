@@ -35,6 +35,11 @@ fn check_native_call() {
 	expect("prose", !prose);
 	let none = native_call("<tool_call>\n<function=none>\n</function>\n</tool_call>", name, arg);
 	expect("none", !none);
+	let q4 = native_call("\n<function=channel_history>\n<parameter=query>\n24h\n</parameter>\n</function>\n", name, arg);
+	expect("qwen4 bare function", q4 && name[..] == "channel_history" && arg[..] == "24h");
+	var multi ToolCall[>..] = [];
+	let mc = native_calls("<tool_call><function=web_search><parameter=query>Rust 1.85 edition</parameter></function></tool_call>\n<tool_call><function=eval_expression><parameter=expression>2^10</parameter></function></tool_call>", multi);
+	expect("multi parallel calls", mc == 2 && multi[0].name[..] == "web_search" && multi[1].name[..] == "eval_expression" && multi[1].arg[..] == "2^10");
 }
 fn check_drop_calls() {
 	var block_out byte[>..] = [];
@@ -43,6 +48,9 @@ fn check_drop_calls() {
 	var open_out byte[>..] = [];
 	drop_calls("Hi <tool_call><function=x>", open_out);
 	expect("drop unclosed", open_out[..] == "Hi");
+	var q4_out byte[>..] = [];
+	drop_calls("Checking.\n<function=channel_history>\n<parameter=query>\n24h\n</parameter>\n</function>", q4_out);
+	expect("drop qwen4 function", q4_out[..] == "Checking.");
 }
 fn game_records(a const byte[:], b const byte[:], c const byte[:]) byte[>..] {
 	var out byte[>..] = [];
@@ -93,9 +101,9 @@ fn check_tool_specs() {
 	let chat = tool_specs(false);
 	var chat_doc = json::Doc {};
 	let chat_root, chat_err = json::parse(chat[..], chat_doc);
-	expect("specs chat", chat_root >= 0 && chat_err.len == 0 && json::count(chat_doc, chat_root) == 6);
+	expect("specs chat", chat_root >= 0 && chat_err.len == 0 && json::count(chat_doc, chat_root) == 27 && find(chat[..], "\"delegate_subagent\"") >= 0 && find(chat[..], "\"azno_chart\"") >= 0 && find(chat[..], "\"amni_gen\"") >= 0 && find(chat[..], "\"skill_playbook\"") >= 0 && find(chat[..], "\"task_flow\"") >= 0 && find(chat[..], "\"edit_file\"") >= 0);
 	let game = tool_specs(true);
 	var game_doc = json::Doc {};
 	let game_root, game_err = json::parse(game[..], game_doc);
-	expect("specs game", game_root >= 0 && game_err.len == 0 && json::count(game_doc, game_root) == 7 && find(game[..], "\"act\"") >= 0);
+	expect("specs game", game_root >= 0 && game_err.len == 0 && json::count(game_doc, game_root) == 28 && find(game[..], "\"act\"") >= 0);
 }

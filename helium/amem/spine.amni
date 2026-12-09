@@ -44,8 +44,18 @@ fn ensure_boot(asimov_root const byte[:], asimov_beacon const byte[:]) {
 }
 fn inject_tight_pitfall(core_id int) { tight_pitfall_core = core_id; }
 fn clear_tight_pitfall() { tight_pitfall_core = -1; }
+fn resolve_a1_dir(out byte[>..]&) {
+	out.clear();
+	var r byte[>..] = [];
+	if env("AMNI_AI_ROOT", r) && r.len > 0 && file_exists(str(r, "/amni/a1/_asimov_root.gf17")) { out.append(str(r, "/amni/a1")); return; }
+	if file_exists("amni/a1/_asimov_root.gf17") { out.append("amni/a1"); return; }
+	if file_exists("../amni/a1/_asimov_root.gf17") { out.append("../amni/a1"); return; }
+	var h byte[>..] = []; if !env("HOME", h) || h.len == 0 { let _ = env("USERPROFILE", h); }
+	out.append(if file_exists(str(h, "/Amni-Ai/amni/a1/_asimov_root.gf17")) { str(h, "/Amni-Ai/amni/a1") } else { str(h, "/ai/Amni-Ai/amni/a1") });
+}
 fn run(query const byte[:], who const byte[:], ctx const byte[:], want_trace bool, code_out byte[>..]&, summary_out byte[>..]&, trace_out byte[>..]&) SpineMetrics {
-	ensure_boot("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
+	var a1 byte[>..] = []; resolve_a1_dir(a1);
+	ensure_boot(str(a1, "/_asimov_root.gf17"), str(a1, "/_law_beacon.ptex.gf17"));
 	let t0 = time_ns();
 	code_out.clear();
 	summary_out.clear();

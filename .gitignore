@@ -259,3 +259,15 @@ amni/serve/kb/atex/update/
 
 # Local Ami/Adam ban evidence (never ship)
 ban-evidence/
+helium/abu_bench
+helium/amni_atex_chat
+helium/amni_chat_server
+helium/bake_lora_gguf
+helium/bonsai_serve
+helium/haven_angel
+helium/stress_param
+amni/serve/haven_people.tsv
+workspace/
+*.pid
+*.bak-*
+*.v_rdna4_v1.bak

@@ -4,14 +4,14 @@ import .dream;
 namespace travel;
 fn rp(d const byte[:], ws const byte[:]) byte[>..] { dream::sh(d, str("realpath -- ", dream::q(ws))) }
 fn gd(d const byte[:], ws const byte[:]) byte[>..] { str(d, "/ws/", replace(rp(d, ws), "/", "_"), ".git") }
-fn g(d const byte[:], ws const byte[:], a const byte[:]) byte[>..] { dream::sh(d, str("git --git-dir=", dream::q(gd(d, ws)), " --work-tree=", dream::q(rp(d, ws)), " -c user.name=amem -c user.email=amem@localhost ", a)) }
+fn g(d const byte[:], ws const byte[:], a const byte[:]) byte[>..] { dream::sh(d, str("XDG_CONFIG_HOME=/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir=", dream::q(gd(d, ws)), " --work-tree=", dream::q(rp(d, ws)), " -c user.name=amem -c user.email=amem@localhost ", a)) }
 fn ok(d const byte[:], ws const byte[:]) bool { let w = rp(d, ws); let m = rp(d, d); is_dir(w) && w != "/" && !(m.len >= w.len && m[..w.len] == w) }
 fn snap(d const byte[:], ws const byte[:], label const byte[:]) byte[>..] {
 	if !ok(d, ws) { return str(""); }
 	make_dir(str(d, "/ws"));
-	if !is_dir(gd(d, ws)) { dream::sh(d, str("git init -q --bare ", dream::q(gd(d, ws)))); write_file(str(gd(d, ws), "/info/exclude"), ".git\n"); }
+	if !is_dir(gd(d, ws)) { dream::sh(d, str("XDG_CONFIG_HOME=/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare ", dream::q(gd(d, ws)))); write_file(str(gd(d, ws), "/info/exclude"), ".git\n"); }
 	g(d, ws, "add -A");
-	let n = to_int(dream::sh(d, str("git --git-dir=", dream::q(gd(d, ws)), " tag -l 's*' | wc -l"))) + 1;
+	let n = to_int(dream::sh(d, str("XDG_CONFIG_HOME=/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir=", dream::q(gd(d, ws)), " tag -l 's*' | wc -l"))) + 1;
 	g(d, ws, str("commit -q --allow-empty -m ", dream::q(if label.len > 0 { label } else { str("snapshot ", n) })));
 	g(d, ws, str("tag s", n));
 	str("s", n)

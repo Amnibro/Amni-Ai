@@ -555,10 +555,25 @@ fn run_repl(llm_url const byte[:], pure_init bool) {
 		print("\n", rep[..], "\n");
 	}
 }
+fn atex_org_ok(hdrs const byte[:]) bool {
+	let org = trim(net::http_header(hdrs, "origin"));
+	org.len == 0 || starts_with(org, "http://127.0.0.1") || starts_with(org, "http://localhost") || starts_with(org, "http://192.168.") || starts_with(org, "http://100.") || starts_with(org, "https://127.0.0.1") || starts_with(org, "https://localhost") || starts_with(org, "https://192.168.") || starts_with(org, "https://100.")
+}
+fn atex_auth_ok(hdrs const byte[:], chat_tok const byte[:]) bool {
+	if chat_tok.len == 0 { return true; }
+	let au = trim(net::http_header(hdrs, "authorization"));
+	let xt = trim(net::http_header(hdrs, "x-amni-token"));
+	let ck = net::http_header(hdrs, "cookie");
+	(au.len > 7 && has_sub_ci(au[..7], "bearer ") && trim(au[7..]) == chat_tok) || xt == chat_tok || find_bytes(ck, str("amni_tok=", chat_tok)) >= 0
+}
 fn run_server(port int, llm_url const byte[:], pure_mode bool, bind_all bool) {
 	spine::ensure_boot("/home/anmire/ai/Amni-Ai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai/amni/a1/_law_beacon.ptex.gf17");
 	let html_path = "/home/anmire/ai/Amni-Ai/amni/serve/ami_chat.html";
 	let icon_path = "/home/anmire/ai/Amni-Ai/assets/ami-icon.png";
+	var chat_tok byte[>..] = [];
+	var hm byte[>..] = []; env("HOME", hm);
+	var tk_raw byte[>..] = [];
+	if read_file(str(hm, "/.config/amni/chat_ui.token"), tk_raw) { chat_tok.append(trim(tk_raw[..])); }
 	let sfd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
 	if sfd < 0 { print("socket failed"); exit(1); }
 	var one byte[>..] = [1, 0, 0, 0];
@@ -568,11 +583,17 @@ fn run_server(port int, llm_url const byte[:], pure_mode bool, bind_all bool) {
 	sa[4] = if bind_all { 0 } else { 127 }; sa[5] = 0; sa[7 - 1] = 0; sa[7] = if bind_all { 0 } else { 1 };
 	if net::k_bind(sfd, ffi::ptr(sa[..]), (17 - 1) as u32) < 0 { print("bind failed on port ", port); net::k_close(sfd); exit(1); }
 	if net::k_listen(sfd, (17 - 1) as i32) < 0 { print("listen failed"); net::k_close(sfd); exit(1); }
-	print("amni_atex_chat listening on http://", if bind_all { "0.0.0.0" } else { "127.0.0.1" }, ":", port, " (pure=", pure_mode, ", voice=", llm_url, ")");
+	print("amni_atex_chat listening on http://", if bind_all { "0.0.0.0" } else { "127.0.0.1" }, ":", port, " (pure=", pure_mode, ", auth=", chat_tok.len > 0, ", voice=", llm_url, ")");
 	flush_stdout();
+	var rl_ips int[>..] = [];
+	var rl_ts int[>..] = [];
+	var csa byte[>..] = []; csa.resize(17 - 1, 0);
+	var clen byte[>..] = [17 - 1, 0, 0, 0];
 	while true {
-		let cfd = net::k_accept4(sfd, 0 as uint, 0 as uint, 0 as i32);
+		clen[0] = 17 - 1; clen[1] = 0; clen[2] = 0; clen[3] = 0;
+		let cfd = net::k_accept4(sfd, ffi::ptr(csa[..]) as uint, ffi::ptr(clen[..]) as uint, 0 as i32);
 		if cfd < 0 { continue; }
+		let cip = ((csa[4] as int) << 24) | ((csa[5] as int) << (17 - 1)) | ((csa[7 - 1] as int) << 8) | (csa[7] as int);
 		var req byte[>..] = []; var tmp byte[>..] = []; tmp.resize(8192, 0);
 		var hdr_end = -1; var need = 0;
 		while true {
@@ -584,8 +605,13 @@ fn run_server(port int, llm_url const byte[:], pure_mode bool, bind_all bool) {
 			if req.len > 262144 { break; }
 		}
 		if hdr_end < 0 { net::k_close(cfd); continue; }
+		let hdrs = req[..hdr_end];
 		let lend = find_bytes(req[..], "\r\n");
-		let rline = if lend > 0 { req[..lend] } else { req[..hdr_end] };
+		let rline = if lend > 0 { req[..lend] } else { hdrs };
+		if !atex_org_ok(hdrs) {
+			send_sock_all(cfd, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 27\r\n\r\n{\"error\":\"origin_rejected\"}");
+			net::k_close(cfd); continue;
+		}
 		if has_sub_ci(rline, "GET /health") {
 			let jb = "{\"ok\":true,\"name\":\"Amni ATEX Spine\",\"runtime\":\"helium-atex3d-v7\",\"pqc\":\"ML-KEM-1024+X25519MLKEM768\"}";
 			send_sock_all(cfd, str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ", jb.len, "\r\n\r\n", jb));
@@ -602,27 +628,48 @@ fn run_server(port int, llm_url const byte[:], pure_mode bool, bind_all bool) {
 				var r byte[>..] = []; format(r, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ", hh.len, "\r\n\r\n"); r.append(hh[..]);
 				send_sock_all(cfd, r[..]);
 			} else { send_sock_all(cfd, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); }
-		} else if has_sub_ci(rline, "POST /chat") {
+		} else if has_sub_ci(rline, "POST /chat") || has_sub_ci(rline, "POST /v1/chat/completions") {
+			let ctype = net::http_header(hdrs, "content-type");
+			if !has_sub_ci(ctype, "application/json") {
+				send_sock_all(cfd, "HTTP/1.1 415 Unsupported Media Type\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 25\r\n\r\n{\"error\":\"json_required\"}");
+				net::k_close(cfd); continue;
+			}
+			if !atex_auth_ok(hdrs, chat_tok[..]) {
+				send_sock_all(cfd, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 25\r\n\r\n{\"error\":\"auth_required\"}");
+				net::k_close(cfd); continue;
+			}
+			let now = time_ns();
+			var wi = 0; var ip_hits = 0;
+			for ri in rl_ts.len {
+				if now - rl_ts[ri] < 59000000000 {
+					rl_ips[wi] = rl_ips[ri]; rl_ts[wi] = rl_ts[ri]; wi++;
+					if rl_ips[ri] == cip { ip_hits++; }
+				}
+			}
+			rl_ips.resize(wi, 0); rl_ts.resize(wi, 0);
+			if ip_hits >= 35 {
+				send_sock_all(cfd, "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 24\r\n\r\n{\"error\":\"rate_limited\"}");
+				net::k_close(cfd); continue;
+			}
+			rl_ips.push(cip); rl_ts.push(now);
 			var umsg byte[>..] = []; var hist byte[>..] = []; var ureqs byte[>..] = []; var pcode byte[>..] = []; var lasst byte[>..] = [];
 			extract_history(req[hdr_end + 4..], umsg, hist, ureqs, pcode, lasst);
 			var meta byte[>..] = []; var reply byte[>..] = [];
 			compute_turn(umsg[..], hist[..], ureqs[..], pcode[..], lasst[..], llm_url, pure_mode, false, meta, reply);
-			var sse byte[>..] = [];
-			sse.append("data: {\"type\":\"tool\",\"tool\":\"atex3d::spine\",\"args\":{\"walk\":\""); esc_js(meta[..], sse); sse.append("\"}}\n\n");
-			sse.append("data: {\"type\":\"tool_done\",\"tool\":\"atex3d::spine\",\"args\":{\"walk\":\""); esc_js(meta[..], sse); sse.append("\"},\"chars\":"); sse.append(str(reply.len)); sse.append("}\n\n");
-			sse.append("data: {\"type\":\"delta\",\"text\":\""); esc_js(reply[..], sse); sse.append("\"}\n\ndata: {\"type\":\"done\"}\n\n");
-			var r byte[>..] = []; format(r, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: ", sse.len, "\r\n\r\n"); r.append(sse[..]);
-			send_sock_all(cfd, r[..]);
-		} else if has_sub_ci(rline, "POST /v1/chat/completions") {
-			var umsg byte[>..] = []; var hist byte[>..] = []; var ureqs byte[>..] = []; var pcode byte[>..] = []; var lasst byte[>..] = [];
-			extract_history(req[hdr_end + 4..], umsg, hist, ureqs, pcode, lasst);
-			var meta byte[>..] = []; var reply byte[>..] = [];
-			compute_turn(umsg[..], hist[..], ureqs[..], pcode[..], lasst[..], llm_url, pure_mode, false, meta, reply);
-			var jb byte[>..] = [];
-			jb.append("{\"id\":\"atex-1\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"");
-			esc_js(reply[..], jb);
-			jb.append("\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":32}}");
-			send_sock_all(cfd, str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ", jb.len, "\r\n\r\n", jb[..]));
+			if has_sub_ci(rline, "POST /chat") {
+				var sse byte[>..] = [];
+				sse.append("data: {\"type\":\"tool\",\"tool\":\"atex3d::spine\",\"args\":{\"walk\":\""); esc_js(meta[..], sse); sse.append("\"}}\n\n");
+				sse.append("data: {\"type\":\"tool_done\",\"tool\":\"atex3d::spine\",\"args\":{\"walk\":\""); esc_js(meta[..], sse); sse.append("\"},\"chars\":"); sse.append(str(reply.len)); sse.append("}\n\n");
+				sse.append("data: {\"type\":\"delta\",\"text\":\""); esc_js(reply[..], sse); sse.append("\"}\n\ndata: {\"type\":\"done\"}\n\n");
+				var r byte[>..] = []; format(r, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: ", sse.len, "\r\n\r\n"); r.append(sse[..]);
+				send_sock_all(cfd, r[..]);
+			} else {
+				var jb byte[>..] = [];
+				jb.append("{\"id\":\"atex-1\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"");
+				esc_js(reply[..], jb);
+				jb.append("\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":32}}");
+				send_sock_all(cfd, str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ", jb.len, "\r\n\r\n", jb[..]));
+			}
 		} else {
 			send_sock_all(cfd, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
 		}

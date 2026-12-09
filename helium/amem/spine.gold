@@ -49,7 +49,7 @@ fn ensure_boot(asimov_root const byte[:], asimov_beacon const byte[:]) {
 fn inject_tight_pitfall(core_id int) { tight_pitfall_core = core_id; }
 fn clear_tight_pitfall() { tight_pitfall_core = -1; }
 fn run(query const byte[:], who const byte[:], ctx const byte[:], want_trace bool, code_out byte[>..]&, summary_out byte[>..]&, trace_out byte[>..]&) SpineMetrics {
-	ensure_boot("/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai-bonsai/amni/a1/_law_beacon.ptex.gf17");
+	ensure_boot("/home/anmire/ai/Amni-Ai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai/amni/a1/_law_beacon.ptex.gf17");
 	let t0 = time_ns();
 	code_out.clear();
 	summary_out.clear();

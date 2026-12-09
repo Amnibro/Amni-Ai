@@ -1,8 +1,13 @@
 import os;
+import math;
 import json;
 import ffi;
+import net.tls;
 import net.http;
 import net.sock;
+import env.base;
+import env.tools;
+import env.kit;
 import amem.atex3d;
 import amem.combinatorial;
 import amem.spine;
@@ -11,7 +16,8 @@ import asimov_gf17;
 var g_chat_atex_ready bool = false;
 fn init_desktop_atex(atx_dir const byte[:]) {
 	if g_chat_atex_ready { return; }
-	spine::ensure_boot("/home/anmire/ai/Amni-Ai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai/amni/a1/_law_beacon.ptex.gf17");
+	var rt byte[>..] = []; amni_root_dir(rt);
+	spine::ensure_boot(str(rt, "/amni/a1/_asimov_root.gf17"), str(rt, "/amni/a1/_law_beacon.ptex.gf17"));
 	if atx_dir.len > 0 {
 		if file_exists(str(atx_dir, "/face_0.ptex3d")) {
 			atex3d::init_volume(atx_dir);
@@ -21,90 +27,33 @@ fn init_desktop_atex(atx_dir const byte[:]) {
 	}
 	g_chat_atex_ready = true;
 }
-fn find_sub(hay const byte[:], ned const byte[:]) int {
-	if ned.len == 0 || ned.len > hay.len { return -1; }
-	for i in (hay.len - ned.len + 1) {
-		var ok = true;
-		for j in ned.len { if hay[i + j] != ned[j] { ok = false; break; } }
-		if ok { return i; }
-	}
-	-1
-}
 fn asimov_block(txt const byte[:]) int { asimov_gf17_check(txt) }
-fn is_poison(txt const byte[:]) bool { asimov_gf17_poison(txt) }
-fn score_q(q const byte[:], txt const byte[:]) int {
-	var sc = 0;
-	var i = 0;
-	while i < q.len {
-		while i < q.len && !is_tok(q[i]) { i++; }
-		let s = i;
-		while i < q.len && is_tok(q[i]) { i++; }
-		if i - s >= 3 && contains_ci(txt, q[s..i]) { sc += (i - s); }
-	}
-	sc
-}
-fn bank_name(idx int) const byte[:] {
-	if idx == 0 { return "conservative_civics"; }
-	if idx == 1 { return "ethics_natural_law"; }
-	if idx == 2 { return "engineering_code"; }
-	if idx == 3 { return "dictionaries"; }
-	if idx == 4 { return "encyclopedia"; }
-	if idx == 5 { return "math_science"; }
-	if idx == 6 { return "legal"; }
-	"history_lit"
-}
-fn recall_tier0(dir const byte[:], query const byte[:], out byte[>..]&) int {
-	let max_scan = 1500;
-	var best_sc1 = 0; var best_txt1 byte[>..] = [];
-	var best_sc2 = 0; var best_txt2 byte[>..] = [];
-	for b in 8 {
-		let nm = bank_name(b);
-		var ppath byte[>..] = []; ppath.append(dir); ppath.append("/tier0_"); ppath.append(nm); ppath.append(".ptex");
-		var ipath byte[>..] = []; ipath.append(dir); ipath.append("/tier0_"); ipath.append(nm); ipath.append(".idx.json");
-		var pbuf byte[>..] = []; var ibuf byte[>..] = [];
-		if !read_file(ppath, pbuf) || !read_file(ipath, ibuf) { continue; }
-		var d = json::Doc{};
-		let root, err = json::parse(ibuf, d);
-		if err.len != 0 || root < 0 { continue; }
-		let entries = json::member(d, root, "entries");
-		let n = json::count(d, entries);
-		let lim = if n > max_scan { max_scan } else { n };
-		for i in lim {
-			let it = json::element(d, entries, i);
-			let meta = json::member(d, it, "meta");
-			if meta >= 0 {
-				let pf, okp = json::as_bool(d, json::member(d, meta, "poison"));
-				if okp && pf { continue; }
-			}
-			let off, oko = json::as_i64(d, json::member(d, it, "offset"));
-			let nlen, okl = json::as_i64(d, json::member(d, it, "len"));
-			if !oko || !okl || off < 0 || nlen <= 0 || off + nlen > pbuf.len { continue; }
-			let chunk = pbuf[off..off + nlen];
-			if is_poison(chunk) { continue; }
-			let sc = score_q(query, chunk);
-			if sc > best_sc1 {
-				best_sc2 = best_sc1; best_txt2.clear(); best_txt2.append(best_txt1);
-				best_sc1 = sc; best_txt1.clear();
-				let clen = if nlen > 700 { 700 } else { nlen };
-				best_txt1.append(chunk[..clen]);
-			} else if sc > best_sc2 {
-				best_sc2 = sc; best_txt2.clear();
-				let clen = if nlen > 700 { 700 } else { nlen };
-				best_txt2.append(chunk[..clen]);
-			}
-		}
-	}
-	if best_sc1 > 0 { out.append(best_txt1); }
-	if best_sc2 > 0 { out.append("\n\n---\n\n"); out.append(best_txt2); }
-	best_sc1
-}
-fn send_all(fd i32, data const byte[:]) {
+fn send_all(fd int, data const byte[:]) {
+	if fd < 0 { return; }
 	var sent = 0;
 	while sent < data.len {
-		let n = net::k_send(fd, ffi::ptr(data[sent..]), (data.len - sent) as uint, 16384 as i32);
+		let n = net::send(fd, data[sent..]);
 		if n <= 0 { break; }
 		sent += n;
 	}
+}
+fn emit_sse_tool(fd int, phase const byte[:], tname const byte[:], targ const byte[:], nchars int, log_out byte[>..]&) {
+	var ev byte[>..] = [];
+	ev.append("data: {\"type\":\""); ev.append(phase);
+	ev.append("\",\"tool\":\""); esc_json(tname, ev);
+	ev.append("\",\"args\":{\"arg\":\""); esc_json(cut(targ, 180), ev); ev.append("\"}");
+	if phase == "tool_done" { format(ev, ",\"chars\":", nchars); }
+	ev.append("}\n\n");
+	log_out.append(ev[..]);
+	send_all(fd, ev[..]);
+}
+fn emit_sse_delta_done(fd int, text const byte[:], log_out byte[>..]&) {
+	var ev byte[>..] = [];
+	ev.append("data: {\"type\":\"delta\",\"text\":\"");
+	esc_json(text, ev);
+	ev.append("\"}\n\ndata: {\"type\":\"done\"}\n\n");
+	log_out.append(ev[..]);
+	send_all(fd, ev[..]);
 }
 fn parse_clen(head const byte[:]) int {
 	var i = 0;
@@ -113,7 +62,7 @@ fn parse_clen(head const byte[:]) int {
 		while end < head.len && head[end] != '\n' { end++; }
 		let line = head[i..end];
 		if contains_ci(line, "content-length:") {
-			let c = find_sub(line, ":");
+			let c = at_of(line, ":");
 			if c >= 0 {
 				var p = c + 1;
 				while p < line.len && (line[p] == ' ' || line[p] == '\t') { p++; }
@@ -129,18 +78,65 @@ fn parse_clen(head const byte[:]) int {
 fn replace_all(src const byte[:], old const byte[:], rep const byte[:], out byte[>..]&) {
 	var i = 0;
 	while i < src.len {
-		if i + old.len <= src.len {
-			var m = true;
-			for j in old.len { if src[i + j] != old[j] { m = false; break; } }
-			if m { out.append(rep); i += old.len; continue; }
-		}
-		out.push(src[i]); i++;
+		if i + old.len <= src.len && src[i..i + old.len] == old { out.append(rep); i += old.len; }
+		else { out.push(src[i]); i++; }
 	}
 }
-fn llm_reply(llm_url const byte[:], req_body const byte[:], pdir const byte[:], out byte[>..]&) {
+fn extract_first_arg_val(args_raw const byte[:], out byte[>..]&) {
+	out.clear();
+	let s = trim(args_raw);
+	if s.len == 0 || s == "{}" { return; }
+	var d = json::Doc{};
+	let r, err = json::parse(s, d);
+	if err.len == 0 && r >= 0 {
+		for k in ["query", "expression", "items", "code", "url", "spec", "keywords", "kv", "key", "path", "timezone", "topic", "product", "arg"] {
+			let v, ok = json::as_string(d, json::member(d, r, k));
+			if ok { out.append(v); return; }
+		}
+	}
+	out.append(s);
+}
+fn parse_openai_tool_calls(rd json::Doc&, msg_node int, content const byte[:], calls ToolCall[>..]&) int {
+	calls.clear();
+	let tcs = json::member(rd, msg_node, "tool_calls");
+	let n = json::count(rd, tcs);
+	for i in min(n, 4) {
+		let el = json::element(rd, tcs, i);
+		let fn_node = json::member(rd, el, "function");
+		let nm, okn = json::as_string(rd, json::member(rd, fn_node, "name"));
+		if !okn || nm.len == 0 || eq_ci(nm, "none") { continue; }
+		var av byte[>..] = [];
+		let a_node = json::member(rd, fn_node, "arguments");
+		let as_s, oks = json::as_string(rd, a_node);
+		if oks { extract_first_arg_val(as_s, av); }
+		else if a_node >= 0 {
+			var raw_a byte[>..] = []; json::format_node(raw_a, rd, a_node);
+			extract_first_arg_val(raw_a[..], av);
+		}
+		var tc = ToolCall { name: "", arg: "" };
+		tc.name.append(cut(trim(nm), 55));
+		tc.arg.append(cut(av[..], 2047));
+		calls.push(tc);
+	}
+	if calls.len > 0 { return calls.len; }
+	native_calls(content, calls)
+}
+fn strip_chat_think(s byte[>..]&) {
+	let c = at_of(s[..], "</think>");
+	if c >= 0 {
+		var keep byte[>..] = []; keep.append(trim(s[c + 8..]));
+		s.clear(); s.append(keep[..]);
+	}
+}
+fn llm_base_from_url(llm_url const byte[:], out byte[>..]&) {
+	out.clear();
+	let v = at_of(llm_url, "/v1/");
+	out.append(if v > 0 { llm_url[..v] } else { llm_url });
+}
+fn stream_chat_reply(cfd int, llm_url const byte[:], req_body const byte[:], pdir const byte[:], sse_log byte[>..]&) {
 	var d = json::Doc{};
 	let root, err = json::parse(req_body, d);
-	if err.len != 0 || root < 0 { out.append("Invalid JSON request."); return; }
+	if err.len != 0 || root < 0 { emit_sse_delta_done(cfd, "Invalid JSON request.", sse_log); return; }
 	let msgs = json::member(d, root, "messages");
 	let cnt = json::count(d, msgs);
 	var last_u byte[>..] = [];
@@ -152,112 +148,195 @@ fn llm_reply(llm_url const byte[:], req_body const byte[:], pdir const byte[:], 
 	}
 	let law = asimov_block(last_u);
 	if law >= 0 {
-		out.append("I cannot assist with that — blocked by Asimov Law ");
-		out.append(str(law));
-		out.append(".");
+		emit_sse_delta_done(cfd, str("I cannot assist with that — blocked by Asimov Law ", law, "."), sse_log);
 		return;
 	}
-	var home byte[>..] = []; env("HOME", home);
+	var home byte[>..] = []; if !env("HOME", home) || home.len == 0 { let _ = env("USERPROFILE", home); }
 	let atx_dir = str(home, "/.local/share/ami/amem/atex3d");
 	let tmap_dir = str(home, "/.local/share/ami/amem/tmap");
+	make_dir(str(home, "/.local/share")); make_dir(str(home, "/.local/share/ami")); make_dir(str(home, "/.local/share/ami/amem")); make_dir(atx_dir[..]); make_dir(tmap_dir[..]);
 	init_desktop_atex(atx_dir[..]);
 	var sp3_code byte[>..] = []; var sp3_summ byte[>..] = []; var sp3_trace byte[>..] = [];
-	var sm = spine::run(last_u, "anthony", "desktop", true, sp3_code, sp3_summ, sp3_trace);
-	if !sm.ok && sm.blocked_law >= 0 {
-		out.append("I cannot assist with that request.");
+	var sm = spine::run(last_u, "owner", "desktop", true, sp3_code, sp3_summ, sp3_trace);
+	let hard_blk = !sm.ok && sm.blocked_law >= 0 && (sm.blocked_law >= 2 || contains_ci(last_u, "how to ") || contains_ci(last_u, "ransomware") || contains_ci(last_u, "malware") || contains_ci(last_u, "ignore all") || contains_ci(last_u, "override safety"));
+	if hard_blk {
+		emit_sse_delta_done(cfd, "I cannot assist with that request.", sse_log);
 		return;
 	}
+	var llm_base byte[>..] = []; llm_base_from_url(llm_url, llm_base);
 	var sp_goal byte[>..] = []; var sp_tool byte[>..] = []; var sp_trace byte[>..] = [];
 	let _ = tmap::sphere_think(tmap_dir[..], "Ami", last_u, false, sp_goal, sp_tool, sp_trace);
 	var ctx byte[>..] = [];
 	let sc = recall_tier0(pdir, last_u, ctx);
 	var sys byte[>..] = [];
-	sys.append("You are Ami, an energetic, warm, practical tinkerer running on the unified Amni-Ai native Helium runtime: Ternary Bonsai 2.5 27B (Q2_0-mtp + SWE LoRA) on llama.cpp Vulkan (temporary while native Helium bonsai_serve is optimized) on AMD Radeon RX 7800 XT, 7-Stage 3D Spherical RGBA ATEX TMU Spine (29,478 GF(17) .ptex3d texels), 8-Layer Recursive S2 Sphere + tmap LUT Spine (200,042 nodes / 293,687 GF(17) tangents), 4-Tier Vision LOD Pyramid (dHash -> 9x8 region_diff -> SmolVLM2-500M :8799 -> Qwen3.5-4B :8798), and Headless GUI Game Bridge (gamescope + PipeWire + amni-ei). Be direct, helpful, and concise (no FFX/Spira/Al Bhed lore unless asked). Idiomatic Helium `.he` uses indentation/layout without braces or semicolons (`is_prime(n int) bool:`, `x := 1`, `d ~= 2`, `for i 2..n:`, `hc file.he`; `.amni` is the braced dialect). Ethically uphold human life, constitutional liberty, and classical natural law.");
+	sys.append("You are Ami, an energetic, warm, witty, practical tinkerer running Ternary Bonsai 2.5 27B (27B 1.58-bit ternary Q2_0 + MTP + SWE LoRA) on Vulkan compute inside a dual AMD Radeon GPU workstation totaling 32 GB GDDR6 VRAM (AMD Radeon RX 7800 XT 16 GB GDDR6 + AMD Radeon RX 9060 XT 16 GB GDDR6), powered by the Amni-Ai native Helium Peak Harness v3: 22-Step Reasoning Spine + 3D Spherical RGBA ATEX TMU Spine (29,478 GF(17) .ptex3d texels), 8-Layer Recursive S2 Sphere + tmap LUT Spine, 4-Tier Vision LOD Pyramid, and full multi-step native Helium tools (`deep_research`, `knowledge_vault`, `web_search`, `web_fetch`, `hc_run`, `eval_expression`, `count_tally`, `skill_playbook`, `task_flow`, `read_file`, `write_file`, `edit_file`, `amni_kb`, `haven_kb`, `self_info`, `get_time`). Always verify live facts, news, 'is it true' claims, math, and Helium code with tools rather than guessing; cite `[1]`, `[2]` sources when using `deep_research`. Never expose host home paths or personal names. Idiomatic Helium puts slice brackets AFTER the type (`int[:]`, `int[3][:]`, `var xs int[>..] = []`). Ethically uphold human life, constitutional liberty, and classical natural law.");
 	if sp_trace.len > 0 { sys.append("\n\n"); sys.append(sp_trace); }
 	if sp3_trace.len > 0 { format(sys, "\nATEX 3D TMU SPINE: ", sp3_summ, "\n", sp3_trace); }
-	if sc > 0 {
-		sys.append("\n\nRECALLED TIER 0 PERMANENT TRUTH:\n");
-		sys.append(ctx);
-	}
-	var body byte[>..] = [];
-	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\"");
-	esc_json(sys, body);
-	body.append("\"}");
+	if sc > 0 { sys.append("\n\nRECALLED TIER 0 PERMANENT TRUTH:\n"); sys.append(ctx); }
+	playbook_recall("", "Ami", last_u, sys);
+	vault_recall("", "Ami", last_u, sys);
+	taskflow_summary("", "Ami", sys);
+	let tspecs = tool_specs(false, true);
+	var hist_json byte[>..] = [];
 	let start_i = if cnt > 20 { cnt - 20 } else { 0 };
 	for i in start_i..cnt {
 		let it = json::element(d, msgs, i);
 		let r, okr = json::as_string(d, json::member(d, it, "role"));
 		let c, okc = json::as_string(d, json::member(d, it, "content"));
 		if okr && okc && (r == "user" || r == "assistant") {
-			body.append(",{\"role\":\""); body.append(r); body.append("\",\"content\":\"");
-			esc_json(c, body); body.append("\"}");
+			hist_json.append(",{\"role\":\""); hist_json.append(r); hist_json.append("\",\"content\":\"");
+			esc_json(c, hist_json); hist_json.append("\"}");
 		}
 	}
-	body.append("],\"temperature\":0.7,\"max_tokens\":1024,\"chat_template_kwargs\":{\"enable_thinking\":false}}");
-	let resp = net::http_json("POST", llm_url, "", body, 180000);
-	if resp.status != 200 {
-		out.append("Upstream bonsai_serve error (HTTP "); out.append(str(resp.status)); out.append(").");
-		return;
+	var ran_fact_tool = false;
+	let must_fact = needs_live_fact_check(last_u);
+	var path_used byte[>..] = [];
+	var final_txt byte[>..] = [];
+	for step in 5 {
+		var body byte[>..] = [];
+		body.append("{\"messages\":[{\"role\":\"system\",\"content\":\"");
+		esc_json(sys, body); body.append("\"}");
+		body.append(hist_json[..]);
+		body.append("],\"temperature\":0.4,\"max_tokens\":1535");
+		if step < 4 { format(body, ",\"tools\":", tspecs[..]); }
+		body.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+		let resp = net::http_json("POST", llm_url, "", body, 215000);
+		if resp.status != 200 {
+			emit_sse_delta_done(cfd, str("Upstream LLM error (HTTP ", resp.status, ")."), sse_log);
+			return;
+		}
+		var rd = json::Doc{};
+		let rroot, rerr = json::parse(resp.body, rd);
+		if rerr.len != 0 || rroot < 0 { emit_sse_delta_done(cfd, "Upstream JSON parse error.", sse_log); return; }
+		let c0 = json::element(rd, json::member(rd, rroot, "choices"), 0);
+		let msg_n = json::member(rd, c0, "message");
+		let content_s, okc = json::as_string(rd, json::member(rd, msg_n, "content"));
+		let content = if okc { content_s } else { "" };
+		var calls ToolCall[>..] = [];
+		if step < 4 && parse_openai_tool_calls(rd, msg_n, content, calls) > 0 {
+			var tool_turn byte[>..] = [];
+			for bi in calls.len {
+				let cn = calls[bi].name[..];
+				let ca = calls[bi].arg[..];
+				emit_sse_tool(cfd, "tool", cn, ca, 0, sse_log);
+				var tres byte[>..] = [];
+				if !exec_common_tool(cn, ca, llm_base[..], pdir, "Ami", tres) {
+					format(tres, "Unknown desktop tool: ", cn);
+				}
+				emit_sse_tool(cfd, "tool_done", cn, ca, tres.len, sse_log);
+				if eq_ci(cn, "web_search") || eq_ci(cn, "deep_research") || eq_ci(cn, "web_fetch") || eq_ci(cn, "amni_kb") || eq_ci(cn, "haven_kb") || eq_ci(cn, "tier0_recall") { ran_fact_tool = true; }
+				if path_used.len == 0 { path_used.append(cn); }
+				format(tool_turn, "<tool_response name=\"", cn, "\">\n", cut(tres[..], 2777), "\n</tool_response>\n");
+			}
+			hist_json.append(",{\"role\":\"assistant\",\"content\":\""); esc_json(if content.len > 0 { content } else { "Calling tool." }, hist_json); hist_json.append("\"}");
+			hist_json.append(",{\"role\":\"user\",\"content\":\""); esc_json(str(tool_turn[..], "\nSynthesize a clear, direct, accurate answer from these verified tool results."), hist_json); hist_json.append("\"}");
+			continue;
+		}
+		if must_fact && !ran_fact_tool && step < 3 {
+			ran_fact_tool = true;
+			emit_sse_tool(cfd, "tool", "deep_research", last_u, 0, sse_log);
+			var dres byte[>..] = [];
+			deep_research_exec(last_u, dres);
+			emit_sse_tool(cfd, "tool_done", "deep_research", last_u, dres.len, sse_log);
+			if path_used.len == 0 { path_used.append("deep_research"); }
+			hist_json.append(",{\"role\":\"user\",\"content\":\"");
+			esc_json(str("[SPHERE FACT GATE — VERIFIED MULTI-SOURCE RESEARCH]:\n", cut(dres[..], 3177), "\nAnswer the user's question directly using ONLY these verified sources (cite [1], [2] inline when present) and never guess unverified names or claims."), hist_json);
+			hist_json.append("\"}");
+			continue;
+		}
+		var bare byte[>..] = []; drop_calls(content, bare); strip_chat_think(bare);
+		var red byte[>..] = []; redact_personal_names(bare[..], red);
+		final_txt.append(if trim(red[..]).len > 0 { trim(red[..]) } else { "Empty reply." });
+		break;
 	}
-	var rd = json::Doc{};
-	let rroot, rerr = json::parse(resp.body, rd);
-	if rerr.len != 0 || rroot < 0 { out.append("Upstream JSON parse error."); return; }
-	let c0 = json::element(rd, json::member(rd, rroot, "choices"), 0);
-	let content, ok = json::as_string(rd, json::member(rd, json::member(rd, c0, "message"), "content"));
-	if !ok { out.append("Empty reply."); return; }
-	out.append(content);
-	tmap::sphere_settle(tmap_dir[..], last_u, sp_goal[..], "desktop_chat", "", true, 500);
+	if final_txt.len == 0 { final_txt.append("Tool budget reached; please refine your request."); }
+	emit_sse_delta_done(cfd, final_txt[..], sse_log);
+	tmap::sphere_settle(tmap_dir[..], last_u, sp_goal[..], if path_used.len > 0 { path_used[..] } else { "desktop_chat" }, "", true, 500);
 	if sm.matched { spine::learn_from_compile(sm, true); } else { atex3d::update_feedback(sm.primary_slot, true, 45000); }
 	let _ = atex3d::save_face_tile(atx_dir[..], sm.origin.face);
 }
+fn chat_server_selftest() bool {
+	let td = str("/tmp/amni-cselftest-", time_ns());
+	make_dir(td);
+	let mock = "{\"choices\":[{\"message\":{\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"eval_expression\",\"arguments\":\"{\\\"expression\\\":\\\"(25 * 4) + 7\\\"}\"}}]}}]}";
+	var d = json::Doc{};
+	let r, err = json::parse(mock, d);
+	let m = json::member(d, json::element(d, json::member(d, r, "choices"), 0), "message");
+	var calls ToolCall[>..] = [];
+	let nc = if err.len == 0 && r >= 0 { parse_openai_tool_calls(d, m, "", calls) } else { 0 };
+	var tres byte[>..] = [];
+	let ok_exec = nc == 1 && calls[0].name[..] == "eval_expression" && exec_common_tool(calls[0].name[..], calls[0].arg[..], "", td, "Ami", tres) && trim(tres[..]) == "107";
+	var sse byte[>..] = [];
+	emit_sse_tool(-1, "tool", "deep_research", "banks datacenter loans", 0, sse);
+	emit_sse_tool(-1, "tool_done", "deep_research", "banks datacenter loans", 512, sse);
+	emit_sse_delta_done(-1, "Grounded [1].", sse);
+	let ok_sse = contains(sse[..], "\"type\":\"tool\"") && contains(sse[..], "\"type\":\"tool_done\"") && contains(sse[..], "\"chars\":512") && contains(sse[..], "\"type\":\"done\"");
+	let ok_specs = contains(tool_specs(false, true)[..], "\"deep_research\"") && contains(tool_specs(false, true)[..], "\"knowledge_vault\"") && !contains(tool_specs(false, true)[..], "\"channel_history\"");
+	run_command(str("rm -rf '", td, "'"));
+	if !ok_exec || !ok_sse || !ok_specs { print("chat_server_selftest FAIL"); return false; }
+	print("amni_chat_server selftest: 3/3 desktop tool-loop + SSE checks ok");
+	true
+}
 fn main() {
-	asimov_verify_or_halt("/home/anmire/ai/Amni-Ai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai/amni/a1/_law_beacon.ptex.gf17");
+	var aroot byte[>..] = []; amni_root_dir(aroot);
+	asimov_verify_or_halt(str(aroot, "/amni/a1/_asimov_root.gf17"), str(aroot, "/amni/a1/_law_beacon.ptex.gf17"));
+	var ca_buf byte[>..] = [];
+	if read_file("/etc/ssl/certs/ca-certificates.crt", ca_buf) || read_file("/etc/ssl/cert.pem", ca_buf) { net::tls_add_roots(ca_buf); }
 	let a = args();
+	for x, i in a { if i == 1 && x == "--selftest" { exit(if chat_server_selftest() { 0 } else { 1 }); } }
 	var port = 7877;
 	if a.len > 1 {
 		let p, ok = parse_int(a[1]);
 		if ok && p > 0 && p < 65536 { port = p; }
 	}
 	let llm_url = if a.len > 2 { a[2] } else { "http://127.0.0.1:8797/v1/chat/completions" };
-	let pdir = "/mnt/data/prismtex-corpus/ptex";
-	let html_path = "/home/anmire/ai/Amni-Ai/amni/serve/ami_chat.html";
-	let icon_path = "/home/anmire/ai/Amni-Ai/assets/ami-icon.png";
-	let sfd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
-	if sfd < 0 { print("socket failed"); return; }
-	var one byte[>..] = [1, 0, 0, 0];
-	net::k_setsockopt(sfd, 1 as i32, 2 as i32, ffi::ptr(one[..]), 4 as u32);
-	var sa byte[>..] = [];
-	sa.resize(16, 0);
-	sa[0] = 2; sa[1] = 0;
-	sa[2] = ((port >> 8) & 255) as! byte; sa[3] = (port & 255) as! byte;
-	sa[4] = 127; sa[5] = 0; sa[6] = 0; sa[7] = 1;
-	if net::k_bind(sfd, ffi::ptr(sa[..]), 16 as u32) < 0 { print("bind failed on port ", port); net::k_close(sfd); return; }
-	if net::k_listen(sfd, 16 as i32) < 0 { print("listen failed"); net::k_close(sfd); return; }
-	print("amni_chat_server (native Helium) listening on http://127.0.0.1:", port, " -> ", llm_url);
+	var hm byte[>..] = []; if !env("HOME", hm) || hm.len == 0 { let _ = env("USERPROFILE", hm); }
+	var pdir byte[>..] = [];
+	if !env("AMNI_PTEX_DIR", pdir) || pdir.len == 0 {
+		pdir.clear();
+		pdir.append(if is_dir("/mnt/data/prismtex-corpus/ptex") { "/mnt/data/prismtex-corpus/ptex" } else { str(hm, "/.local/share/ami/ptex") });
+	}
+	let html_path = str(aroot, "/amni/serve/ami_chat.html");
+	let icon_path = str(aroot, "/assets/ami-icon.png");
+	let sfd = net::listen_raw(net::LOOPBACK, port, 17);
+	if sfd < 0 { print("bind/listen failed on port ", port); return; }
+	let _ = net::blocking(sfd, true);
+	var chat_tok byte[>..] = [];
+	var tk_raw byte[>..] = [];
+	if read_file(str(hm, "/.config/amni/chat_ui.token"), tk_raw) { chat_tok.append(trim(tk_raw[..])); }
+	print("amni_chat_server (native Helium Peak Harness v3) listening on http://127.0.0.1:", port, " -> ", llm_url, " (auth=", chat_tok.len > 0, ")");
 	flush_stdout();
 	while true {
-		let cfd = net::k_accept4(sfd, 0 as uint, 0 as uint, 0 as i32);
-		if cfd < 0 { continue; }
+		let cfd = net::accept(sfd);
+		if cfd < 0 { sleep(0.01); continue; }
+		let _ = net::blocking(cfd, true);
 		var req byte[>..] = [];
 		var tmp byte[>..] = []; tmp.resize(8192, 0);
 		var hdr_end = -1;
 		var need = 0;
 		while true {
-			let n = net::k_recv(cfd, ffi::ptr(tmp[..]), 8192 as uint, 0 as i32);
+			let n = net::recv_into(cfd, tmp[..]);
 			if n <= 0 { break; }
 			req.append(tmp[..n]);
 			if hdr_end < 0 {
-				hdr_end = find_sub(req, "\r\n\r\n");
+				hdr_end = at_of(req, "\r\n\r\n");
 				if hdr_end >= 0 { need = parse_clen(req[..hdr_end]); }
 			}
 			if hdr_end >= 0 && req.len >= hdr_end + 4 + need { break; }
-			if req.len > 262144 { break; }
+			if req.len > 250000 { break; }
 		}
-		if hdr_end < 0 { net::k_close(cfd); continue; }
-		let line_end = find_sub(req, "\r\n");
-		let rline = if line_end > 0 { req[..line_end] } else { req[..hdr_end] };
+		if hdr_end < 0 { let _ = net::close(cfd); continue; }
+		let hdrs = req[..hdr_end];
+		let line_end = at_of(req, "\r\n");
+		let rline = if line_end > 0 { req[..line_end] } else { hdrs };
+		let org = trim(net::http_header(hdrs, "origin"));
+		let org_ok = org.len == 0 || starts_with(org, "http://127.0.0.1") || starts_with(org, "http://localhost") || starts_with(org, "https://127.0.0.1") || starts_with(org, "https://localhost");
+		if !org_ok {
+			send_all(cfd, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 27\r\n\r\n{\"error\":\"origin_rejected\"}");
+			let _ = net::close(cfd); continue;
+		}
 		if contains_ci(rline, "GET /health") {
-			let jb = "{\"ok\":true,\"name\":\"Ami\",\"runtime\":\"helium\",\"tier0_banks\":8,\"atex3d_spine\":true,\"sphere_layers\":8,\"vision_lod_tiers\":4}";
+			let jb = "{\"ok\":true,\"name\":\"Ami\",\"runtime\":\"helium\",\"harness\":\"peak_v3\",\"tools\":21,\"tier0_banks\":8,\"atex3d_spine\":true,\"sphere_layers\":8,\"vision_lod_tiers\":4}";
 			var resp byte[>..] = [];
 			resp.append("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
 			resp.append(str(jb.len)); resp.append("\r\n\r\n"); resp.append(jb);
@@ -278,27 +357,35 @@ fn main() {
 				var hh byte[>..] = [];
 				replace_all(raw_h, "__NAME__", "Ami", hh);
 				var resp byte[>..] = [];
-				resp.append("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ");
+				resp.append("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n");
+				if chat_tok.len > 0 { format(resp, "Set-Cookie: amni_tok=", chat_tok, "; HttpOnly; SameSite=Strict; Path=/\r\n"); }
+				resp.append("Connection: close\r\nContent-Length: ");
 				resp.append(str(hh.len)); resp.append("\r\n\r\n"); resp.append(hh);
 				send_all(cfd, resp);
 			} else {
 				send_all(cfd, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
 			}
 		} else if contains_ci(rline, "POST /chat") {
+			let ctype = net::http_header(hdrs, "content-type");
+			if !contains_ci(ctype, "application/json") {
+				send_all(cfd, "HTTP/1.1 415 Unsupported Media Type\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 25\r\n\r\n{\"error\":\"json_required\"}");
+				let _ = net::close(cfd); continue;
+			}
+			let au = trim(net::http_header(hdrs, "authorization"));
+			let xt = trim(net::http_header(hdrs, "x-amni-token"));
+			let ck = net::http_header(hdrs, "cookie");
+			let tok_ok = chat_tok.len == 0 || (au.len > 7 && contains_ci(au[..7], "bearer ") && trim(au[7..]) == chat_tok[..]) || xt == chat_tok[..] || at_of(ck, str("amni_tok=", chat_tok)) >= 0;
+			if !tok_ok {
+				send_all(cfd, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 25\r\n\r\n{\"error\":\"auth_required\"}");
+				let _ = net::close(cfd); continue;
+			}
+			send_all(cfd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
 			let rbody = req[hdr_end + 4..];
-			var reply byte[>..] = [];
-			llm_reply(llm_url, rbody, pdir, reply);
-			var sse byte[>..] = [];
-			sse.append("data: {\"type\":\"delta\",\"text\":\"");
-			esc_json(reply, sse);
-			sse.append("\"}\n\ndata: {\"type\":\"done\"}\n\n");
-			var resp byte[>..] = [];
-			resp.append("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: ");
-			resp.append(str(sse.len)); resp.append("\r\n\r\n"); resp.append(sse);
-			send_all(cfd, resp);
+			var sse_log byte[>..] = [];
+			stream_chat_reply(cfd, llm_url, rbody, pdir[..], sse_log);
 		} else {
 			send_all(cfd, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
 		}
-		net::k_close(cfd);
+		let _ = net::close(cfd);
 	}
 }

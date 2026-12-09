@@ -65,11 +65,19 @@ fn keep_links(src const byte[:], seen const byte[:], out byte[>..]&) {
 	while i < src.len {
 		if !is_url_at(src, i) { out.push(src[i]); i++; continue; }
 		let j = url_end(src, i);
-		let seen_it = contains_ci(seen, src[i..j]);
-		if seen_it { out.append(src[i..j]); }
-		let wrapped = !seen_it && out.len > 0 && out[out.len - 1] == '(' && j < src.len && src[j] == ')';
-		if wrapped { out.pop(); }
-		i = if wrapped { j + 1 } else { j };
+		let u = src[i..j];
+		let seen_it = contains_ci(seen, u) || (u == "https://amni-scient.com" && contains_ci(seen, "https://amni-scient.com/"));
+		if seen_it { out.append(u); i = j; continue; }
+		let wrapped = out.len > 0 && out[out.len - 1] == '(' && j < src.len && src[j] == ')';
+		if wrapped { out.pop(); i = j + 1; continue; }
+		let next_end = j >= src.len || src[j] == '.' || src[j] == ',' || src[j] == ';' || src[j] == '!' || src[j] == '?' || src[j] == '\n';
+		if next_end {
+			for prep in [" at ", " on ", " from ", " via ", " see ", " visit "] {
+				if out.len >= prep.len && eq_ci(out[out.len - prep.len..], prep) { out.resize(out.len - prep.len, 0); break; }
+			}
+			while out.len > 0 && out[out.len - 1] == ' ' { out.pop(); }
+		}
+		i = j;
 	}
 }
 fn json_end(s const byte[:], i int) int {
@@ -128,13 +136,14 @@ fn at_of(h const byte[:], n const byte[:]) int {
 	for i in (h.len - n.len + 1) { if h[i..i + n.len] == n { return i; } }
 	-1
 }
-fn llm_body(llm_url const byte[:], sys const byte[:], convo const byte[:], schema const byte[:], temp const byte[:], body byte[>..]&, pre const byte[:] = "") {
+fn llm_body(llm_url const byte[:], sys const byte[:], convo const byte[:], schema const byte[:], temp const byte[:], body byte[>..]&, pre const byte[:] = "", think bool = false, max_tok int = -1) {
 	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\""); esc_json(sys, body);
 	if pre.len > 0 { body.append("\"},{\"role\":\"user\",\"content\":\""); esc_json(pre, body); body.append("\"},{\"role\":\"assistant\",\"content\":\"Ready."); }
 	body.append("\"},{\"role\":\"user\",\"content\":\""); esc_json(convo, body);
 	body.append("\"}],\"temperature\":"); body.append(temp);
-	body.append(",\"max_tokens\":-1,\"cache_prompt\":true,\"chat_template_kwargs\":{\"enable_thinking\":false}");
-	if slots_of(llm_url) > 1 { body.append(",\"id_slot\":1"); }
+	format(body, ",\"max_tokens\":", max_tok, ",\"cache_prompt\":true,\"chat_template_kwargs\":{\"enable_thinking\":", if think { "true" } else { "false" }, "}");
+	let ns = slots_of(llm_url);
+	if ns > 1 { format(body, ",\"id_slot\":", ns - 1); }
 	if schema.len > 0 { body.append(",\"json_schema\":"); body.append(schema); }
 	body.push('}');
 }
@@ -154,10 +163,25 @@ fn llm_step(llm_url const byte[:], sys const byte[:], convo const byte[:], out b
 	let resp = net::http_json("POST", llm_url, "", body, 240000);
 	llm_take(resp.status, resp.body, out)
 }
+fn llm_step_think(llm_url const byte[:], sys const byte[:], convo const byte[:], think_out byte[>..]&, out byte[>..]&, max_tok int = 2048, temp const byte[:] = "0.4") bool {
+	var body byte[>..] = []; llm_body(llm_url, sys, convo, "", temp, body, "", true, max_tok);
+	let resp = net::http_json("POST", llm_url, "", body, 240000);
+	if resp.status != 200 { return false; }
+	var d = json::Doc{};
+	let root, err = json::parse(resp.body, d);
+	if err.len != 0 || root < 0 { return false; }
+	let m = json::member(d, json::element(d, json::member(d, root, "choices"), 0), "message");
+	let rc, okr = json::as_string(d, json::member(d, m, "reasoning_content"));
+	let ct, okc = json::as_string(d, json::member(d, m, "content"));
+	if okr && rc.len > 0 { think_out.append(rc); }
+	if okc && ct.len > 0 { out.append(ct); return true; }
+	if okr && rc.len > 0 { out.append(rc); return true; }
+	false
+}
 struct Tex { base byte[..256], slot int, file byte[..128], pre byte[>..], open byte[..256], turn byte[..256], said byte[..256], stop byte[..64], p byte[>..], pn int, cn int, ms real, ready bool }
 fn tex_render(base const byte[:], msgs const byte[:], out byte[>..]&, tools const byte[:] = "") bool {
 	var q byte[>..] = []; format(q, "{\"messages\":[", msgs, "]"); if tools.len > 0 { format(q, ",\"tools\":", tools); } q.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}}");
-	let r = net::http_json("POST", str(base, "/apply-template"), "", q, 17000);
+	let r = net::http_json("POST", str(base, "/apply-template"), "", q, 125000);
 	if r.status != 200 { return false; }
 	var d = json::Doc{}; let root, err = json::parse(r.body, d);
 	let p, ok = json::as_string(d, json::member(d, root, "prompt"));

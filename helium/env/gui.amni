@@ -323,7 +323,7 @@ fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 		}
 		var sh byte[>..] = [];
 		if use_ei {
-			format(sh, "/home/anmire/.local/bin/amni-ei click ", x, " ", y, " ", if eq_ci_s(v, "rclick") { "0x111" } else { "0x110" });
+			format(sh, "amni-ei click ", x, " ", y, " ", if eq_ci_s(v, "rclick") { "0x111" } else { "0x110" });
 		} else {
 			format(sh, yd, "mousemove --absolute -x ", x, " -y ", y, " && ", yd, "click ", if eq_ci_s(v, "rclick") { "0xC1" } else if eq_ci_s(v, "dclick") { "-r 2 0xC0" } else { "0xC0" });
 		}
@@ -345,7 +345,7 @@ fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 		else { status.append("turn needs left right up or down"); return false; }
 		var sh byte[>..] = [];
 		if use_ei {
-			format(sh, "/home/anmire/.local/bin/amni-ei rel ", dx, " ", dy);
+			format(sh, "amni-ei rel ", dx, " ", dy);
 		} else {
 			format(sh, yd, "mousemove -- ", dx, " ", dy);
 		}
@@ -369,7 +369,7 @@ fn exec_single(cmd const byte[:], dry bool, status byte[>..]&) bool {
 		}
 		var sh byte[>..] = [];
 		if use_ei {
-			format(sh, "/home/anmire/.local/bin/amni-ei key ", kc, " ", ms);
+			format(sh, "amni-ei key ", kc, " ", ms);
 		} else {
 			format(sh, yd, "key -d ", ms, " ", kc, ":1 ", kc, ":0");
 		}

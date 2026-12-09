@@ -202,5 +202,11 @@ fn main() {
 	check::ok("s8 sphere_mid_check ok first", !tmap::sphere_mid_check(dc[..], "live_lookup", "web_search", true, snudge));
 	snudge.clear();
 	check::ok("s8 sphere_mid_check surprise on fail", tmap::sphere_mid_check(dc[..], "live_lookup", "web_search", false, snudge) && find(snudge[..], "SPHERE L6 SURPRISE -> L8 LOOP") >= 0);
+	sg.clear(); st.clear(); strc.clear();
+	let _ = tmap::sphere_think(dc[..], "Ami", "can you tell me more about amni-crypt", false, sg, st, strc);
+	check::ok("s8 sphere_think amni_docs amni_kb", sg == "amni_docs" && st == "amni_kb");
+	sg.clear(); st.clear(); strc.clear();
+	let _ = tmap::sphere_think(dc[..], "Ami", "what modules are inside amni-ai", false, sg, st, strc);
+	check::ok("s8 sphere_think amni-ai stays self_arch", sg == "self_arch" && st == "self_info");
 	check::done("tmap");
 }

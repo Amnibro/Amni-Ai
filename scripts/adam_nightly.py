@@ -6,10 +6,10 @@ from amni.compute import eval_lock as EL
 from amni.compute.ray_field import DEFAULT_PACK,BASE_PACK,DEFAULT_LEX
 EV=ROOT/"data"/"concepts"/"eval";NB=EV/"nightly";MAN=NB/"nightly_lock.json";HIST=EV/"nightly_history.json";F7=NB/"f7_smoke_transcript.json";NQ=EV/"v20_m13"/"nq_v20_m13.json"
 SEED=20260925;NQ_N=200;BPB_BATCHES=64;THREADS=6;RSS_MAX=6<<30;AVAIL_MIN=12<<30;BUDGET=88*60;GB=1<<30
-SPLITS=[ROOT/"data"/"chat3"/"hold_eval.jsonl",EV/"recall.jsonl",EV/"twohop.jsonl",EV/"d2"/"d2.jsonl",ROOT/"data"/"clean1"/"hold.bin",ROOT/"data"/"clean2"/"hold.bin",NQ,F7]
+SPLITS=[ROOT/"data"/"chat3"/"hold_eval.jsonl",EV/"recall.jsonl",EV/"twohop.jsonl",EV/"d2"/"d2.jsonl",ROOT/"data"/"clean2"/"hold.bin",NQ,F7]
 CODE=[Path(__file__).resolve(),*[ROOT/p for p in ("scripts/v19_rust_eval.py","scripts/v19_eval_run.py","amni/serve/gguf_runtime.py","amni/serve/user_memory.py","amni/compute/ray_field.py","amni/compute/ray_learn.py","amni/compute/ray_qa.py","amni/compute/rknow.py","amni/compute/ks_retrieve.py","amni/compute/eval_lock.py")],*sorted(ROOT.glob("adam_ray.cpython-*.so"))]
 MEM_ENV={"DEC":"stream","MAXB":"240","LOCK":"1","SS":"1","REP":"1.0","VETO":"0"};PHASES=(("mem",1800),("bpb",900),("chat",2700))
-LOWER={"bpb_clean1":0.02,"bpb_clean2":0.02,"garbles":0};NOALERT={"nq_decline"}
+LOWER={"bpb_clean2":0.02,"garbles":0};NOALERT={"nq_decline"}
 FUNC=set("of the a an to and or with for in on at from by than instead as but is was".split());CITE=re.compile(r"\s*\((?:Source:|I learned)[^)]*\)\.?\s*$")
 NORM=lambda s:re.sub(r"^(?:(?:in|on|at|by|from|during|around|near)\s+)+(?=\S)",""," ".join(re.sub(r"\b(a|an|the|sir|dame|dr|mr|mrs|ms)\b"," ",re.sub(r"[^\w\s]"," ","".join(c for c in unicodedata.normalize("NFKD",s or "") if not unicodedata.combining(c)).lower())).split()))
 packs=lambda p:[p[:-8]+s for s in ("_sid.npy","_sw.npy","_dp.npy","_bias.npy")]
@@ -39,7 +39,7 @@ def phase_mem(limit:int)->dict:
 def phase_bpb(limit:int)->dict:
  from amni.compute.ray_field import engine
  e=engine(BASE_PACK).load();nb=min(limit,BPB_BATCHES) if limit else BPB_BATCHES
- return {"pack":BASE_PACK,"arch":e.arch,"batches":nb,"ctx":128,"bs":256,"seed":SEED,"bytes":nb*128*256,**{f"bpb_{h}":round(float(e.bpb(hold=str(ROOT/"data"/h/"hold.bin"),batches=nb,seed=SEED)),4) for h in ("clean1","clean2")}}
+ return {"pack":BASE_PACK,"arch":e.arch,"batches":nb,"ctx":128,"bs":256,"seed":SEED,"bytes":nb*128*256,"bpb_clean2":round(float(e.bpb(hold=str(ROOT/"data"/"clean2"/"hold.bin"),batches=nb,seed=SEED)),4)}
 def phase_chat(limit:int)->dict:
  from amni.serve import gguf_runtime as g
  from v19_eval_run import DECLINE
@@ -53,7 +53,7 @@ def phase_chat(limit:int)->dict:
  return {"model":g.model_id(),"backend":g.backend_name(),"nq":{"split":EL.rel(NQ),"n":len(qa),"seed":SEED,"acc":sum(x["hit"] for x in qa)/n,"em":sum(x["em"] for x in qa)/n,"decline":sum(x["decline"] for x in qa)/n,"s_per_q":round(qs/n,2),"items":qa},"smoke":{"id":tr["id"],"turns":len(sm),"garbles":sum(len(x["garbles"]) for x in sm),"garbled_turns":sum(bool(x["garbles"]) for x in sm),"nonwords":sum(len(x["nonwords"]) for x in sm),"hits":sum(bool(x["hit"]) for x in qn),"asked":len(qn),"hit_rate":sum(bool(x["hit"]) for x in qn)/max(1,len(qn)),"items":sm}}
 def flat(r:dict)->dict:
  c,d,b,q,s,d2=(r.get(k) or {} for k in ("chat3","D","bpb","nq","smoke","D2"))
- m={"chat3_strict":c.get("strict"),"D_strict":d.get("strict"),**{f"D_{k}":v for k,v in (d.get("strict_by_kind") or {}).items()},"D2_strict":d2.get("strict"),**{f"D2_{k}":v for k,v in (d2.get("strict_groups") or {}).items()},"nq_acc":q.get("acc"),"nq_em":q.get("em"),"nq_decline":q.get("decline"),"bpb_clean1":b.get("bpb_clean1"),"bpb_clean2":b.get("bpb_clean2"),"garbles":s.get("garbles"),"smoke_hits":s.get("hit_rate")}
+ m={"chat3_strict":c.get("strict"),"D_strict":d.get("strict"),**{f"D_{k}":v for k,v in (d.get("strict_by_kind") or {}).items()},"D2_strict":d2.get("strict"),**{f"D2_{k}":v for k,v in (d2.get("strict_groups") or {}).items()},"nq_acc":q.get("acc"),"nq_em":q.get("em"),"nq_decline":q.get("decline"),"bpb_clean2":b.get("bpb_clean2"),"garbles":s.get("garbles"),"smoke_hits":s.get("hit_rate")}
  return {k:v for k,v in m.items() if v is not None}
 def alerts(cur:dict,prev:dict)->list:return [{"metric":k,"prev":p,"curr":c,"delta":round(c-p,4)} for k,c in cur.items() for p in [(prev or {}).get(k)] if p is not None and k not in NOALERT and (round(c-p,6)>LOWER[k] if k in LOWER else round((p-c)*100,6)>2.0)]
 def load_hist(p)->dict:

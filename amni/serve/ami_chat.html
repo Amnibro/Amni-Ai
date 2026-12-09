@@ -37,7 +37,9 @@ async function send(){const v=$('in').value.trim();if(!v||ctl)return;$('in').val
 if(!cur){cur=Date.now();S.unshift({id:cur,title:v.slice(0,40),m:[]})}const x=sess();x.m.push({role:'user',content:v});save();rail();el('u','<div>'+esc(v)+'</div>');
 let a={role:'assistant',content:'',tools:[]},row=null,t=null;ctl=new AbortController();$('go').textContent='Stop';
 const flush=()=>{if(a.content||a.tools.length){x.m.push(a);a={role:'assistant',content:'',tools:[]};row=null}};
-try{const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctl.signal,body:JSON.stringify({messages:x.m.map(({role,content})=>({role,content})).filter(m=>m.content)})});
+try{let tk=localStorage.getItem('amni.tok')||'';let r=await fetch('/chat',{method:'POST',headers:Object.assign({'Content-Type':'application/json'},tk?{'X-Amni-Token':tk}:{}),signal:ctl.signal,body:JSON.stringify({messages:x.m.map(({role,content})=>({role,content})).filter(m=>m.content)})});
+if(r.status==401){const p=prompt('Amni Chat access token (~/.config/amni/chat_ui.token):');if(p&&p.trim()){tk=p.trim();localStorage.setItem('amni.tok',tk);r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Amni-Token':tk},signal:ctl.signal,body:JSON.stringify({messages:x.m.map(({role,content})=>({role,content})).filter(m=>m.content)})})}}
+if(!r.ok){el('a err','HTTP '+r.status+' ('+(r.status==401?'token required':r.status==429?'rate limited':'rejected')+')');ctl=null;$('go').textContent='Send';return}
 const rd=r.body.getReader(),dc=new TextDecoder();let b='';
 for(;;){const{done,value}=await rd.read();if(done)break;b+=dc.decode(value,{stream:true});const ps=b.split('\n\n');b=ps.pop();
 for(const p of ps){if(!p.startsWith('data:'))continue;const e=JSON.parse(p.slice(5));

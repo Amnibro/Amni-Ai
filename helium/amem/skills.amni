@@ -39,7 +39,7 @@ fn tidy(text const byte[:]) byte[>..] {
 	return out;
 }
 fn is_stop(t const byte[:]) bool {
-	let list = "the a an and or but if then of to in on at for with by from about as is are was were be been being am you he she it we they me my your our their this that these those what whats which who whom how why when where can could would should will do does did done not no yes so just now please hey thanks thank all any some most more ever need want tell let get got make also very really there here its into out up down over than too only same other adam ami frank ";
+	let list = "the a an and or but if then of to in on at for with by from about as is are was were be been being am you he she it we they me my your our their this that these those what whats which who whom how why when where can could would should will may might must shall do does did done not no yes so just now please hey thanks thank all any some most more ever need want tell let get got make made say said says ask asked try tried use used using thing things something anything nothing actually still even back right well like know think thought look see also very really there here its into out up down over than too only same other adam ami frank ";
 	var start = 0;
 	for i in list.len {
 		if list[i] == ' ' {

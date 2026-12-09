@@ -15,4 +15,4 @@ Checks on game_hist with bot "Adam": records "Amnibro: play", "Adam: ?money", "h
 
 Checks on is_handle: "GreyHeron767" and "sn0wdrift" are handles, "Net Worth", "⚡ Energy" and an empty name are not (label "handles").
 
-Checks on tool_specs: json::parse accepts tool_specs(false) with no error and json::count of its root is 6 (label "specs chat"); tool_specs(true) parses with 7 entries and contains "\"act\"" (label "specs game").
+Checks on tool_specs: json::parse accepts tool_specs(false) with no error and json::count of its root is 27 and contains "\"channel_history\"" (label "specs chat"); tool_specs(true) parses with 28 entries and contains "\"act\"" (label "specs game").

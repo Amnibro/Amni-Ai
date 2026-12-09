@@ -7,8 +7,8 @@ import env.base;
 import env.claims;
 import env.tmap;
 import env.gui;
-let ENV_STEPS = 77;
-let ENV_MAX_S = 600.0;
+let ENV_STEPS = 14;
+let ENV_MAX_S = 85.0;
 let ENV_STALL = 3;
 let ENV_MISS = 5;
 let ENV_SYS = "You act inside an interactive environment: a game, a menu-driven bot, a web page, a screen, or any program that answers what you send. Each turn you see the goal, what the environment and people have printed, and your past actions with what came back. Reply with ONLY JSON: {\"state\":\"facts you observed so far (money, energy, items, offers, limits)\",\"why\":\"one line\",\"done\":bool,\"next\":\"the exact text to send next\",\"gives_away\":bool,\"plan\":[\"commands to send right after next, in order\"],\"kind\":\"the general type of goal in at most three plain words\",\"gauge\":\"the name of your one number that measures this goal\",\"less\":bool}. kind is the general type of goal in at most three plain words, with no numbers, no names and no command words, so that a differently worded request for the same thing gets the same kind; when GOAL KINDS SEEN HERE lists one that fits this goal, copy it exactly. gauge is the name, copied exactly from RUN FACTS (the name only, never its value), of the one number of yours that shows progress toward this goal (for a goal about having more of something, the number that counts it); leave it empty when the goal is not about reaching or growing a number, or when you have not seen your numbers change yet. less is true only when a smaller value of that number is progress. Send only commands whose exact syntax appears in the printed text; commands the person asking wrote in the goal count too. If you have not seen the commands yet, send the help or menu command first and read it. Menus hide commands: before deciding the environment lacks what the goal needs, open each <Label> control you have not opened. A command that is not in the printed list probably does not exist; the harness lets a few plain one-word guesses through per run, so use one only for an action the goal or the printed text points to and the pages do not list, never for a name or a game title. Buttons and menu choices on replies to you appear as <Label>; send <Label> exactly to press one. Your own state is only what the environment printed in answer to your own actions; output answering other people is about them. If you do not know your state yet, use a status, balance or inventory command shown in the text. This is your own account: spending its in-game money is allowed. When unsure whether an action will work, try it: the reply tells you what is missing. Read every reply before the next move, prefer free offers over paying, spend only on things that help the goal, and never repeat an action that just failed unless something changed. Pages (help, status, shop, lists, info) only show things: read a page once, its text stays in your log, and open it again only after your state changed. Playing means sending the actions that earn, win or advance and reading their results; reading pages alone is not playing. RUN FACTS are computed by the harness from the game's own replies: trust them over your notes, and a meter that is still full (energy, turns, casts) means you have not used the actions it pays for. If the goal names a number of turns, count only your own sent actions. done is true when the goal is met, the number of turns asked for is used, or nothing useful is left to try. A goal to play, earn or win with no amount is met only after you have kept sending earning or advancing actions until the game says you are out of energy, turns or things to do; a goal with an amount is met only when RUN FACTS or a reply shows that amount. gives_away is true if next or anything in plan would give, send or transfer money or items to someone else. plan saves your turns, and turns are your scarcest thing: when the moves after next are routine (commands that already worked for you and whose replies you can predict), list up to 12 of them in plan, in order, repeating a command as many times as it should be sent, with the command that cashes in or checks progress where it belongs. They are sent one after another without asking you, and you are asked again as soon as one is refused, needs something, asks you to wait, gets no reply or opens a page, or when the plan ends. Leave plan empty while you are still exploring, or when the reply to next decides the move after it. RUN FACTS lists what each command changed in your numbers: compare them, try each kind of earning action the environment offers at least a few times, and plan more of what pays best for what it costs.";
@@ -22,6 +22,10 @@ struct Input { device byte[..64] }
 struct Step { cmd byte[..128], sent bool, oc byte[..16], at real, obs byte[..1800], dl byte[..128] }
 struct Run { end byte[..64], secs real, sent int, state byte[..400], log byte[>..], facts byte[>..] }
 var env_later byte[>..];
+var env_halted = false;
+var env_halt_by byte[..64];
+var env_halt_mid = -1;
+var env_cur_bot byte[..32];
 var hb_chans byte[>..][>..];
 var hb_max int[>..];
 var hb_at = 0.0;
@@ -598,9 +602,39 @@ fn env_selftest(path const byte[:]) bool {
 	for wt, wi in ["You're exhausted. Mining takes 2 energy and you have 1. Enough in 14s, or recover faster in `?shop`.", "You're exhausted. Mining takes 2 energy and you have 0. Enough in 1m 50s, or recover faster in `?shop`.", "Adam mined Opal (rare)!"] { var wf byte[>..] = []; gm_facts(wt, wf); var ws = 0; gm_lines(wf) { l => { if starts_with(l, "e wait=") { ws += gm_int(l[7..]); } } }; let wk = gm_kind(wt, wf); if ws != [14, 110, 0][wi] || (wk == "wait") != (wi < 2) { bad++; print("env selftest: wait case ", wi, " read as ", wk, " ", ws, " s"); } }
 	var tn byte[>..] = []; gm_plain("Sold for c#22c55e$63.50#c with `?sell`", tn, true);
 	if tn != "Sold for $63.50 with `?sell`" { bad++; print("env selftest: color markup not removed: ", tn); }
+	if !is_env_stop_text("@Adam stop", "Adam", true) || !is_env_stop_text("stop", "Adam", false) || !is_env_stop_text("adam pls stop looping!", "Adam", true) || !is_env_stop_text("knock it off", "Adam", false) || is_env_stop_text("@Ami stop", "Adam", false) || is_env_stop_text("don't stop playing", "Adam", true) || is_env_stop_text("why do cars stop at red lights?", "Adam", true) { bad++; print("env selftest: stop detector failed"); }
 	print("env selftest: ", n, " fixtures, ", bad, " unreadable, ", ctl, " pressable controls", if bad > 0 || n == 0 { " FAIL" } else { " ok" });
 	flush_stdout();
 	bad == 0 && n > 0
+}
+fn is_env_stop_text(txt const byte[:], bot const byte[:], addressed bool) bool {
+	let raw = trim(txt);
+	if raw.len < 4 || raw.len > 57 { return false; }
+	if contains_ci(raw, "don't stop") || contains_ci(raw, "dont stop") || contains_ci(raw, "do not stop") || contains_ci(raw, "never stop") || contains_ci(raw, "can't stop") || contains_ci(raw, "cant stop") { return false; }
+	if starts_with(raw, "why ") || starts_with(raw, "Why ") || starts_with(raw, "how ") || starts_with(raw, "How ") || starts_with(raw, "what ") || starts_with(raw, "What ") || starts_with(raw, "when ") || starts_with(raw, "When ") || starts_with(raw, "explain ") { return false; }
+	let named_me = bot.len > 0 && (contains_ci(raw, str("@", bot)) || env_word(bot, raw, true));
+	if !named_me && !addressed {
+		for ci in raw.len {
+			if raw[ci] == '@' && ci + 1 < raw.len && is_tok(raw[ci + 1]) { return false; }
+		}
+	}
+	var s byte[>..] = [];
+	var i = 0;
+	while i < raw.len {
+		if bot.len > 0 && i + bot.len + 1 <= raw.len && raw[i] == '@' && eq_ci(raw[i + 1..i + 1 + bot.len], bot) { i += bot.len + 1; continue; }
+		let c = raw[i];
+		if c != '!' && c != '.' && c != ',' && c != '?' && c != ':' && c != '-' { s.push(low(c)); } else { s.push(' '); }
+		i++;
+	}
+	var cl byte[>..] = [];
+	for c in s { if c > 32 { cl.push(c); } else if cl.len > 0 && cl[cl.len - 1] != ' ' { cl.push(' '); } }
+	while cl.len > 0 && cl[cl.len - 1] == ' ' { cl.pop(); }
+	var sc = cl[..];
+	if bot.len > 0 && sc.len >= bot.len && eq_ci(sc[..bot.len], bot) && (sc.len == bot.len || sc[bot.len] == ' ') { sc = trim(sc[bot.len..]); }
+	if bot.len > 0 && sc.len >= bot.len && eq_ci(sc[sc.len - bot.len..], bot) && (sc.len == bot.len || sc[sc.len - bot.len - 1] == ' ') { sc = trim(sc[..sc.len - bot.len]); }
+	let exact_short = sc == "stop" || sc == "halt" || sc == "cancel" || sc == "quit" || sc == "pause" || sc == "enough" || sc == "chill" || sc == "stop it" || sc == "stop playing" || sc == "stop looping" || sc == "stop spamming" || sc == "pls stop" || sc == "please stop" || sc == "ok stop" || sc == "okay stop" || sc == "yo stop" || sc == "bro stop" || sc == "knock it off" || sc == "cut it out" || sc == "give it a rest" || sc == "take a break";
+	if exact_short { return true; }
+	(addressed || named_me) && sc.len <= 47 && (env_word("stop", sc, true) || env_word("halt", sc, true) || env_word("cancel", sc, true) || env_word("quit", sc, true) || env_word("pause", sc, true) || env_word("enough", sc, true) || contains(sc, "knock it off") || contains(sc, "cut it out") || contains(sc, "take a break"))
 }
 fn env_thin(obs const byte[:]) bool {
 	var wordy = false; var p = 0;
@@ -619,6 +653,7 @@ fn env_mine(mid int, sent const int[:], watch const int[:], okr bool, rto int, k
 fn env_drain(a Chat&, strict bool, obs byte[>..]&, who byte[>..]&) bool {
 	var got = false; var en byte[>..] = []; var ea byte[>..] = [];
 	while net::sio_event(a.s, en, ea) != -2 {
+		let prev_later = env_later.len;
 		env_keep(en, ea);
 		let edit = en == "message-bot-parts" || en == "message-edited";
 		if en != "new-message" && !edit { continue; }
@@ -651,6 +686,16 @@ fn env_drain(a Chat&, strict bool, obs byte[>..]&, who byte[>..]&) bool {
 		}
 		let known = okun && env_has(a.users, un);
 		let ct, okct = json::as_string(d, json::member(d, m, "content"));
+		let fb, okfb = json::as_bool(d, json::member(d, m, "bot"));
+		if !known && !(okfb && fb) && okct {
+			let addr_me = (okr && (rto == a.mid || contains(a.sent[..], rto))) || (env_cur_bot.len > 0 && (contains_ci(ct, str("@", env_cur_bot[..])) || env_word(env_cur_bot[..], ct, true)));
+			if is_env_stop_text(ct, env_cur_bot[..], addr_me) {
+				env_halted = true; env_halt_mid = id; env_halt_by.clear();
+				if okun { env_halt_by.append(cut(un, 63)); }
+				env_later.resize(prev_later, 0);
+				return true;
+			}
+		}
 		if !known && okct && ct.len > 1 && env_sig(ct[0]) { a.oth = id; }
 		if !env_mine(a.mid, a.sent[..], a.watch[..], okr, rto, known, id, a.oth, strict) { continue; }
 		if okun && !known && a.users.len + un.len < 3990 { a.users.append(un); a.users.push('\n'); }
@@ -677,7 +722,13 @@ fn env_idle(a Replay&, late byte[>..]&, who byte[>..]&) bool { true }
 fn env_allow(a Chat&, t const byte[:]) { }
 fn env_allow(a Replay&, t const byte[:]) { if a.corpus.len + t.len + 1 < 60000 { a.corpus.push(30); a.corpus.append(t); } }
 fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
-	sleep(1.0);
+	for si in 10 {
+		if env_halted { return true; }
+		let _ = net::sio_pump(a.s);
+		let _ = env_drain(a, true, obs, who);
+		if env_halted { return true; }
+		sleep(0.1);
+	}
 	var cid byte[>..] = []; var val byte[>..] = [];
 	let click = if cmd.len > 2 && cmd[0] == '<' && cmd[cmd.len - 1] == '>' { env_btn(a.btn, cmd, cid, val) } else { -2 };
 	if click == -1 { obs.append("(not pressed: that button is not on a reply to you)"); return true; }
@@ -693,6 +744,7 @@ fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 	if click >= 0 && a.watch.len < 64 { a.watch.push(click); }
 	let t0 = clock(); var last = -1.0;
 	while true {
+		if env_halted { break; }
 		let now = clock();
 		if (last < 0.0 && now - t0 > 10.0) || (last >= 0.0 && now - last > (if env_thin(obs) { 7.7 } else { 2.7 })) || now - t0 > 17.0 { break; }
 		let st = net::sio_pump(a.s);
@@ -706,7 +758,7 @@ fn env_act(a Chat&, cmd const byte[:], obs byte[>..]&, who byte[>..]&) bool {
 			let er, oker = json::as_string(dk, json::member(dk, json::element(dk, rk, 0), "error"));
 			if ek.len == 0 && oker { if obs.len > 0 { obs.push('\n'); } obs.append("("); obs.append(er); obs.append(")"); last = clock(); }
 		}
-		if env_drain(a, false, obs, who) { last = clock(); }
+		if env_drain(a, false, obs, who) { if env_halted { break; } last = clock(); }
 		sleep(0.05);
 	}
 	true
@@ -851,6 +903,7 @@ fn env_think(a, url const byte[:], sys const byte[:], u const byte[:], out byte[
 }
 fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpus0 const byte[:], bot const byte[:], owner bool, url const byte[:], r Run&) {
 	let t0 = clock();
+	env_halted = false; env_halt_by.clear(); env_halt_mid = -1; env_cur_bot.clear(); env_cur_bot.append(cut(bot, 31));
 	var steps Step[>..] = [];
 	var corpus byte[>..] = []; corpus.append(corpus0);
 	var groot byte[>..] = []; gm_root(a, bot, groot);
@@ -877,6 +930,7 @@ fn env_run(a, goal const byte[:], asker const byte[:], hist const byte[:], corpu
 	if lr.len > 0 { head.push('\n'); head.append(lr); }
 	var stall = 0; var miss = 0; var sent = 0; var guess = 0; var st0 byte[>..] = []; var again = false; var warned = false; var hushed = false; var pq byte[>..] = []; var gv0 = false; var lut = 0; var tbl = false;
 	while true {
+		if env_halted { r.end.append("stopped by user"); print("env ! halted immediately by ", env_halt_by); flush_stdout(); break; }
 		if steps.len >= ENV_STEPS { r.end.append("step cap"); break; }
 		if clock() - t0 >= ENV_MAX_S { r.end.append("time cap"); break; }
 		if stall >= ENV_STALL || miss >= ENV_MISS { r.end.append("dead end"); break; }
