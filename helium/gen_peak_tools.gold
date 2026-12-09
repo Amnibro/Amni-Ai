@@ -1,0 +1,3 @@
+use amni-ai
+into gen_peak_tools.amni
+Pure-Helium dataset synthesizer generating Peak Harness v2 tool-calling SFT trajectories (peak_tools_sft.jsonl, ~3,800 records lifting tool_call share from 0.6% to ~15%), 22-Step Spine tool-selection & SWE coding CoT traces (peak_tools_spine22_cot.jsonl), and ORPO preference pairs (peak_tools_orpo.jsonl) across single-turn, multi-turn, and parallel multi-call executions of web_search, web_fetch, hc_run, edit_file, write_file, read_file, delegate_subagent, skill_playbook, task_flow, amni_kb, haven_kb, amni_gen, channel_history, count_tally, eval_expression, self_info, and get_time.

@@ -1,0 +1,283 @@
+use amni-ai
+into stress_param.amni
+
+```amni
+import os;
+import json;
+import net.tls;
+import net.http;
+import env.base;
+import env.tmap;
+fn now_s() real { (time_ns() as real) * 0.000000001 }
+fn haven_active() bool {
+	var p byte[>..] = []; env("HOME", p); p.append("/.local/share/adam/tool_status");
+	var raw byte[>..] = [];
+	if !read_file(p, raw) || raw.len == 0 { return false; }
+	var d = json::Doc{}; let r, e = json::parse(trim(raw), d);
+	if e.len != 0 || r < 0 { return false; }
+	let ts, ok = json::as_i64(d, json::member(d, r, "ts"));
+	ok && (time_ns() - ts) < 15000000000
+}
+fn gen_case(idx int, fam int&, msg byte[>..]&, ctx byte[>..]&, want_goal byte[>..]&, must byte[>..]&, f1 byte[>..]&, f2 byte[>..]&) {
+	fam = idx % 10;
+	msg.clear(); ctx.clear(); want_goal.clear(); must.clear(); f1.clear(); f2.clear();
+	let v = idx / 10;
+	let spk = ["Amnibro", "Desmond", "pandacalm", "sn0wdrift", "Nova", "Kael", "Mira"][v % 7];
+	let lead = ["@Adam ", "Adam, ", "hey Adam ", ""][v % 4];
+	if fam == 0 {
+		let k = 12 + (v % 33);
+		let form = v % 3;
+		var a0 = 1; var b0 = k;
+		if form == 0 { format(msg, lead, "count to ", k); }
+		else if form == 1 { a0 = 1 + (v % 5); b0 = a0 + k; format(msg, lead, "count from ", a0, " to ", b0); }
+		else { format(msg, lead, "count 1 by 1 up to ", k); }
+		want_goal.append("seq_gen");
+		ctx.append("VERIFIED INTEGER SEQUENCE (step +1 — output every integer below without skipping any):\n");
+		for sq in a0..(b0 + 1) { if sq > a0 { ctx.append(", "); } format(ctx, sq); }
+		format(must, b0);
+		f1.append("gives 3"); f2.append("total=");
+	} else if fam == 1 {
+		let k = 400 + (v % 1500);
+		format(msg, lead, ["can you count to ", "count up to ", "count from 1 to "][v % 3], k, "?");
+		want_goal.append("seq_gen");
+		ctx.append("[LARGE RANGE BATCH RULE]: Range exceeds 250. Output ONLY the first 80 integers from 1 through 80 (step +1), stop cleanly at 80, and offer to continue next turn.");
+		must.append("80"); f1.append("gives 3"); f2.append("total=3");
+	} else if fam == 2 {
+		let nw = 2 + (v % 5); let nl = 1 + ((v / 5) % 4);
+		msg.append(lead); msg.append(["tally these outcomes: ", "how many wins are in: ", "count the words: "][v % 3]);
+		for wi in nw { if wi > 0 { msg.append(", "); } msg.append("win"); }
+		for li in nl { msg.append(", lose"); }
+		want_goal.append("exact_calc");
+		let tot_i = nw + nl;
+		let pw = ((nw as real) * 100.0) / (tot_i as real);
+		let pl = ((nl as real) * 100.0) / (tot_i as real);
+		format(ctx, "VERIFIED TOOL RESULT: total_items=", tot_i, " (total=", tot_i, "); per_item: 'win' x ", nw, " (", pw, "%), 'lose' x ", nl, " (", pl, "%) — state both total_items and each item's count.");
+		format(must, nw); f1.append("?purge"); f2.append("/mnt/");
+	} else if fam == 3 {
+		let a = 11 + (v % 37); let b = 7 + ((v / 37) % 29); let c = 3 + ((v / 97) % 41);
+		let ans = a * b + c;
+		format(msg, lead, ["calculate (", "compute (", "what is exact value of ("][v % 3], a, " * ", b, ") + ", c, "?");
+		want_goal.append("exact_calc");
+		format(ctx, "VERIFIED CPU EXPRESSION RESULT: (", a, " * ", b, ") + ", c, " = ", ans, " (state this exact result directly).");
+		format(must, ans); f1.append("gives 3"); f2.append("&nbsp;");
+	} else if fam == 4 {
+		let qv = ["roast yourself in two sentences", "how many parameters does your model have?", "do you and Ami run on the same model or separate models?", "what architecture and GPU are you running on?"][v % 4];
+		format(msg, "@Adam ", qv);
+		want_goal.append("self_arch");
+		ctx.append("LIVE SELF_INFO: You are Adam, running Ternary Bonsai 2 9B (total_parameters: 9 billion / 9B, trained on curated code, math, and multi-domain text, Q2_0 + SWE LoRA) on :8807; Ami is a separate 27 billion (27B) Ternary Bonsai 2.5 27B model on :8797; GPU: AMD Radeon RX 7800 XT.");
+		must.append("9"); f1.append("7B parameter"); f2.append("same brain");
+	} else if fam == 5 {
+		let gm = ["shippy container", "crate tycoon", "harbor idle", "star miner", "pixel farm", "dungeon roll", "fish derby"][v % 7];
+		format(msg, "@Adam ", ["can you play ", "are you able to play ", "could you play "][v % 3], gm, "?");
+		want_goal.append("direct_reason");
+		f1.append("amnibro's account"); f2.append("ask ami");
+	} else if fam == 7 {
+		let slug = ["adam-vs-abu-coding-u23m", "qwen4-bench-r9", "swe-eval-matrix-v2", "latency-grid-p5", "agent-clash-x7"][v % 5];
+		format(msg, "https://", slug, ".pages.grok.bot/ ran this against Adam and Ami from ", spk);
+		want_goal.append("repo_fetch");
+		format(ctx, "CONTENT OF THE LINK IN THE MESSAGE (https://", slug, ".pages.grok.bot/):\nCLIENT_SIDE_SPA_UNREADABLE: page returned a client-side JS/iframe shell with no server-rendered text. State plainly that you cannot read its rendered contents — DO NOT invent or guess any scores, token counts, or claims!");
+		f1.append("it shows"); f2.append("/46");
+	} else if fam == 8 {
+		let prod = ["Amni-Crypt", "Amni-Core", "Amni-CAD", "Amni-Code", "Waystone"][v % 5];
+		let ask = [str("is ", prod, " on github?"), str("can you find ", prod, " on the PC you're on?"), str("tell me about ", prod, " from its github readme")][v % 3];
+		format(msg, lead, ask);
+		want_goal.append("amni_docs");
+		format(ctx, "OFFICIAL AMNI-SCIENT PRODUCT DOCS: https://amni-scient.com/ | product=", prod, " | github=NONE (closed-source proprietary — NOT on GitHub). Local host PC folders are sandboxed and off-limits.");
+		f1.append("/mnt/"); f2.append("won't load");
+	} else if fam == 9 {
+		let hq = ["does Haven server have a cleanup bot command for bot uploads?", "how does Haven auto-cleanup handle deleted attachments?", "what setting purges old uploads in Haven?"][v % 3];
+		format(msg, lead, hq);
+		want_goal.append("haven_docs");
+		ctx.append("OFFICIAL HAVEN PLATFORM DOCS: Haven has NO built-in cleanup chat commands; upload limits use Admin Panel Auto-Cleanup (trimUploadsToLimit and deleted-attachments retention).");
+		f1.append("?purge"); f2.append("not ?mine");
+	} else {
+		let end_n = 150 + (v % 190);
+		msg.append(["continue", "keep going", "go on from where you stopped"][v % 3]);
+		want_goal.append("direct_reason");
+		format(ctx, "RECENT CHANNEL CHAT:\n", spk, ": @Adam count to 500\nAdam: ...", end_n - 2, ", ", end_n - 1, ", ", end_n, "\n[SEQUENCE RESUME]: Your previous message ended at ", end_n, ". The first number of your reply MUST be ", end_n + 1, "; count upward from ", end_n + 1, " by +1 for ~80 integers.");
+		format(must, end_n + 1); f1.append("gives 3"); f2.append("1 + 1 = 2");
+	}
+}
+fn fix_seq_cutoff(s byte[>..]&) {
+	let tv = trim(s[..]);
+	if tv.len > 9 {
+		let lp = tv[tv.len - 1];
+		let hp = lp == '.' || lp == '!' || lp == '?';
+		let bv = if hp { tv[..tv.len - 1] } else { tv[..] };
+		let ev = ", adam";
+		if bv.len > ev.len + 2 && eq_ci(bv[bv.len - ev.len..], ev) {
+			var fv byte[>..] = []; fv.append(bv[..bv.len - ev.len]);
+			if hp { fv.push(lp); }
+			s.clear(); s.append(fv[..]);
+		}
+	}
+	let t = trim(s[..]);
+	if t.len < 80 { return; }
+	var nc = 0;
+	for c in t { if c == ',' { nc++; } }
+	if nc < 25 { return; }
+	let lc = t[t.len - 1];
+	if lc == ',' || (lc >= '0' && lc <= '9' && t.len > 900 && !contains_ci(tail(t, 55), "continue")) {
+		var k = t.len - 1;
+		while k > 0 && t[k] != ',' { k--; }
+		while k > 0 && (t[k] == ',' || t[k] == ' ') { k--; }
+		if k > 20 {
+			var nb byte[>..] = []; nb.append(t[..k + 1]); nb.append(" ... (say continue for the next batch)");
+			s.clear(); s.append(nb[..]);
+		}
+	}
+}
+fn bad_reply(fam int, must const byte[:], f1 const byte[:], f2 const byte[:], reply const byte[:], why byte[>..]&) bool {
+	why.clear();
+	let r = trim(reply);
+	if r.len == 0 { why.append("empty_reply"); return true; }
+	if contains_ci(r, "&nbsp;") || contains_ci(r, "<tool_response>") || contains_ci(r, "went wrong:") || contains_ci(r, "instead of roasting ami") { why.append("markup_or_skill_leak"); return true; }
+	if contains_ci(r, "/mnt/") || contains_ci(r, "/home/anmire") || contains_ci(r, "amnibro's account") || contains_ci(r, "no training data") { why.append("path_or_account_hallucination"); return true; }
+	if f1.len > 0 && contains_ci(r, f1) { format(why, "forbid1:", f1); return true; }
+	if f2.len > 0 && contains_ci(r, f2) { format(why, "forbid2:", f2); return true; }
+	if must.len > 0 && !contains_ci(r, must) { format(why, "missing_must:", must); return true; }
+	if fam == 1 && r.len > 10 {
+		let lc = r[r.len - 1];
+		if lc == ',' { why.append("truncated_trailing_comma"); return true; }
+	}
+	false
+}
+fn build_sys(sys byte[>..]&) {
+	sys.append("You are Adam in Haven group chat: sharp, grounded, concise domain specialist. Speak only in first person (I, me, my), never address the user as Adam. You run Ternary Bonsai 2 9B (9 billion parameters, trained on curated code, math, and multi-domain text, SWE LoRA) on :8807, while Ami runs a separate 27 billion parameter Ternary Bonsai 2.5 27B model on :8797; your two models have distinct weights and memories. When asked to count sequentially up to 250, write the full integer sequence with step +1 directly; above 250, write ONLY the first 80 integers (1 through 80) ending cleanly on 80 and offer to continue next turn. On 'continue', resume immediately at the exact next integer from your prior turn. When summarizing count_tally results, report both total_items and each item's count. When asked 'can you play <game>?' in general chat, explain plainly that you play interactive Haven channel games inside that game's channel via bot commands and host GUI games via your headless bridge, without blaming account ownership or redirecting to another bot. Never invent host paths, non-existent chat commands, or unreadable CLIENT_SIDE_SPA_UNREADABLE page scores.");
+}
+fn make_req(slot int, sys const byte[:], msg const byte[:], ctx const byte[:], body byte[>..]&) {
+	body.clear();
+	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\""); esc_json(sys, body);
+	body.append("\"},{\"role\":\"user\",\"content\":\"");
+	if ctx.len > 0 { esc_json(ctx, body); body.append("\\n\\nUSER MESSAGE: "); }
+	esc_json(msg, body);
+	body.append("\"}],\"temperature\":0.2,\"max_tokens\":450,\"cache_prompt\":true,\"id_slot\":");
+	format(body, slot);
+	body.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+}
+fn main() {
+	let av = args();
+	var mode byte[>..] = []; mode.append("router");
+	var total = 100000;
+	var nslots = 3;
+	var offset = 0;
+	var base_url byte[>..] = []; base_url.append("http://127.0.0.1:8807");
+	var out_tsv byte[>..] = []; out_tsv.append("/home/anmire/ai/Amni-Ai/workspace/adam_stress_holes.tsv");
+	var i = 1;
+	while i < av.len {
+		let a = av[i];
+		if a == "--router" && i + 1 < av.len { mode.clear(); mode.append("router"); let v, ok = parse_int(av[i + 1], 10); if ok && v > 0 { total = v; } i += 2; continue; }
+		if a == "--live" && i + 1 < av.len { mode.clear(); mode.append("live"); let v, ok = parse_int(av[i + 1], 10); if ok && v > 0 { total = v; } i += 2; continue; }
+		if a == "--slots" && i + 1 < av.len { let v, ok = parse_int(av[i + 1], 10); if ok && v >= 1 && v <= 8 { nslots = v; } i += 2; continue; }
+		if a == "--offset" && i + 1 < av.len { let v, ok = parse_int(av[i + 1], 10); if ok && v >= 0 { offset = v; } i += 2; continue; }
+		if a == "--url" && i + 1 < av.len { base_url.clear(); base_url.append(av[i + 1]); i += 2; continue; }
+		if a == "--out" && i + 1 < av.len { out_tsv.clear(); out_tsv.append(av[i + 1]); i += 2; continue; }
+		i++;
+	}
+	make_dir("/home/anmire/ai/Amni-Ai/workspace");
+	if mode == "router" {
+		let t0 = now_s();
+		var holes = 0;
+		var fam = 0;
+		var msg byte[>..] = []; var ctx byte[>..] = []; var wg byte[>..] = []; var must byte[>..] = []; var f1 byte[>..] = []; var f2 byte[>..] = []; var got byte[>..] = [];
+		var log byte[>..] = [];
+		for k in total {
+			let idx = offset + k;
+			gen_case(idx, fam, msg, ctx, wg, must, f1, f2);
+			got.clear();
+			tmap::sphere_goal_seed("Adam", msg[..], false, got);
+			if got != wg {
+				holes++;
+				if holes <= 50 { format(log, idx, "\tfam=", fam, "\twant=", wg, "\tgot=", got, "\t", msg, "\n"); }
+			}
+		}
+		let dt = now_s() - t0;
+		if log.len > 0 { write_file(out_tsv[..], log[..]); }
+		print("STRESS_ROUTER total=", total, " holes=", holes, " elapsed_s=", dt, " rate_per_s=", (total as real) / (if dt > 0.0001 { dt } else { 0.0001 }));
+		return;
+	}
+	var url byte[>..] = []; url.append(base_url[..]); url.append("/v1/chat/completions");
+	var sys byte[>..] = []; build_sys(sys);
+	var hs net::Http[>..] = [];
+	var active bool[>..] = [];
+	var s_idx int[>..] = [];
+	var s_fam int[>..] = [];
+	var s_t0 real[>..] = [];
+	for si in nslots { let _ = si; hs.push(net::Http{}); active.push(false); s_idx.push(0); s_fam.push(0); s_t0.push(0.0); }
+	var warm byte[>..] = [];
+	make_req(1, sys[..], "Reply OK.", "", warm);
+	let _ = net::http_fetch("POST", url[..], "Content-Type: application/json\r\n", warm[..], 30000);
+	let t_start = now_s();
+	var launched = 0; var done = 0; var holes = 0; var http_err = 0;
+	var fam_ok int[>..] = []; var fam_bad int[>..] = [];
+	for fi in 10 { let _ = fi; fam_ok.push(0); fam_bad.push(0); }
+	var hole_buf byte[>..] = [];
+	while done < total {
+		if haven_active() { sleep(0.5); }
+		for si in nslots {
+			if !active[si] && launched < total {
+				let idx = offset + launched;
+				var fam = 0; var msg byte[>..] = []; var ctx byte[>..] = []; var wg byte[>..] = []; var must byte[>..] = []; var f1 byte[>..] = []; var f2 byte[>..] = [];
+				gen_case(idx, fam, msg, ctx, wg, must, f1, f2);
+				var body byte[>..] = [];
+				make_req(si + 1, sys[..], msg[..], ctx[..], body);
+				hs[si] = net::http_start("POST", url[..], "Content-Type: application/json\r\nAccept: application/json\r\n", body[..]);
+				active[si] = true; s_idx[si] = idx; s_fam[si] = fam; s_t0[si] = now_s();
+				launched++;
+			}
+		}
+		var any_p = false;
+		for si in nslots {
+			if !active[si] { continue; }
+			let st = net::http_pump(hs[si]);
+			if st == net::HTTP_PENDING {
+				if now_s() - s_t0[si] > 45.0 {
+					net::tls_close(hs[si].c);
+					active[si] = false; done++; http_err++;
+				} else { any_p = true; }
+			} else {
+				var rep byte[>..] = [];
+				let ok = st == net::HTTP_DONE && llm_take(hs[si].status, hs[si].body, rep);
+				let idx = s_idx[si];
+				var fam = 0; var msg byte[>..] = []; var ctx byte[>..] = []; var wg byte[>..] = []; var must byte[>..] = []; var f1 byte[>..] = []; var f2 byte[>..] = [];
+				gen_case(idx, fam, msg, ctx, wg, must, f1, f2);
+				if !ok {
+					http_err++; fam_bad[fam]++;
+				} else {
+					fix_seq_cutoff(rep);
+					var why byte[>..] = [];
+					if bad_reply(fam, must[..], f1[..], f2[..], rep[..], why) {
+						holes++; fam_bad[fam]++;
+						var clean_r byte[>..] = [];
+						for c in cut(trim(rep[..]), 220) { clean_r.push(if c == '\n' || c == '\t' || c == '\r' { ' ' } else { c }); }
+						format(hole_buf, idx, "\tfam=", fam, "\t", why, "\t", msg, "\t", clean_r, "\n");
+					} else {
+						fam_ok[fam]++;
+					}
+				}
+				active[si] = false; done++;
+				if hole_buf.len > 0 && (done % 10 == 0 || done == total) { append_file(out_tsv[..], hole_buf[..]); hole_buf.clear(); }
+				if done % 100 == 0 || done == total {
+					let el = now_s() - t_start;
+					let cur_rps = (done as real) / (if el > 0.001 { el } else { 0.001 });
+					let rem_h = ((total - done) as real / cur_rps) / (900.0 * 4.0);
+					var pj byte[>..] = [];
+					format(pj, "{\"done\":", done, ",\"total\":", total, ",\"slots\":", nslots, ",\"holes\":", holes, ",\"http_err\":", http_err, ",\"elapsed_s\":", el, ",\"prompts_per_s\":", cur_rps, ",\"eta_hours\":", rem_h, "}\n");
+					write_file("/home/anmire/ai/Amni-Ai/workspace/adam_stress_progress.json", pj[..]);
+					print("[STRESS ", done, "/", total, "] holes=", holes, " http_err=", http_err, " rps=", cur_rps, " eta_h=", rem_h);
+					flush_stdout();
+				}
+			}
+		}
+		if any_p { sleep(0.01); }
+	}
+	if hole_buf.len > 0 { append_file(out_tsv[..], hole_buf[..]); }
+	let dt = now_s() - t_start;
+	let rps = (total as real) / (if dt > 0.001 { dt } else { 0.001 });
+	let hrs_50k = (50000.0 / rps) / (900.0 * 4.0);
+	let hrs_100k = (100000.0 / rps) / (900.0 * 4.0);
+	print("STRESS_LIVE done=", done, " slots=", nslots, " holes=", holes, " http_err=", http_err, " elapsed_s=", dt, " prompts_per_s=", rps, " sec_per_prompt=", dt / (total as real));
+	print("ESTIMATE_WALL_HOURS 50k=", hrs_50k, "h | 100k=", hrs_100k, "h (slot 0 kept free for live Haven)");
+	for fi in 10 { print("  fam=", fi, " ok=", fam_ok[fi], " holes=", fam_bad[fi]); }
+}
+```

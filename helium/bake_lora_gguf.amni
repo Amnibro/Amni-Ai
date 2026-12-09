@@ -1,0 +1,258 @@
+import os;
+import ffi;
+extern "libc.so.6" {
+	fn c_open(path uint, flags i32) i32 = "open";
+	fn c_close(fd i32) i32 = "close";
+	fn c_lseek(fd i32, off int, whence i32) int = "lseek";
+	fn c_mmap(addr uint, len uint, prot i32, flags i32, fd i32, off int) uint = "mmap";
+	fn c_munmap(addr uint, len uint) i32 = "munmap";
+	fn c_pwrite(fd i32, buf uint, count uint, offset int) int = "pwrite";
+}
+extern "libggml-base.so" {
+	fn ggml_blck_size(tp i32) int = "ggml_blck_size";
+	fn ggml_type_size(tp i32) uint = "ggml_type_size";
+	fn ggml_quantize_requires_imatrix(tp i32) bool = "ggml_quantize_requires_imatrix";
+	fn ggml_quantize_init(tp i32) = "ggml_quantize_init";
+	fn ggml_quantize_chunk(tp i32, src uint, dst uint, start int, nrows int, n_per_row int, imat uint) uint = "ggml_quantize_chunk";
+	fn ggml_fp16_to_fp32_row(src uint, dst uint, k int) = "ggml_fp16_to_fp32_row";
+	fn ggml_bf16_to_fp32_row(src uint, dst uint, k int) = "ggml_bf16_to_fp32_row";
+	fn ggml_fp32_to_fp16_row(src uint, dst uint, k int) = "ggml_fp32_to_fp16_row";
+	fn ggml_fp32_to_bf16_row(src uint, dst uint, k int) = "ggml_fp32_to_bf16_row";
+	fn deq_q4_0(src uint, dst uint, k int) = "dequantize_row_q4_0";
+	fn deq_q4_1(src uint, dst uint, k int) = "dequantize_row_q4_1";
+	fn deq_q5_0(src uint, dst uint, k int) = "dequantize_row_q5_0";
+	fn deq_q5_1(src uint, dst uint, k int) = "dequantize_row_q5_1";
+	fn deq_q8_0(src uint, dst uint, k int) = "dequantize_row_q8_0";
+	fn deq_q2_k(src uint, dst uint, k int) = "dequantize_row_q2_K";
+	fn deq_q3_k(src uint, dst uint, k int) = "dequantize_row_q3_K";
+	fn deq_q4_k(src uint, dst uint, k int) = "dequantize_row_q4_K";
+	fn deq_q5_k(src uint, dst uint, k int) = "dequantize_row_q5_K";
+	fn deq_q6_k(src uint, dst uint, k int) = "dequantize_row_q6_K";
+	fn deq_iq2_xxs(src uint, dst uint, k int) = "dequantize_row_iq2_xxs";
+	fn deq_iq2_xs(src uint, dst uint, k int) = "dequantize_row_iq2_xs";
+	fn deq_iq3_xxs(src uint, dst uint, k int) = "dequantize_row_iq3_xxs";
+	fn deq_iq1_s(src uint, dst uint, k int) = "dequantize_row_iq1_s";
+	fn deq_iq4_nl(src uint, dst uint, k int) = "dequantize_row_iq4_nl";
+	fn deq_iq3_s(src uint, dst uint, k int) = "dequantize_row_iq3_s";
+	fn deq_iq2_s(src uint, dst uint, k int) = "dequantize_row_iq2_s";
+	fn deq_iq4_xs(src uint, dst uint, k int) = "dequantize_row_iq4_xs";
+	fn deq_iq1_m(src uint, dst uint, k int) = "dequantize_row_iq1_m";
+	fn deq_mxfp4(src uint, dst uint, k int) = "dequantize_row_mxfp4";
+}
+struct TInfo { name byte[..128] = "", ttype int = 0, ne0 int = 1, ne1 int = 1, ne2 int = 1, ne3 int = 1, off uint = 0, nbytes uint = 0 }
+struct LoraPair { base_name byte[..128] = "", in_dim int = 0, out_dim int = 0, rank int = 0, a f32[>..] = [], b f32[>..] = [] }
+fn r_u8(p uint, o uint&) int { let v = ffi::bytes(p + o, 1)[0] as int; o += 1; v }
+fn r_u16(p uint, o uint&) int { let b = ffi::bytes(p + o, 2); o += 2; (b[0] as int) | ((b[1] as int) << 8) }
+fn r_u32(p uint, o uint&) u32 { let b = ffi::bytes(p + o, 4); o += 4; (b[0] as u32) | ((b[1] as u32) << 8) | ((b[2] as u32) << 16) | ((b[3] as u32) << 24) }
+fn r_u64(p uint, o uint&) uint { let lo = r_u32(p, o) as uint; let hi = r_u32(p, o) as uint; lo | (hi << 32) }
+fn r_f32(p uint, o uint&) f32 {
+	var f f32[1] = [0.0];
+	ffi::write(ffi::ptr(bytes_of(f[..])), ffi::bytes(p + o, 4));
+	o += 4;
+	f[0]
+}
+fn r_str(p uint, o uint&) byte[>..] { let n = r_u64(p, o); let s = ffi::bytes(p + o, n as int); o += n; s }
+fn val_sz(ty int) int {
+	if ty == 0 || ty == 1 || ty == 7 { 1 } else if ty == 2 || ty == 3 { 2 } else if ty == 4 || ty == 5 || ty == 6 { 4 } else if ty == 10 || ty == 11 || ty == 12 { 8 } else { 0 }
+}
+fn skip_val(p uint, o uint&, ty int) {
+	if ty == 8 { let _ = r_str(p, o); return; }
+	if ty == 9 {
+		let et = r_u32(p, o) as int;
+		let n = r_u64(p, o);
+		let esz = val_sz(et);
+		if esz > 0 { o += n * (esz as uint); }
+		else { var i uint = 0; while i < n { skip_val(p, o, et); i += 1; } }
+		return;
+	}
+	o += val_sz(ty) as uint;
+}
+fn tensor_bytes(ttype int, nelem uint) uint {
+	let bs = ggml_blck_size(ttype as i32) as uint;
+	let ts = ggml_type_size(ttype as i32);
+	if bs == 0 { 0 } else { (nelem / bs) * ts }
+}
+fn open_gguf_ro(path const byte[:], base_out uint&, size_out uint&, data_off_out uint&, alpha_out f32&, tensors TInfo[>..]&) i32 {
+	var cpath byte[>..] = []; cpath.append(path); cpath.push(0);
+	let fd = c_open(ffi::ptr(cpath[..]), 0);
+	if fd < 0 { return -1; }
+	let sz = c_lseek(fd, 0, 2) as uint;
+	let mp = c_mmap(0, sz, 1, 2, fd, 0);
+	base_out = mp; size_out = sz;
+	var o uint = 0;
+	let magic = r_u32(mp, o);
+	if magic != 0x46554747 { c_munmap(mp, sz); c_close(fd); return -1; }
+	let _ = r_u32(mp, o);
+	let n_tensors = r_u64(mp, o);
+	let n_kv = r_u64(mp, o);
+	var align uint = 32;
+	var ki uint = 0;
+	while ki < n_kv {
+		let k = r_str(mp, o);
+		let ty = r_u32(mp, o) as int;
+		if k[..] == "general.alignment" && ty == 4 { align = r_u32(mp, o) as uint; }
+		else if k[..] == "adapter.lora.alpha" && ty == 6 { alpha_out = r_f32(mp, o); }
+		else { skip_val(mp, o, ty); }
+		ki += 1;
+	}
+	tensors.clear();
+	var ti uint = 0;
+	while ti < n_tensors {
+		let nm = r_str(mp, o);
+		let nd = r_u32(mp, o) as int;
+		let d0 = if nd >= 1 { r_u64(mp, o) as int } else { 1 };
+		let d1 = if nd >= 2 { r_u64(mp, o) as int } else { 1 };
+		let d2 = if nd >= 3 { r_u64(mp, o) as int } else { 1 };
+		let d3 = if nd >= 4 { r_u64(mp, o) as int } else { 1 };
+		var xd = 4;
+		while xd < nd { let _ = r_u64(mp, o); xd += 1; }
+		let tp = r_u32(mp, o) as int;
+		let off = r_u64(mp, o);
+		let nel = (d0 as uint) * (d1 as uint) * (d2 as uint) * (d3 as uint);
+		var t = TInfo{};
+		t.name.append(nm[..]); t.ttype = tp; t.ne0 = d0; t.ne1 = d1; t.ne2 = d2; t.ne3 = d3; t.off = off; t.nbytes = tensor_bytes(tp, nel);
+		tensors.push(t);
+		ti += 1;
+	}
+	data_off_out = ((o + align - 1) / align) * align;
+	fd
+}
+fn dequant_to_f32(tp int, src uint, dst f32[:], nel int) bool {
+	let dp = ffi::ptr(bytes_of(dst));
+	if tp == 0 { ffi::write(dp, ffi::bytes(src, nel * 4)); return true; }
+	if tp == 1 { ggml_fp16_to_fp32_row(src, dp, nel); return true; }
+	if tp == 30 { ggml_bf16_to_fp32_row(src, dp, nel); return true; }
+	if tp == 2 { deq_q4_0(src, dp, nel); return true; }
+	if tp == 3 { deq_q4_1(src, dp, nel); return true; }
+	if tp == 6 { deq_q5_0(src, dp, nel); return true; }
+	if tp == 7 { deq_q5_1(src, dp, nel); return true; }
+	if tp == 8 { deq_q8_0(src, dp, nel); return true; }
+	if tp == 10 { deq_q2_k(src, dp, nel); return true; }
+	if tp == 11 { deq_q3_k(src, dp, nel); return true; }
+	if tp == 12 { deq_q4_k(src, dp, nel); return true; }
+	if tp == 13 { deq_q5_k(src, dp, nel); return true; }
+	if tp == 14 { deq_q6_k(src, dp, nel); return true; }
+	if tp == 16 { deq_iq2_xxs(src, dp, nel); return true; }
+	if tp == 17 { deq_iq2_xs(src, dp, nel); return true; }
+	if tp == 18 { deq_iq3_xxs(src, dp, nel); return true; }
+	if tp == 19 { deq_iq1_s(src, dp, nel); return true; }
+	if tp == 20 { deq_iq4_nl(src, dp, nel); return true; }
+	if tp == 21 { deq_iq3_s(src, dp, nel); return true; }
+	if tp == 22 { deq_iq2_s(src, dp, nel); return true; }
+	if tp == 23 { deq_iq4_xs(src, dp, nel); return true; }
+	if tp == 29 { deq_iq1_m(src, dp, nel); return true; }
+	if tp == 39 { deq_mxfp4(src, dp, nel); return true; }
+	false
+}
+fn pwrite_all(fd i32, buf const byte[:], off uint) bool {
+	let base_p = ffi::ptr(buf);
+	var done uint = 0;
+	let tot = buf.len as uint;
+	while done < tot {
+		let nw = c_pwrite(fd, base_p + done, tot - done, (off + done) as int);
+		if nw <= 0 { return false; }
+		done += nw as uint;
+	}
+	true
+}
+fn main() {
+	let av = args();
+	if av.len < 3 {
+		print("usage: bake_lora_gguf <lora.gguf> <shard1.gguf> [shard2.gguf ...]");
+		exit(1);
+	}
+	var l_mp uint = 0; var l_sz uint = 0; var l_doff uint = 0; var alpha f32 = 32.0;
+	var l_ts TInfo[>..] = [];
+	let l_fd = open_gguf_ro(av[1], l_mp, l_sz, l_doff, alpha, l_ts);
+	if l_fd < 0 { print("failed to open lora: ", av[1]); exit(1); }
+	var pairs LoraPair[>..] = [];
+	for i in l_ts.len {
+		let nm = l_ts[i].name[..];
+		if !ends_with(nm, ".lora_a") { continue; }
+		let bnm = nm[..nm.len - 7];
+		let want_b = str(bnm, ".lora_b");
+		var bi = -1;
+		for j in l_ts.len { if l_ts[j].name[..] == want_b[..] { bi = j; break; } }
+		if bi < 0 { continue; }
+		let ta = l_ts[i]; let tb = l_ts[bi];
+		var lp = LoraPair{};
+		lp.base_name.append(bnm);
+		lp.in_dim = ta.ne0; lp.rank = ta.ne1; lp.out_dim = tb.ne1;
+		let na = lp.in_dim * lp.rank;
+		let nb = lp.rank * lp.out_dim;
+		lp.a.resize(na, 0.0); lp.b.resize(nb, 0.0);
+		let _ = dequant_to_f32(ta.ttype, l_mp + l_doff + ta.off, lp.a[..], na);
+		let _ = dequant_to_f32(tb.ttype, l_mp + l_doff + tb.off, lp.b[..], nb);
+		pairs.push(copy(lp));
+	}
+	c_munmap(l_mp, l_sz); c_close(l_fd);
+	print("loaded ", pairs.len, " LoRA weight pairs (alpha=", alpha, ") from ", av[1]);
+	flush_stdout();
+	var total_baked = 0;
+	var w_f32 f32[>..] = [];
+	var imat_ones f32[>..] = [];
+	var q_out byte[>..] = [];
+	for si in 2..av.len {
+		let spath = av[si];
+		var s_mp uint = 0; var s_sz uint = 0; var s_doff uint = 0; var dummy_a f32 = 0.0;
+		var s_ts TInfo[>..] = [];
+		let rfd = open_gguf_ro(spath, s_mp, s_sz, s_doff, dummy_a, s_ts);
+		if rfd < 0 { print("failed to open shard: ", spath); exit(1); }
+		var cpath byte[>..] = []; cpath.append(spath); cpath.push(0);
+		let wfd = c_open(ffi::ptr(cpath[..]), 2);
+		if wfd < 0 { print("failed to open rw: ", spath); exit(1); }
+		var shard_baked = 0;
+		for ti in s_ts.len {
+			let st = s_ts[ti];
+			var pi = -1;
+			for k in pairs.len { if pairs[k].base_name[..] == st.name[..] { pi = k; break; } }
+			if pi < 0 { continue; }
+			let lp = &pairs[pi];
+			if st.ne0 != lp.in_dim || st.ne1 != lp.out_dim || st.ne2 != 1 || st.ne3 != 1 {
+				print("shape mismatch on ", st.name[..], ": base=(", st.ne0, ",", st.ne1, ") lora=(", lp.in_dim, ",", lp.out_dim, ")");
+				exit(1);
+			}
+			let nel = st.ne0 * st.ne1;
+			w_f32.resize(nel, 0.0);
+			if !dequant_to_f32(st.ttype, s_mp + s_doff + st.off, w_f32[..], nel) {
+				print("unsupported dequant type ", st.ttype, " on ", st.name[..]);
+				exit(1);
+			}
+			let scale = alpha / (lp.rank as f32);
+			let in_d = lp.in_dim; let r_d = lp.rank; let out_d = lp.out_dim;
+			for j in out_d {
+				let b_off = j * r_d;
+				let w_off = j * in_d;
+				for r in r_d {
+					let sc = scale * lp.b[b_off + r];
+					let a_off = r * in_d;
+					for i in in_d { w_f32[w_off + i] += sc * lp.a[a_off + i]; }
+				}
+			}
+			q_out.resize(st.nbytes as int, 0);
+			let wp = ffi::ptr(bytes_of(w_f32[..]));
+			let qp = ffi::ptr(q_out[..]);
+			if st.ttype == 0 { ffi::write(qp, bytes_of(w_f32[..])); }
+			else if st.ttype == 1 { ggml_fp32_to_fp16_row(wp, qp, nel); }
+			else if st.ttype == 30 { ggml_fp32_to_bf16_row(wp, qp, nel); }
+			else {
+				ggml_quantize_init(st.ttype as i32);
+				imat_ones.clear();
+				imat_ones.resize(in_d, 1.0);
+				let imp = if ggml_quantize_requires_imatrix(st.ttype as i32) { ffi::ptr(bytes_of(imat_ones[..])) } else { 0 as uint };
+				let qsz = ggml_quantize_chunk(st.ttype as i32, wp, qp, 0, out_d, in_d, imp);
+				if qsz != st.nbytes { print("quantize size mismatch on ", st.name[..], ": got ", qsz, " expected ", st.nbytes); exit(1); }
+			}
+			if !pwrite_all(wfd, q_out[..], s_doff + st.off) { print("pwrite failed on ", st.name[..]); exit(1); }
+			shard_baked += 1;
+			total_baked += 1;
+		}
+		c_close(wfd);
+		c_munmap(s_mp, s_sz);
+		c_close(rfd);
+		print("shard ", spath, ": baked ", shard_baked, " tensors in-place");
+		flush_stdout();
+	}
+	print("DONE: baked ", total_baked, "/", pairs.len, " LoRA weight pairs into GGUF shards!");
+	if total_baked != pairs.len { exit(1); }
+}

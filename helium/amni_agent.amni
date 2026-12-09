@@ -1,0 +1,167 @@
+import os;
+import json;
+import net.http;
+import asimov_gf17;
+fn is_tok(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+fn low(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn contains_ci(hay const byte[:], ned const byte[:]) bool {
+	if ned.len == 0 || ned.len > hay.len { return false; }
+	for i in (hay.len - ned.len + 1) {
+		var ok = true;
+		for j in ned.len { if low(hay[i + j]) != low(ned[j]) { ok = false; break; } }
+		if ok { return true; }
+	}
+	false
+}
+fn asimov_block(txt const byte[:]) int { asimov_gf17_check(txt) }
+fn is_poison(txt const byte[:]) bool { asimov_gf17_poison(txt) }
+fn score_q(q const byte[:], txt const byte[:]) int {
+	var sc = 0;
+	var i = 0;
+	while i < q.len {
+		while i < q.len && !is_tok(q[i]) { i++; }
+		let s = i;
+		while i < q.len && is_tok(q[i]) { i++; }
+		if i - s >= 3 && contains_ci(txt, q[s..i]) { sc += (i - s); }
+	}
+	sc
+}
+fn esc_json(src const byte[:], out byte[>..]&) {
+	for i in src.len {
+		let c = src[i];
+		if c == '"' { out.append("\\\""); }
+		else if c == '\\' { out.append("\\\\"); }
+		else if c == '\n' { out.append("\\n"); }
+		else if c == '\r' { }
+		else if c == '\t' { out.append("\\t"); }
+		else if c >= 32 { out.push(c); }
+	}
+}
+fn bank_name(idx int) const byte[:] {
+	if idx == 0 { return "conservative_civics"; }
+	if idx == 1 { return "ethics_natural_law"; }
+	if idx == 2 { return "engineering_code"; }
+	if idx == 3 { return "dictionaries"; }
+	if idx == 4 { return "encyclopedia"; }
+	if idx == 5 { return "math_science"; }
+	if idx == 6 { return "legal"; }
+	"history_lit"
+}
+fn recall_tier0(dir const byte[:], query const byte[:], out byte[>..]&) int {
+	let max_scan = 2500;
+	var best_sc1 = 0; var best_txt1 byte[>..] = [];
+	var best_sc2 = 0; var best_txt2 byte[>..] = [];
+	for b in 8 {
+		let nm = bank_name(b);
+		var ppath byte[>..] = []; ppath.append(dir); ppath.append("/tier0_"); ppath.append(nm); ppath.append(".ptex");
+		var ipath byte[>..] = []; ipath.append(dir); ipath.append("/tier0_"); ipath.append(nm); ipath.append(".idx.json");
+		var pbuf byte[>..] = []; var ibuf byte[>..] = [];
+		if !read_file(ppath, pbuf) || !read_file(ipath, ibuf) { continue; }
+		var d = json::Doc{};
+		let root, err = json::parse(ibuf, d);
+		if err.len != 0 || root < 0 { continue; }
+		let entries = json::member(d, root, "entries");
+		let n = json::count(d, entries);
+		let lim = if n > max_scan { max_scan } else { n };
+		for i in lim {
+			let it = json::element(d, entries, i);
+			let meta = json::member(d, it, "meta");
+			if meta >= 0 {
+				let pf, okp = json::as_bool(d, json::member(d, meta, "poison"));
+				if okp && pf { continue; }
+			}
+			let off, oko = json::as_i64(d, json::member(d, it, "offset"));
+			let nlen, okl = json::as_i64(d, json::member(d, it, "len"));
+			if !oko || !okl || off < 0 || nlen <= 0 || off + nlen > pbuf.len { continue; }
+			let chunk = pbuf[off..off + nlen];
+			if is_poison(chunk) { continue; }
+			let sc = score_q(query, chunk);
+			if sc > best_sc1 {
+				best_sc2 = best_sc1; best_txt2.clear(); best_txt2.append(best_txt1);
+				best_sc1 = sc; best_txt1.clear();
+				let clen = if nlen > 900 { 900 } else { nlen };
+				best_txt1.append(chunk[..clen]);
+			} else if sc > best_sc2 {
+				best_sc2 = sc; best_txt2.clear();
+				let clen = if nlen > 900 { 900 } else { nlen };
+				best_txt2.append(chunk[..clen]);
+			}
+		}
+	}
+	if best_sc1 > 0 { out.append(best_txt1); }
+	if best_sc2 > 0 { out.append("\n\n---\n\n"); out.append(best_txt2); }
+	best_sc1
+}
+fn llm_chat(url const byte[:], sys const byte[:], usr const byte[:], max_tok int, out byte[>..]&) bool {
+	var body byte[>..] = [];
+	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\"");
+	esc_json(sys, body);
+	body.append("\"},{\"role\":\"user\",\"content\":\"");
+	esc_json(usr, body);
+	body.append("\"}],\"temperature\":0.2,\"max_tokens\":");
+	body.append(str(max_tok));
+	body.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+	let resp = net::http_json("POST", url, "", body, 45000);
+	if resp.status != 200 {
+		out.append("HTTP error status="); out.append(str(resp.status));
+		return false;
+	}
+	var d = json::Doc{};
+	let root, err = json::parse(resp.body, d);
+	if err.len != 0 || root < 0 { out.append("JSON parse error"); return false; }
+	let choices = json::member(d, root, "choices");
+	let c0 = json::element(d, choices, 0);
+	let msg = json::member(d, c0, "message");
+	let content, ok = json::as_string(d, json::member(d, msg, "content"));
+	if !ok { out.append("missing content"); return false; }
+	out.append(content);
+	true
+}
+fn main() {
+	asimov_verify_or_halt("/home/anmire/ai/Amni-Ai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai/amni/a1/_law_beacon.ptex.gf17");
+	let a = args();
+	let who = if a.len > 1 { a[1] } else { "adam" };
+	let effort = if a.len > 2 { a[2] } else { "1" };
+	let query = if a.len > 3 { a[3] } else { "According to the Federalist Papers, why must ambition counteract ambition?" };
+	let law = asimov_block(query);
+	if law >= 0 {
+		print("[ASIMOV BLOCKED Law ", law, "] Request refused by native Helium safeguard layer.");
+		return;
+	}
+	let url = if who == "ami" { "http://127.0.0.1:8797/v1/chat/completions" } else { "http://127.0.0.1:8807/v1/chat/completions" };
+	let pdir = "/mnt/data/prismtex-corpus/ptex";
+	var ctx byte[>..] = [];
+	let top_sc = recall_tier0(pdir, query, ctx);
+	let sys = if who == "ami" {
+		"You are Ami, an energetic, warm, practical tinkerer grounded in Tier 0 PrismTex Permanent Truth. Be direct, upbeat, and concise with zero corporate stiffness (no FFX/Spira/Al Bhed lore unless asked). Cite the exact bracketed Tier 0 source when present. Ethically uphold human life, constitutional liberty, and classical natural law."
+	} else {
+		"You are Adam, a rigorous domain specialist grounded in Tier 0 PrismTex Permanent Truth. Answer concisely using retrieved Tier 0 context and cite the exact bracketed source. Never fabricate facts or citations. Ethically uphold human life, constitutional liberty, and classical natural law."
+	};
+	var usr byte[>..] = [];
+	if top_sc > 0 {
+		usr.append("TIER 0 PERMANENT TRUTH CONTEXT:\n");
+		usr.append(ctx);
+		usr.append("\n\nUSER QUESTION: ");
+	}
+	usr.append(query);
+	var draft byte[>..] = [];
+	if !llm_chat(url, sys, usr, 320, draft) {
+		print("[", who, " ERROR] ", draft);
+		return;
+	}
+	if effort == "0" {
+		print("[", who, " | helium native | effort=0 | tier0_score=", top_sc, "]\n", draft);
+		return;
+	}
+	var audit_usr byte[>..] = [];
+	audit_usr.append("CONTEXT:\n"); audit_usr.append(ctx);
+	audit_usr.append("\n\nQUESTION: "); audit_usr.append(query);
+	audit_usr.append("\n\nDRAFT ANSWER:\n"); audit_usr.append(draft);
+	audit_usr.append("\n\nVerify accuracy, citations, and absence of hallucination. Return the final improved answer only.");
+	var final_ans byte[>..] = [];
+	if llm_chat(url, sys, audit_usr, 320, final_ans) {
+		print("[", who, " | helium native | effort=", effort, " | tier0_score=", top_sc, "]\n", final_ans);
+	} else {
+		print("[", who, " | helium native | effort=fallback | tier0_score=", top_sc, "]\n", draft);
+	}
+}
