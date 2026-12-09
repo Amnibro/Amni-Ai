@@ -2863,6 +2863,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			clean.clear(); clean.append(fixed);
 		}
 		if !game && looked_up(tools_log) { var named byte[>..] = []; ground::tickers(clean, hsrc, named); var tidy byte[>..] = []; ground::unlist(named, tidy); clean.clear(); clean.append(if trim(tidy).len > 0 { trim(tidy) } else { named[..] }); }
+		if !game { var deg byte[>..] = []; ground::celsius(clean, deg); clean.clear(); clean.append(deg); }
 		if dry && !game { clean.clear(); clean.append("I couldn't reach live search just now, so I've got nothing current on that. Ask me again in a bit and I'll pull it."); }
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
 		keep_links(clean, seen, out);

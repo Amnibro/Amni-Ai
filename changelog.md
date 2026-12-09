@@ -1,6 +1,7 @@
 ## 2026-12-08 FOLLOW-UP-GROUNDING: Adam searches follow-ups, sources his figures, and says when search is down
 - `helium/haven_angel.amni` + `helium/env/ground.gold`: a follow-up gets its own search query from the chat, long earlier answers are recapped so they are not copied back, percentages, prices and temperatures must trace to a source for the same name, pasted source lists and unknown tickers are removed, and an empty search is stated plainly.
 - `helium/env/kit.amni`: deep research reads up to 4 pages and puts the ones with the most figures first.
+- When DuckDuckGo gives nothing, `web_search` falls back to Google News headlines, and a Celsius figure beside a Fahrenheit one is computed.
 
 ## 2026-12-03 HERMES-HARNESS-HARDENING: Structured search, Amni-Scient & Haven KB routing, HTTP redirects/404 truth, trajectory rewind, and host-sandbox guards
 - `web_search_ddg` and `web_fetch` (`helium/haven_angel.amni`): structured DuckDuckGo Lite parser (`[N] Title — URL` + snippet), `<nav>`/`<footer>`/`<select>`/`<script>`/`<style>`/`<svg>` block skipping + entity decoding in `strip_html`, HTTP `301`/`302`/`303`/`307`/`308` redirect following (`http_fetch_follow`), and explicit `HTTP 404 Not Found` truth preserved past the `thin` filter (`17/17` `tools_selftest`).

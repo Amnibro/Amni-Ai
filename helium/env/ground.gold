@@ -161,6 +161,24 @@ fn unlist(reply const byte[:], out byte[>..]&) {
 		}
 	}
 }
+fn celsius(reply const byte[:], out byte[>..]&) {
+	var done = 0; var i = 0; let mark = "°F (";
+	while i < reply.len {
+		let r = at_of(reply[i..], mark); if r < 0 { break; }
+		var a = i + r; while a > 0 && reply[a - 1] == ' ' { a--; }
+		var b = a; while b > 0 && reply[b - 1] >= '0' && reply[b - 1] <= '9' { b--; }
+		let p = i + r + mark.len; var q = p; if q < reply.len && reply[q] == '-' { q++; }
+		while q < reply.len && reply[q] >= '0' && reply[q] <= '9' { q++; }
+		var u = q; while u < reply.len && reply[u] == ' ' { u++; }
+		if a > b && q > p && (b == 0 || reply[b - 1] != '.') && starts_with(reply[u..], "°C") {
+			let f = to_int(reply[b..a]) * (if b > 0 && reply[b - 1] == '-' { -1 } else { 1 });
+			let t = (f - 32) * 50 / 9;
+			out.append(reply[done..p]); format(out, (t + (if t >= 0 { 5 } else { -5 })) / 10); done = q;
+		}
+		i = p;
+	}
+	out.append(reply[done..]);
+}
 fn own_quote(speaker const byte[:], body const byte[:], hist const byte[:], out byte[>..]&, brief bool = false) {
 	let h = cut(body, 77); var e = 0; while e < h.len && h[e] != '\n' { e++; }
 	let head = h[..e];

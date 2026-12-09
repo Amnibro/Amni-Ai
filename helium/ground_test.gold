@@ -47,6 +47,8 @@ fn main() {
 	check::ok("a pasted excerpt label goes", ux == "AMD is the main rival.");
 	var bq byte[>..] = []; ground::own_quote("Amnibro", "Here's what's trending for buying right now:\n- NVIDIA", "Adam: Here's what's trending for buying right now:", bq, true);
 	check::ok("a follow-up quote carries no old text", bq == "(Amnibro is replying to your last answer.)\n");
+	var cx byte[>..] = []; ground::celsius("38°F (-4°C) now, high 45 °F (7 °C), low -4°F (9°C).", cx);
+	check::ok("celsius follows fahrenheit", cx == "38°F (3°C) now, high 45 °F (7 °C), low -4°F (-20°C).");
 	check::done("ground");
 }
 ```

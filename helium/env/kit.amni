@@ -406,13 +406,18 @@ fn parse_rss_items(xml const byte[:], max_items int, out byte[>..]&) int {
 			format(out, "• ", trim(ttl[..]));
 			if trim(pub[..]).len > 0 { format(out, " (", cut(trim(pub[..]), 25), ")"); }
 			out.push('\n');
-			if trim(dsc[..]).len > 15 && !contains_ci(dsc[..], trim(ttl[..])[..min(trim(ttl[..]).len, 28)]) {
+			if trim(dsc[..]).len > 15 && !starts_with(trim(dsc[..]), "<a ") && !starts_with(trim(dsc[..]), "&lt;a ") && !contains_ci(dsc[..], trim(ttl[..])[..min(trim(ttl[..]).len, 28)]) {
 				format(out, "  ", cut(trim(dsc[..]), 175), "\n");
 			}
 		}
 		pos = s + e_rel + 7;
 	}
 	cnt
+}
+fn news_search(q const byte[:], ua const byte[:], out byte[>..]&) {
+	var gurl byte[>..] = []; gurl.append("https://news.google.com/rss/search?q="); url_enc(cut(q, 120), gurl); gurl.append("&hl=en-US&gl=US&ceid=US:en");
+	let gn = http_fetch_follow(gurl[..], ua, 7000);
+	if gn.status == 200 && gn.body.len > 0 { out.append("LIVE NEWS HEADLINES:\n"); let _ = parse_rss_items(gn.body, 8, out); }
 }
 fn web_search_ddg(q const byte[:], out byte[>..]&) bool {
 	let ua = "User-Agent: Mozilla/5.0 (X11; Linux x86_64) Amni-AI-Helium/1.0\r\n";
@@ -432,17 +437,7 @@ fn web_search_ddg(q const byte[:], out byte[>..]&) bool {
 				out.append("LIVE TOP HEADLINES (Google News RSS):\n");
 				let _ = parse_rss_items(gn.body, 7, out);
 			}
-		} else {
-			var gurl byte[>..] = [];
-			gurl.append("https://news.google.com/rss/search?q=");
-			url_enc(cut(tq, 120), gurl);
-			gurl.append("&hl=en-US&gl=US&ceid=US:en");
-			let gn2 = http_fetch_follow(gurl[..], ua, 7000);
-			if gn2.status == 200 && gn2.body.len > 0 {
-				out.append("LIVE NEWS HEADLINES:\n");
-				let _ = parse_rss_items(gn2.body, 8, out);
-			}
-		}
+		} else { news_search(tq, ua, out); }
 		if out.len > 80 { return true; }
 	}
 	var url byte[>..] = [];
@@ -450,8 +445,7 @@ fn web_search_ddg(q const byte[:], out byte[>..]&) bool {
 	let qlim = if q.len > 140 { 140 } else { q.len };
 	url_enc(q[..qlim], url);
 	let res = net::http_fetch("GET", url, ua, "", 10000);
-	if res.status != 200 || res.body.len == 0 { return out.len > 57; }
-	if parse_ddg_lite(res.body, out) == 0 { strip_html(res.body, out, 1177); }
+	if res.status != 200 || res.body.len == 0 || parse_ddg_lite(res.body, out) == 0 { news_search(tq, ua, out); }
 	out.len > 57
 }
 fn clean_fact_query(raw const byte[:], out byte[>..]&) {
