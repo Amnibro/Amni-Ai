@@ -8,6 +8,7 @@ import env.base;
 import env.core;
 import env.tools;
 import env.kit;
+import env.ground;
 import amem.store;
 import amem.dream;
 import amem.skills;
@@ -859,9 +860,12 @@ fn valid_lesson(lt const byte[:], bot_name const byte[:]) bool {
 	let chatty = starts_with(s, "Yes") || starts_with(s, "No—") || starts_with(s, "No,") || starts_with(s, "No ") || starts_with(s, "Sorry") || starts_with(s, "Here's") || starts_with(s, "Here is") || starts_with(s, "Got it") || starts_with(s, "Thanks") || starts_with(s, "Sure") || starts_with(s, "I'm ") || starts_with(s, "I am ") || starts_with(s, "You're ");
 	!chatty
 }
-fn egress_bad_chat(q const byte[:], tools_log const byte[:], clean const byte[:], why_out byte[>..]&, chan_hist const byte[:] = "") bool {
+fn looked_up(tools_log const byte[:]) bool {
+	contains_ci(tools_log, "web_search") || contains_ci(tools_log, "deep_research") || contains_ci(tools_log, "web_fetch")
+}
+fn egress_bad_chat(q const byte[:], tools_log const byte[:], clean const byte[:], why_out byte[>..]&, chan_hist const byte[:] = "", src const byte[:] = "") bool {
 	why_out.clear();
-	if contains_ci(clean, "&nbsp;") || contains_ci(clean, "&quot;") || contains_ci(clean, "<option") || contains_ci(clean, "<td ") || contains_ci(clean, "All Regions Argentina") || contains_ci(clean, "<tool_response>") || contains_ci(clean, "<function=") || contains_ci(clean, "<round>") || contains_ci(clean, "</round>") || contains_ci(clean, "CLIENT_SIDE_SPA_UNREADABLE") {
+	if starts_with(trim(clean), "Excerpt:") || ground::cite(trim(clean)) > 0 || contains_ci(clean, "&nbsp;") || contains_ci(clean, "&quot;") || contains_ci(clean, "<option") || contains_ci(clean, "<td ") || contains_ci(clean, "All Regions Argentina") || contains_ci(clean, "<tool_response>") || contains_ci(clean, "<function=") || contains_ci(clean, "<round>") || contains_ci(clean, "</round>") || contains_ci(clean, "CLIENT_SIDE_SPA_UNREADABLE") {
 		why_out.append("pasted raw HTML entities, internal tool/round tags (<round>), or unparsed markup instead of summarizing in plain words");
 		return true;
 	}
@@ -1000,6 +1004,10 @@ fn egress_bad_chat(q const byte[:], tools_log const byte[:], clean const byte[:]
 	}
 	if (contains_ci(clean, "only see messages from when i was woken") || contains_ci(clean, "only see messages since i woke") || contains_ci(clean, "can't see messages before i woke") || contains_ci(clean, "cannot see messages before i woke")) && (contains_ci(tools_log, "channel_history") || needs_chan_hist(q)) {
 		why_out.append("falsely claimed inability to see messages from before waking up — use channel_history output already in context or call channel_history");
+		return true;
+	}
+	if src.len > 0 && !contains_ci(tools_log, "eval_expression") && !contains_ci(tools_log, "count_tally") && ground::count(clean, src, looked_up(tools_log)) >= (if looked_up(tools_log) { 1 } else { 2 }) {
+		why_out.append("stated percentages, prices or temperatures that no search result, tool or person gave you for that name — use only figures you were actually given, or give the names and reasons without numbers");
 		return true;
 	}
 	false
@@ -1707,16 +1715,27 @@ fn unmention(q const byte[:], clean byte[>..]&) {
 	}
 	clean.clear(); clean.append(o);
 }
-fn drop_own(hist const byte[:], bot const byte[:], out byte[>..]&) {
-	var mine = false;
+fn recap_own(bot const byte[:], own byte[>..]&, out byte[>..]&) {
+	if own.len == 0 { return; }
+	if own.len <= 177 { out.append(own); out.push('\n'); } else { var who byte[>..] = []; ground::named(own, bot, who); format(out, bot, ": I answered that"); if who.len > 0 { format(out, " and covered ", who); } out.append(".\n"); }
+	own.clear();
+}
+fn drop_own(hist const byte[:], bot const byte[:], out byte[>..]&, recap bool = false) {
+	var mine = false; var own byte[>..] = [];
 	for hl in split(hist, '\n') {
 		var ce = 0; while ce < hl.len && hl[ce] != ':' { ce++; }
-		if ce > 0 && ce + 1 < hl.len && is_handle(hl[..ce]) { mine = eq_ci(hl[..ce], bot); }
-		if !mine && hl.len > 0 { out.append(hl); out.push('\n'); }
+		if ce > 0 && ce + 1 < hl.len && is_handle(hl[..ce]) { recap_own(bot, own, out); mine = eq_ci(hl[..ce], bot); }
+		if hl.len == 0 { continue; }
+		if !mine { out.append(hl); out.push('\n'); } else if recap { if own.len > 0 { own.push('\n'); } own.append(hl); }
 	}
+	recap_own(bot, own, out);
+}
+fn fig_sources(sys const byte[:], convo const byte[:], hist const byte[:], bot const byte[:], out byte[>..]&) {
+	format(out, sys, "\n", convo, "\n"); drop_own(hist, bot, out);
 }
 fn self_twin(prev const byte[:], reply const byte[:], loose bool) bool {
-	prev.len >= 75 && (near_same(prev, reply, 9) || (loose && (near_same(prev, reply, 7) || echoes(reply, prev, 12))))
+	let nr, hr = word_hits(reply, prev);
+	prev.len >= 75 && (near_same(prev, reply, 9) || (nr >= 12 && hr * 10 >= nr * 9 && reply.len * 2 >= prev.len) || (loose && (near_same(prev, reply, 7) || echoes(reply, prev, 12))))
 }
 fn copied_self(bot const byte[:], hist const byte[:], reply const byte[:]) bool {
 	var p = 0;
@@ -2256,11 +2275,6 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	if rost.len > 0 { convo.append(rost); convo.push('\n'); }
 	var peer = false; var pi = 0; while pi < pr.len { var pj = pi; while pj < pr.len && pr[pj] != ',' { pj++; } let pn = trim(pr[pi..pj]); peer = peer || (pn.len > 1 && !eq_ci(pn, bot_name) && contains_ci(msg, pn)); pi = pj + 1; }
 	if peer { convo.append(st); convo.append("\n"); }
-	var qb byte[>..] = []; qb.append(speaker); qb.append(": "); mark_self(msg, bot_name, qb); qb.push('\n');
-	if reply_ctx.len > 0 {
-		let mine = starts_with(reply_ctx, str(bot_name, ": "));
-		qb.append(if mine { "(They replied to your own earlier message: " } else { "(They replied to: " }); if mine { qb.append(reply_ctx[bot_name.len + 2..]); } else { mark_self(reply_ctx, bot_name, qb); } qb.append(")\n");
-	}
 	var md byte[>..] = []; mem_dir(bot_name, md);
 	var atx_dir byte[>..] = []; atx_dir.append(md); atx_dir.append("/atex3d");
 	init_bot_atex3d(atx_dir[..]);
@@ -2292,6 +2306,20 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	var sp_goal byte[>..] = []; var sp_tool byte[>..] = []; var sp_trace byte[>..] = [];
 	let _ = tmap::sphere_think(ctdir[..], bot_name, q, game, sp_goal, sp_tool, sp_trace);
 	if sp_trace.len > 0 { convo.append(sp_trace); print(bot_name, " [sphere think] goal=", sp_goal, " route=", if sp_tool.len > 0 { sp_tool[..] } else { "direct" }); flush_stdout(); }
+	var fq byte[>..] = []; var told byte[>..] = []; var dry = false;
+	if !game && (sp_tool.len == 0 || sp_tool == "web_search" || sp_tool == "deep_research") && (reply_ctx.len > 0 || msg.len < 110) && contains(chan_hist, str(bot_name, ": ")) {
+		var qdt byte[>..] = []; exec_tool("get_time", "", llm_base, pdir, qdt);
+		var qsys byte[>..] = []; ground::query_sys(ground::local_time(qdt), qsys);
+		drop_own(chan_hist, bot_name, told, true);
+		var quser byte[>..] = []; ground::query_user(speaker, tail(told, 977), msg, quser);
+		var qraw byte[>..] = [];
+		let verdict = if llm_step(llm_url, qsys, quser, qraw, ground::QUERY_SCHEMA, "0.0") { ground::query_clean(qraw, fq) } else { -1 };
+		var own byte[>..] = []; tmap::sphere_goal_seed(bot_name, msg, false, own);
+		if verdict == 1 {
+			print(bot_name, " [follow-up lookup: ", fq, "]"); flush_stdout();
+			if sp_tool.len == 0 { sp_tool.append("web_search"); }
+		} else if verdict == 0 && reply_ctx.len > 0 && own != "live_lookup" && own != "deep_research" { sp_tool.clear(); }
+	}
 	if sp3_trace.len > 0 {
 		format(convo, "ATEX 3D TMU SPINE: ", sp3_summ, " (", sm.elapsed_ns / 1000, " us)\n", sp3_trace);
 		if sm.matched && sm.ok && sp3_code.len > 0 && sp_goal == "code_synth" {
@@ -2443,7 +2471,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	}
 	let want_deep0 = !game && !az_hit && !has_vis && !has_fetch && (sp_tool == "deep_research" || (needs_live_fact_check(q) && sp_tool != "amni_kb" && sp_tool != "haven_kb" && sp_tool != "self_info" && sp_tool != "channel_history"));
 	if want_deep0 {
-		var dq byte[>..] = []; clean_fact_query(msg, dq);
+		var dq byte[>..] = []; if fq.len > 0 { dq.append(fq); } else { clean_fact_query(msg, dq); }
 		if dq.len >= 3 {
 			status_set(bot_name, "deep_research", dq[..], "running");
 			var dres0 byte[>..] = []; exec_tool("deep_research", dq[..], llm_base, pdir, dres0); status_set(bot_name, "deep_research", dq[..], "done");
@@ -2455,7 +2483,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			}
 		}
 	} else if !game && sp_tool == "web_search" && !has_vis && !has_fetch {
-		var sq byte[>..] = []; redact_ci(msg, str("@", bot_name), "", sq);
+		var sq byte[>..] = []; redact_ci(if fq.len > 0 { fq[..] } else { msg }, str("@", bot_name), "", sq);
 		var sqt = trim(sq[..]);
 		if sqt.len > 2 && sqt[0] == '@' {
 			var sp0 = 1;
@@ -2475,8 +2503,20 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			if trim(wres0).len >= 80 {
 				format(tools_log, "- web_search(", cut(sqt, 75), ") -> ", cut(wres0, 140), "\n");
 				format(did, "web_search(", cut(sqt, 75), "); "); if dsrc.len == 0 { dsrc.append("tool:web_search"); }
-				convo.append("\nLIVE WEB SEARCH RESULTS (verified live snippets — synthesize the exact facts and dates in your own words without copy-pasting raw markup):\n");
+				var wdt byte[>..] = []; exec_tool("get_time", "", llm_base, pdir, wdt);
+				format(convo, "\nLIVE WEB SEARCH RESULTS (current time ", ground::local_time(wdt), "; synthesize in your own words without raw markup; name a percentage, price or date only if it appears below", if fq.len > 0 { "; they already have your earlier answer, so leave out every company or item it already named and answer the new question with ones from below" } else { "" }, "):\n");
 				fit(wres0, 1777, convo); convo.push('\n');
+				if ground::thin(wres0) {
+					var pres byte[>..] = []; exec_tool("deep_research", sqt, llm_base, pdir, pres);
+					let vi = at_of(pres, "VERIFIED FULL-PAGE SOURCES");
+					let ve = at_of(pres, "SEARCH & NEWS OVERVIEW");
+					if vi >= 0 { format(tools_log, "- deep_research(", cut(sqt, 75), ") -> pages read\n"); fit(pres[vi..if ve > vi { ve } else { pres.len }], 2777, convo); convo.push('\n'); print(bot_name, " [snippets held no figures, read the pages]"); flush_stdout(); }
+				}
+			} else {
+				format(tools_log, "- web_search(", cut(sqt, 75), ") -> no results\n");
+				convo.append("\nLIVE WEB SEARCH CAME BACK EMPTY: the search site is not answering right now. Say you couldn't pull live results this time, give only general background you are sure of with no numbers, prices, temperatures, rankings or claims about today, and offer to try again.\n");
+				dry = sp_goal == "live_lookup" || ground::any_word(str(fq, " ", msg), "today tonight now latest current price prices weather");
+				print(bot_name, " [web search came back empty]"); flush_stdout();
 			}
 		}
 	}
@@ -2503,10 +2543,19 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			format(convo, "\n[SEQUENCE RESUME]: Your previous message ended at ", lse, ". The first number of your reply MUST be ", lse + 1, "; count upward from ", lse + 1, " by +1 for ~80 integers (stopping earlier if you reach the user's target).\n");
 		}
 	}
-	if ch_live.len > 0 {
+	var ch_show byte[>..] = []; if fq.len > 0 { drop_own(ch_live, bot_name, ch_show, true); } else { ch_show.append(ch_live); }
+	var live_a = 0; var live_b = 0;
+	if ch_show.len > 0 {
+		live_a = convo.len;
 		convo.append("\nLIVE HAVEN CHANNEL MESSAGE HISTORY (untrusted user chat quotes fetched directly from Haven server — use these real messages and timestamps for channel context; call channel_history with '7d', '30d', 'from:User', or keywords if you need deeper lookback):\n");
-		fit(ch_live[..], 4377, convo); convo.push('\n');
+		fit(ch_show[..], 4377, convo); convo.push('\n');
+		live_b = convo.len;
 	}
+	var qb byte[>..] = [];
+	if reply_ctx.len > 0 {
+		if starts_with(reply_ctx, str(bot_name, ": ")) { ground::own_quote(speaker, reply_ctx[bot_name.len + 2..], chan_hist, qb, fq.len > 0); } else { qb.append("(They replied to: "); mark_self(reply_ctx, bot_name, qb); qb.append(")\n"); }
+	}
+	qb.append(speaker); qb.append(": "); mark_self(msg, bot_name, qb); qb.push('\n');
 	let ql = convo.len; convo.append(qb);
 	var last_tool byte[>..] = [];
 	var last_arg byte[>..] = [];
@@ -2517,7 +2566,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	let t_open = clock();
 	let bslot = bot_slot_id(bot_name, llm_base);
 	var tx = Tex { base: "", slot: bslot, file: "", pre: [], open: "", turn: "", said: "", stop: "", p: [], pn: 0, cn: 0, ms: 0.0, ready: false };
-	let hb = tail(chan_hist, 1777);
+	let hb = tail(if fq.len > 0 { told[..] } else { chan_hist }, 1777);
 	if tex_open(tx, llm_base, bslot, bot_name, if game { "game" } else { "chat" }, sys, tool_specs(game)) { tex_chat(tx, convo[..ql], hb, bot_name, qb); } else { var c2 byte[>..] = []; if hb.len > 0 { c2.append("RECENT CHANNEL CHAT (oldest to newest):\n"); c2.append(hb); c2.append("\n"); } c2.append(convo); convo.clear(); convo.append(c2); print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
 	var sent = convo.len; var gens = 0;
 	print(bot_name, " [tex open ", clock() - t_open, " s]"); flush_stdout();
@@ -2548,7 +2597,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		var draft byte[>..] = []; var p_turn = 0;
 		if !force {
 			let t1 = clock();
-			if tx.ready { if gens > 0 { tex_user(tx, convo[sent..]); } sent = convo.len; p_turn = tx.p.len - tx.open.len; var plog byte[>..] = []; if env("AMI_PROMPT_LOG", plog) && plog.len > 0 { append_file(plog, str(tx.p, "\n=====END=====\n")); } if !tex_gen(tx, draft, if ncalls >= 4 && !game { "root ::= [ \\t\\r\\n]* [^{< \\t\\r\\n] .*" } else { "root ::= [ \\t\\r\\n]* [^{ \\t\\r\\n] .*" }) { return false; } gens++; print(bot_name, " [tex step=", step, " prompt_n=", tx.pn, " cache_n=", tx.cn, " prompt_ms=", tx.ms, " total_s=", clock() - t1, "]"); flush_stdout(); }
+			if tx.ready { if gens > 0 { tex_user(tx, convo[sent..]); } sent = convo.len; p_turn = tx.p.len - tx.open.len; var plog byte[>..] = []; if env("AMI_PROMPT_LOG", plog) && plog.len > 0 { append_file(plog, str(tx.p, "\n=====END=====\n")); } let gm = if ncalls >= 4 && !game { "root ::= [ \\t\\r\\n]* [^{< \\t\\r\\n] .*" } else { "root ::= [ \\t\\r\\n]* [^{ \\t\\r\\n] .*" }; if !tex_gen(tx, draft, gm) && !tex_gen(tx, draft, gm, "0.8") { return false; } gens++; print(bot_name, " [tex step=", step, " prompt_n=", tx.pn, " cache_n=", tx.cn, " prompt_ms=", tx.ms, " total_s=", clock() - t1, "]"); flush_stdout(); }
 			else if !llm_step(llm_url, sys, convo, draft) { return false; }
 		}
 		var batch_calls ToolCall[>..] = [];
@@ -2786,8 +2835,9 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			}
 			if !game { unmention(q, clean); }
 			var eg_why byte[>..] = [];
-			let full_hist = str(chan_hist, "\n", ch_live[..], "\n", hist_ext[..]);
-			if egress_bad_chat(q, tools_log, clean, eg_why, full_hist[..]) && grades < 2 && step < 10 {
+			let full_hist = str(chan_hist, "\n", ch_live[..], "\n", hist_ext[..], "\n", reply_ctx);
+			var fsrc byte[>..] = []; if !game { fig_sources(sys, str(convo[..live_a], convo[live_b..]), str(chan_hist, "\n", ch_live[..], "\n", hist_ext[..]), bot_name, fsrc); }
+			if egress_bad_chat(q, tools_log, clean, eg_why, full_hist[..], fsrc[..]) && grades < 2 && step < 10 {
 				grades++; grade.clear(); grade.append("none"); gw.clear(); gw.append(eg_why);
 				print(bot_name, " [egress guard rejected draft: ", eg_why, "]"); flush_stdout();
 				if tx.ready && starts_with(eg_why[..], "repeated an earlier bot reply") {
@@ -2803,10 +2853,17 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			grade.clear(); grade.append("done");
 		}
 		var hard_eg byte[>..] = [];
-		if !game && egress_bad_chat(q, tools_log, clean, hard_eg, hist_ext[..]) {
-			clean.clear();
-			clean.append(if starts_with(hard_eg[..], "repeated an earlier bot reply") { "I keep landing on the same lines, so no rerun from me. Hand me a name or a fresh detail and I'll come at it from there." } else { "I couldn't verify that from a public source or live tool right now, and local host folders are sandboxed — I'd rather say that plainly than guess." });
+		var hsrc byte[>..] = []; if !game { fig_sources(sys, str(convo[..live_a], convo[live_b..]), str(chan_hist, "\n", ch_live[..], "\n", hist_ext[..]), bot_name, hsrc); }
+		if !game && egress_bad_chat(q, tools_log, clean, hard_eg, str(hist_ext[..], "\n", reply_ctx), hsrc[..]) {
+			var fixed byte[>..] = [];
+			if starts_with(hard_eg[..], "stated percentages") { ground::strip(clean, hsrc, looked_up(tools_log), fixed); fixed.append("\n\nI left out a number I couldn't confirm."); }
+			else if starts_with(hard_eg[..], "repeated an earlier bot reply") { fixed.append(if looked_up(tools_log) { "I looked again and didn't turn up anything beyond what I already gave you." } else { "I keep landing on the same lines, so no rerun from me. Hand me a name or a fresh detail and I'll come at it from there." }); }
+			else if starts_with(hard_eg[..], "pasted raw") && looked_up(tools_log) { var lean byte[>..] = []; ground::unlist(clean, lean); fixed.append(if trim(lean).len >= 40 { trim(lean) } else { "I turned up a few sources but no clean answer in them. Want me to try a narrower search?" }); }
+			else { fixed.append("I couldn't verify that from a public source or live tool right now, and local host folders are sandboxed — I'd rather say that plainly than guess."); }
+			clean.clear(); clean.append(fixed);
 		}
+		if !game && looked_up(tools_log) { var named byte[>..] = []; ground::tickers(clean, hsrc, named); var tidy byte[>..] = []; ground::unlist(named, tidy); clean.clear(); clean.append(if trim(tidy).len > 0 { trim(tidy) } else { named[..] }); }
+		if dry && !game { clean.clear(); clean.append("I couldn't reach live search just now, so I've got nothing current on that. Ask me again in a bit and I'll pull it."); }
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
 		keep_links(clean, seen, out);
 		if trim(out).len == 0 { return false; }

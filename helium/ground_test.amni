@@ -1,0 +1,47 @@
+import env.ground;
+import amem.check;
+fn clean_q(raw const byte[:]) byte[>..] { var o byte[>..] = []; let code = ground::query_clean(raw, o); format(o, "|", code); o }
+fn stripped(r const byte[:], s const byte[:]) byte[>..] { var o byte[>..] = []; ground::strip(r, s, true, o); o }
+fn listed(r const byte[:], s const byte[:]) byte[>..] { var o byte[>..] = []; ground::tickers(r, s, o); o }
+fn main() {
+	let table = "    1 NVDA NVIDIA 24,527 3.14T -0.77% 208,742,790 2 MU Micron 754.90B -1.91% price $183.20";
+	check::ok("invented percent is caught", ground::count("NVDA surged ~50% on demand", table, true) == 1);
+	check::ok("rounded percent passes", ground::count("NVDA slipped 0.8% and MU fell 2%", table, true) == 0);
+	check::ok("percent needs a percent source", ground::count("up 24%", "24 items", true) == 1);
+	check::ok("price from table passes", ground::count("trading near $183", table, true) == 0);
+	check::ok("invented price is caught", ground::count("broke out to $180+.", "no figures here", true) == 1);
+	check::ok("figures of speech pass", ground::count("100% agree, 110% in", "", true) == 0);
+	check::ok("code fences pass", ground::count("```\nx = 50% y\n```", "", true) == 0);
+	check::ok("model numbers are not money", ground::count("the H100 and RTX 5090 ship", "", true) == 0);
+	let quotes = "    SPCX $135.13 +5.4% +$6.93 AAPL $354.05 +1.3% +$4.59 GOOG $280.06 -1.4% -$3.92 NVDA $129.86 -0.8% -$1.01";
+	check::ok("another ticker's number is not yours", ground::count("Alphabet (GOOGL) moved up ~5% on cloud demand.", quotes, true) == 1);
+	check::ok("wrong direction is caught", ground::count("Alphabet (GOOGL) rose 1.4% today.", quotes, true) == 1);
+	check::ok("right ticker and direction pass", ground::count("Alphabet (GOOGL) fell 1.4% and Apple (AAPL) rose 1.3%.", quotes, true) == 0);
+	check::ok("local time only", ground::local_time("UTC: 2026-12-09 02:20 UTC | Local: 2026-12-08 21:20 EST") == "2026-12-08 21:20 EST");
+	check::ok("strip drops the move with its number", stripped("Broadcom popped ~15% on AI chips.", "") == "Broadcom on AI chips.");
+	check::ok("strip drops the connector", stripped("It broke out to $180+.", "") == "It broke out.");
+	check::ok("strip keeps backed figures", stripped("NVDA fell 0.77%\nTSLA jumped by 30%.", table) == "NVDA fell 0.77%\nTSLA.");
+	check::ok("blurbs are thin", ground::thin("[1] Trending — http://x\n    A list of the most popular stocks today.\n    a $0.20 stock vs a $200 stock\n"));
+	check::ok("data snippets are not thin", !ground::thin("[1] Weather\n    High 30°F, low 22°F, 40% chance of snow.\n"));
+	check::ok("query read from json", clean_q("{\"search\":true,\"query\":\"companies supplying AI chip makers\"}") == "companies supplying AI chip makers|1");
+	check::ok("banter needs no search", clean_q("{\"search\":false,\"query\":\"thanks adam\"}") == "|0");
+	check::ok("junk is not a decision", clean_q("Sure, here's what else is trending") == "|-1");
+	var q byte[>..] = []; ground::own_quote("Amnibro", "Here's what's trending for buying right now:\n- NVDA ~50%", "Adam: Here's what's trending for buying right now:\n- NVDA ~50%\n", q);
+	check::ok("own quote keeps only the opener", contains(q, "starts \"Here's what's trending") && !contains(q, "50%"));
+	check::ok("invented temperature is caught", ground::count("Sunny with a high of 31°F (-1°C).", "38 ° Wed 45 ° Thu", true) == 1);
+	check::ok("sourced temperature and its conversion pass", ground::count("High near 45°F (7°C).", "38 ° Wed 45 ° Thu", true) == 0);
+	check::ok("recipe temperatures are left alone", ground::count("Bake at 350°F then 400°F.", "", false) == 0);
+	check::ok("temperature is stripped whole", stripped("Sunny with a high near 31°F (-1°C) today.", "") == "Sunny with today.");
+	check::ok("made-up ticker is dropped", listed("TSMC (TSN) and Micron (MU) make GPU (GPU) parts", "TSMC and MU") == "TSMC and Micron (MU) make GPU (GPU) parts");
+	var nm byte[>..] = []; ground::named("Adam: Here's what's trending:\n- NVIDIA (NVDA) surged.\n- Tesla (TSLA) jumped, NVIDIA too.\n", "Adam", nm);
+	check::ok("earlier names are listed once without tickers", nm == "NVIDIA, Tesla");
+	var ul byte[>..] = []; ground::unlist("[1] Top AI List — https://example.com/a\n[2] Another — https://example.com/b\n\nHere's the list from [1]: SK Hynix [1][6].\n[3] Micron sells memory [2].\nSources: [1], [2].", ul);
+	check::ok("pasted source lists and citation marks go", trim(ul) == "Here's the list: SK Hynix.\nMicron sells memory.");
+	var uk byte[>..] = []; ground::unlist("Use a[1] here.\n```\nx = y [1]\n```", uk);
+	check::ok("code stays as written", uk == "Use a[1] here.\n```\nx = y [1]\n```");
+	var ux byte[>..] = []; ground::unlist("Excerpt: ... AMD is the main rival.", ux);
+	check::ok("a pasted excerpt label goes", ux == "AMD is the main rival.");
+	var bq byte[>..] = []; ground::own_quote("Amnibro", "Here's what's trending for buying right now:\n- NVIDIA", "Adam: Here's what's trending for buying right now:", bq, true);
+	check::ok("a follow-up quote carries no old text", bq == "(Amnibro is replying to your last answer.)\n");
+	check::done("ground");
+}

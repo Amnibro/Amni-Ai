@@ -1,0 +1,192 @@
+use amni-ai
+into env/ground.amni
+
+```amni
+import json;
+import .base;
+namespace ground;
+struct Fig { v int, d int, a int, b int, pct bool, money bool, deg bool }
+fn digit(c byte) bool { c >= '0' && c <= '9' }
+fn alnum(c byte) bool { digit(c) || (low(c) >= 'a' && low(c) <= 'z') }
+fn scan(s const byte[:], out Fig[>..]&) {
+	var i = 0; var fence = false;
+	while i < s.len {
+		if starts_with(s[i..], "```") { fence = !fence; i += 3; continue; }
+		if fence || !digit(s[i]) || (i > 0 && alnum(s[i - 1])) { i++; continue; }
+		var whole = 0; var frac = 0; var d = 0; var j = i;
+		while j < s.len && (digit(s[j]) || (s[j] == ',' && j + 1 < s.len && digit(s[j + 1]))) { if s[j] != ',' && whole < 10000000000 { whole = whole * 10 + (s[j] - '0') as int; } j++; }
+		if j + 1 < s.len && s[j] == '.' && digit(s[j + 1]) { j++; while j < s.len && digit(s[j]) { if d < 7 { frac = frac * 10 + (s[j] - '0') as int; d++; } j++; } }
+		var scale = 10000000; for _ in d { scale /= 10; }
+		let rest = s[j..];
+		out.push(Fig { v: whole * 10000000 + frac * scale, d: d, a: i, b: j, pct: starts_with(rest, "%") || starts_with(rest, " percent") || starts_with(rest, " per cent"), money: i > 0 && s[i - 1] == '$', deg: starts_with(rest, "°") || starts_with(rest, " °") });
+		i = j;
+	}
+}
+fn near(r Fig, s Fig) bool {
+	var tol = 5000000; for _ in r.d { tol /= 10; }
+	(if r.v > s.v { r.v - s.v } else { s.v - r.v }) <= tol
+}
+fn letter(c byte) bool { low(c) >= 'a' && low(c) <= 'z' }
+fn word_at(s const byte[:], w const byte[:], fold bool) bool {
+	if w.len == 0 || w.len > s.len { return false; }
+	for i in (s.len - w.len + 1) {
+		if (if fold { eq_ci(s[i..i + w.len], w) } else { s[i..i + w.len] == w }) && (i == 0 || !letter(s[i - 1])) && (i + w.len == s.len || !letter(s[i + w.len])) { return true; }
+	}
+	false
+}
+fn any_word(s const byte[:], list const byte[:]) bool {
+	for w in split(list, ' ') { if word_at(s, w, true) { return true; } }
+	false
+}
+let UP_WORDS = "up rose rises jumped gained gains climbed surged rallied popped higher soared";
+let DOWN_WORDS = "down fell falls dropped slid slipped sank lower declined tumbled plunged shed";
+let PLAIN_CAPS = "A I AI The These This That Those It Its They We You In On At As For And But Or So Also Today Stock Stocks Share Shares Price Prices Market Markets Up Down Here There Overall Meanwhile However Right Now With Per Both Plus Even Just GPU GPUs CPU CPUs ETF ETFs CEO US USA";
+fn names(line const byte[:], out const byte[:][>..]&) {
+	var i = 0;
+	while i < line.len {
+		if !letter(line[i]) { i++; continue; }
+		var j = i; while j < line.len && (letter(line[j]) || line[j] == '&') { j++; }
+		let w = line[i..j];
+		if w.len >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !word_at(PLAIN_CAPS, w, false) { out.push(w); }
+		i = j;
+	}
+}
+fn backed_at(f Fig, k Fig, src const byte[:], who const byte[:][>..]&, up bool, down bool) bool {
+	var lo = if k.a > 140 { k.a - 140 } else { 0 };
+	for i in lo..k.a { if src[i] == '%' { lo = i + 1; } }
+	var hi = k.b; while hi < src.len && hi < k.b + 27 && !digit(src[hi]) { hi++; }
+	var named = who.len == 0;
+	for w in who {
+		for win in [src[lo..k.a], src[k.b..hi]] { named = named || word_at(win, w, true) || (w.len >= 4 && w[w.len - 1] >= 'A' && w[w.len - 1] <= 'Z' && word_at(win, w[..w.len - 1], false)); }
+	}
+	let sign = if k.a > 1 && src[k.a - 1] == '$' { src[k.a - 2] } else if k.a > 0 { src[k.a - 1] } else { ' ' };
+	named && !(f.pct && ((sign == '-' && up && !down) || (sign == '+' && down && !up)))
+}
+fn unbacked(reply const byte[:], src const byte[:], looked bool, out Fig[>..]&) {
+	var said Fig[>..] = []; scan(reply, said);
+	var known Fig[>..] = []; scan(src, known);
+	for f in said {
+		var s = f.a; while s > 0 && reply[s - 1] != '\n' { s--; }
+		var e = f.b; while e < reply.len && reply[e] != '\n' { e++; }
+		let line = reply[s..e];
+		let temp = looked && f.deg && !(starts_with(reply[f.b..], "°C") && contains(line, "°F"));
+		if !(f.pct || f.money || temp) || (f.pct && (f.v == 0 || f.v == 1000000000 || f.v == 1100000000)) { continue; }
+		var who const byte[:][>..] = []; names(line, who);
+		let up = any_word(line, UP_WORDS); let down = any_word(line, DOWN_WORDS);
+		var hit = false;
+		for k in known { if (!f.pct || k.pct) && near(f, k) && (if temp { k.deg } else { backed_at(f, k, src, who, up, down) }) { hit = true; break; } }
+		if !hit { out.push(f); }
+	}
+}
+fn count(reply const byte[:], src const byte[:], looked bool) int { var bad Fig[>..] = []; unbacked(reply, src, looked, bad); bad.len }
+fn strip(reply const byte[:], src const byte[:], looked bool, out byte[>..]&) {
+	var bad Fig[>..] = []; unbacked(reply, src, looked, bad);
+	var done = 0;
+	for f in bad {
+		var a = f.a; var b = f.b;
+		if a > done && reply[a - 1] == '$' { a--; }
+		while a > done && (reply[a - 1] == '~' || reply[a - 1] == '+' || reply[a - 1] == '-') { a--; }
+		while b < reply.len && (alnum(reply[b]) || reply[b] == '%' || reply[b] == '+') { b++; }
+		let sign = "°"; if starts_with(reply[b..], sign) { b += sign.len; while b < reply.len && letter(reply[b]) { b++; } if starts_with(reply[b..], " (") { var c = b; while c < reply.len && reply[c] != ')' { c++; } if c < reply.len && contains(reply[b..c], sign) { b = c + 1; } } }
+		if starts_with(reply[b..], " percent") { b += 8; }
+		if starts_with(reply[b..], " per cent") { b += 9; }
+		while a > done && reply[a - 1] == ' ' { a--; }
+		var more = true;
+		while more {
+			more = false;
+			for w in [" to", " by", " at", " of", " a", " about", " around", " nearly", " over", " roughly", " up", " down", " rose", " jumped", " gained", " climbed", " surged", " rallied", " popped", " soared", " fell", " dropped", " slid", " slipped", " sank", " declined", " tumbled", " plunged", " moved", " ticked", " edged", " is", " was", " near", " high", " low"] { if a >= done + w.len && reply[a - w.len..a] == w { a -= w.len; more = true; break; } }
+		}
+		if a >= done { out.append(reply[done..a]); done = b; }
+	}
+	out.append(reply[done..]);
+}
+fn thin(results const byte[:]) bool {
+	var n = 0;
+	for l in split(results, '\n') {
+		if !starts_with(l, "    ") { continue; }
+		var f Fig[>..] = []; scan(l, f);
+		for x in f { if x.pct || x.money || x.deg { n++; } }
+	}
+	n < 3
+}
+fn tickers(reply const byte[:], src const byte[:], out byte[>..]&) {
+	var done = 0; var i = 0;
+	while i < reply.len {
+		if reply[i] != '(' { i++; continue; }
+		var j = i + 1; while j < reply.len && reply[j] >= 'A' && reply[j] <= 'Z' { j++; }
+		let w = reply[i + 1..j];
+		if j < reply.len && reply[j] == ')' && w.len >= 2 && w.len <= 5 && !word_at(PLAIN_CAPS, w, false) && !word_at(src, w, false) && !(w.len >= 4 && word_at(src, w[..w.len - 1], false)) {
+			var a = i; while a > done && reply[a - 1] == ' ' { a--; }
+			out.append(reply[done..a]); done = j + 1;
+		}
+		i = j;
+	}
+	out.append(reply[done..]);
+}
+fn named(text const byte[:], bot const byte[:], out byte[>..]&) {
+	var who const byte[:][>..] = []; names(text, who);
+	var n = 0;
+	for i in who.len {
+		if n >= 24 || eq_ci(who[i], bot) || contains(text, str("(", who[i], ")")) { continue; }
+		var dup = false; for j in i { if eq_ci(who[j], who[i]) { dup = true; break; } }
+		if dup { continue; }
+		if n > 0 { out.append(", "); }
+		out.append(who[i]); n++;
+	}
+}
+fn cite(s const byte[:]) int {
+	if s.len < 3 || s[0] != '[' { return 0; }
+	var i = 1; while i < s.len && i < 3 && s[i] >= '0' && s[i] <= '9' { i++; }
+	if i > 1 && i < s.len && s[i] == ']' { i + 1 } else { 0 }
+}
+fn unlist(reply const byte[:], out byte[>..]&) {
+	var fence = false; var first = true;
+	for ln in split(reply, '\n') {
+		let t = trim(ln);
+		if starts_with(t, "```") { fence = !fence; }
+		if !fence && ((cite(t) > 0 && contains(t, "http")) || (starts_with(t, "Sources:") && !contains(t, "http"))) { continue; }
+		if !first { out.push('\n'); }
+		first = false;
+		if fence { out.append(ln); continue; }
+		var body = ln;
+		if starts_with(t, "Excerpt:") { body = trim(t[8..]); if starts_with(body, "...") { body = trim(body[3..]); } }
+		let from = out.len; var i = 0;
+		while i < body.len {
+			let c = cite(body[i..]);
+			if c == 0 || (i > 0 && body[i - 1] != ' ' && body[i - 1] != ']') { out.push(body[i]); i++; continue; }
+			for w in [" from ", " per ", " see ", " in "] { if ends_with(out, w) { out.resize(out.len - w.len + 1, 0); break; } }
+			i += c;
+			if out.len == from { while i < body.len && body[i] == ' ' { i++; } }
+			else if out[out.len - 1] == ' ' && (i >= body.len || body[i] == ' ' || body[i] == '.' || body[i] == ',' || body[i] == ':' || body[i] == ';' || body[i] == '[') { out.resize(out.len - 1, 0); }
+		}
+	}
+}
+fn own_quote(speaker const byte[:], body const byte[:], hist const byte[:], out byte[>..]&, brief bool = false) {
+	let h = cut(body, 77); var e = 0; while e < h.len && h[e] != '\n' { e++; }
+	let head = h[..e];
+	if head.len >= 12 && contains(hist, head) { if brief { format(out, "(", speaker, " is replying to your last answer.)\n"); } else { format(out, "(", speaker, " replied to your message that starts \"", head, "\")\n"); } }
+	else { format(out, "(", speaker, " replied to an older message of yours: ", body, ")\n"); }
+}
+let QUERY_SCHEMA = "{\"type\":\"object\",\"properties\":{\"search\":{\"type\":\"boolean\"},\"query\":{\"type\":\"string\",\"maxLength\":120}},\"required\":[\"search\",\"query\"],\"additionalProperties\":false}";
+fn query_sys(date const byte[:], out byte[>..]&) {
+	format(out, "Current time: ", date, ". You label chat messages for a search box and never reply to the chat. For the newest message output JSON. search: true when answering it needs facts about the world, including a request for more or other ones; false for small talk, thanks, jokes, roasts, opinions, math, code, games or questions about the assistant. query: a web search built from what the newest message asks, keeping its own angle and words, plus the topic from the chat it points back to; empty when search is false.\nExamples: after talk about gas prices, \"what about Ohio?\" gives gas prices in Ohio today. After talk about phones, \"who makes the parts inside them?\" gives smartphone parts suppliers. After talk about hiking trails, \"any others?\" gives more hiking trails besides the ones named. \"roast him for that\" gives search false. Keep the query short, at most nine words, with only the words a search engine needs.");
+}
+fn local_time(stamp const byte[:]) const byte[:] {
+	let tag = "Local: "; let i = at_of(stamp, tag);
+	trim(if i >= 0 { stamp[i + tag.len..] } else { stamp })
+}
+fn query_user(speaker const byte[:], chat const byte[:], msg const byte[:], out byte[>..]&) {
+	format(out, "<chat>\n", chat, "</chat>\n<newest from=\"", speaker, "\">", msg, "</newest>");
+}
+fn query_clean(raw const byte[:], out byte[>..]&) int {
+	var d = json::Doc{};
+	let root, err = json::parse(trim(raw), d);
+	if err.len != 0 || root < 0 { return -1; }
+	let want, okw = json::as_bool(d, json::member(d, root, "search"));
+	let s, oks = json::as_string(d, json::member(d, root, "query"));
+	if !okw { return -1; }
+	if !want || !oks || trim(s).len < 3 { return 0; }
+	out.append(cut(trim(s), 140));
+	1
+}
+```
