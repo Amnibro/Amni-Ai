@@ -1,6 +1,7 @@
 import os;
 import math;
 import json;
+import gfx.codec_png;
 import net.tls;
 import net.http;
 import net.sio;
@@ -61,6 +62,7 @@ var g_azno_up byte[>..] = [];
 var g_azno_facts byte[>..] = [];
 var g_azno_lbl byte[>..] = [];
 var g_azno_note byte[>..] = [];
+var g_az_sure = false;
 var g_cur_bot byte[..32];
 var g_atex3d_ready bool = false;
 var g_haven_turbo_on bool = true;
@@ -517,9 +519,9 @@ fn enrich_moss_prompt(p_raw const byte[:], is_i2i bool, out byte[>..]&) {
 	out.append(trim(p_raw));
 }
 fn azno_tf(w const byte[:]) const byte[:] { if eq_ci(w, "1m") { "1m" } else if eq_ci(w, "5m") { "5m" } else if eq_ci(w, "15m") { "15m" } else if eq_ci(w, "30m") { "30m" } else if eq_ci(w, "1h") || eq_ci(w, "hourly") { "1h" } else if eq_ci(w, "4h") { "4h" } else if eq_ci(w, "1d") || eq_ci(w, "daily") { "1d" } else { "" } }
-fn azno_coin(w const byte[:]) const byte[:] { if eq_ci(w, "bitcoin") { "BTC" } else if eq_ci(w, "ethereum") { "ETH" } else if eq_ci(w, "solana") { "SOL" } else if eq_ci(w, "dogecoin") { "DOGE" } else if eq_ci(w, "tesla") { "TSLA" } else if eq_ci(w, "nvidia") { "NVDA" } else if eq_ci(w, "apple") { "AAPL" } else if eq_ci(w, "microsoft") { "MSFT" } else if eq_ci(w, "amazon") { "AMZN" } else if eq_ci(w, "google") { "GOOGL" } else { "" } }
+fn azno_coin(w const byte[:]) const byte[:] { if eq_ci(w, "bitcoin") { "BTC" } else if eq_ci(w, "ethereum") { "ETH" } else if eq_ci(w, "solana") { "SOL" } else if eq_ci(w, "dogecoin") { "DOGE" } else if eq_ci(w, "tesla") { "TSLA" } else if eq_ci(w, "nvidia") { "NVDA" } else if eq_ci(w, "apple") { "AAPL" } else if eq_ci(w, "microsoft") { "MSFT" } else if eq_ci(w, "amazon") { "AMZN" } else if eq_ci(w, "google") { "GOOGL" } else if eq_ci(w, "volatility") { "VIX" } else if eq_ci(w, "ripple") { "XRP" } else if eq_ci(w, "cardano") { "ADA" } else if eq_ci(w, "litecoin") { "LTC" } else { "" } }
 fn azno_spec(s const byte[:], strict bool, tk byte[>..]&, tf byte[>..]&) {
-	tk.clear(); tf.clear();
+	tk.clear(); tf.clear(); g_az_sure = false;
 	var i = 0; var near = false;
 	while i < s.len {
 		while i < s.len && !is_tok(s[i]) && s[i] != '$' { i += 1; }
@@ -533,16 +535,16 @@ fn azno_spec(s const byte[:], strict bool, tk byte[>..]&, tf byte[>..]&) {
 		if t.len > 0 { if tf.len == 0 { tf.append(t); } continue; }
 		if tk.len > 0 { continue; }
 		let coin = azno_coin(w);
-		if coin.len > 0 { tk.append(coin); continue; }
+		if coin.len > 0 { tk.append(coin); g_az_sure = true; continue; }
 		var alpha = true; var caps = true;
 		for c in w { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { alpha = false; } if !(c >= 'A' && c <= 'Z') { caps = false; } }
-		let stop = eq_ci(w, "chart") || eq_ci(w, "charts") || eq_ci(w, "azno") || eq_ci(w, "of") || eq_ci(w, "for") || eq_ci(w, "the") || eq_ci(w, "a") || eq_ci(w, "show") || eq_ci(w, "post") || eq_ci(w, "me") || eq_ci(w, "adam") || eq_ci(w, "ami") || eq_ci(w, "ai") || eq_ci(w, "ok") || eq_ci(w, "usa") || eq_ci(w, "usd") || eq_ci(w, "api") || eq_ci(w, "png") || eq_ci(w, "gpu") || eq_ci(w, "cpu") || eq_ci(w, "lol") || eq_ci(w, "pls") || eq_ci(w, "and") || eq_ci(w, "my") || eq_ci(w, "i");
+		let stop = eq_ci(w, "chart") || eq_ci(w, "charts") || eq_ci(w, "azno") || eq_ci(w, "of") || eq_ci(w, "for") || eq_ci(w, "the") || eq_ci(w, "a") || eq_ci(w, "show") || eq_ci(w, "post") || eq_ci(w, "me") || eq_ci(w, "adam") || eq_ci(w, "ami") || eq_ci(w, "ai") || eq_ci(w, "ok") || eq_ci(w, "usa") || eq_ci(w, "usd") || eq_ci(w, "api") || eq_ci(w, "png") || eq_ci(w, "gpu") || eq_ci(w, "cpu") || eq_ci(w, "lol") || eq_ci(w, "pls") || eq_ci(w, "and") || eq_ci(w, "my") || eq_ci(w, "i") || eq_ci(w, "where") || eq_ci(w, "when") || eq_ci(w, "why") || eq_ci(w, "who") || eq_ci(w, "which") || eq_ci(w, "more") || eq_ci(w, "again") || eq_ci(w, "pics") || eq_ci(w, "image") || eq_ci(w, "code") || eq_ci(w, "logs");
 		var j = i;
 		while j < s.len && !is_tok(s[j]) { j += 1; }
-		let pre = near || (j + 5 <= s.len && eq_ci(s[j..j + 5], "chart"));
-		near = eq_ci(w, "of") || eq_ci(w, "for") || eq_ci(w, "on") || eq_ci(w, "chart") || eq_ci(w, "about") || eq_ci(w, "is") || eq_ci(w, "hows") || eq_ci(w, "whats") || eq_ci(w, "s") || eq_ci(w, "and");
+		let pre = near || (j + 5 <= s.len && (eq_ci(s[j..j + 5], "chart") || eq_ci(s[j..j + 5], "price") || eq_ci(s[j..j + 5], "quote") || eq_ci(s[j..j + 5], "stock")));
+		near = eq_ci(w, "of") || eq_ci(w, "for") || eq_ci(w, "on") || eq_ci(w, "chart") || eq_ci(w, "about") || eq_ci(w, "is") || eq_ci(w, "hows") || eq_ci(w, "whats") || eq_ci(w, "s") || eq_ci(w, "and") || eq_ci(w, "me") || eq_ci(w, "up");
 		let filler = eq_ci(w, "that") || eq_ci(w, "this") || eq_ci(w, "it") || eq_ci(w, "your") || eq_ci(w, "his") || eq_ci(w, "her") || eq_ci(w, "our") || eq_ci(w, "their") || eq_ci(w, "you") || eq_ci(w, "is") || eq_ci(w, "was") || eq_ci(w, "what") || eq_ci(w, "how") || eq_ci(w, "can") || eq_ci(w, "see") || eq_ci(w, "with") || eq_ci(w, "from") || eq_ci(w, "in") || eq_ci(w, "to") || eq_ci(w, "an") || eq_ci(w, "one") || eq_ci(w, "some") || eq_ci(w, "any") || eq_ci(w, "new") || eq_ci(w, "live") || eq_ci(w, "price") || eq_ci(w, "stock") || eq_ci(w, "please") || eq_ci(w, "ticker") || eq_ci(w, "going") || eq_ci(w, "doing") || eq_ci(w, "there") || eq_ci(w, "here") || eq_ci(w, "life") || eq_ci(w, "work") || eq_ci(w, "going") || eq_ci(w, "today") || eq_ci(w, "now") || eq_ci(w, "he") || eq_ci(w, "she") || eq_ci(w, "they") || eq_ci(w, "we") || eq_ci(w, "all") || eq_ci(w, "about") || eq_ci(w, "so") || eq_ci(w, "then") || eq_ci(w, "not") || eq_ci(w, "no") || eq_ci(w, "yes") || eq_ci(w, "s") || eq_ci(w, "hows") || eq_ci(w, "whats") || eq_ci(w, "meant") || eq_ci(w, "mean");
-		if alpha && !stop && w.len <= 7 && (cash || !strict || (caps && w.len >= 2) || (pre && !filler && w.len >= 2 && w.len <= 5)) { for c in w { tk.push(if c >= 'a' && c <= 'z' { c - 32 } else { c }); } }
+		if alpha && !stop && w.len <= 7 && (cash || !strict || (caps && w.len >= 2) || (pre && !filler && w.len >= 2 && w.len <= 5)) { g_az_sure = cash || caps; for c in w { tk.push(if c >= 'a' && c <= 'z' { c - 32 } else { c }); } }
 	}
 	if tf.len == 0 { tf.append("1h"); }
 }
@@ -552,17 +554,21 @@ fn wants_azno_chart(msg const byte[:], ctx const byte[:], tk byte[>..]&, tf byte
 	let u = msg[..nl];
 	let c = tail(ctx, 777);
 	let follow = (contains_ci(u, "how about ") || contains_ci(u, "what about ") || contains_ci(u, "i meant ") || (trim(u).len >= 4 && eq_ci(trim(u)[..4], "and "))) && (contains_ci(c, "azno") || contains_ci(c, "chart") || contains_ci(c, "ticker") || contains_ci(c, "last price") || contains_ci(c, "trading at"));
-	let ask = contains_ci(u, "chart") || contains_ci(u, "ticker") || contains_ci(u, "price action") || contains_ci(u, "price of ") || contains_ci(u, "price on ") || contains_ci(u, " doing") || contains_ci(u, " looking") || contains_ci(u, " trading") || ((contains_ci(u, "how") || contains_ci(u, "what")) && contains_ci(u, " look"));
-	if !(ask || follow) || contains_ci(u, "pie chart") || contains_ci(u, "bar chart") || contains_ci(u, "flow chart") || contains_ci(u, "flowchart") { return false; }
+	let ask = contains_ci(u, "chart") || contains_ci(u, "ticker") || contains_ci(u, "price action") || contains_ci(u, "price of ") || contains_ci(u, "price on ") || contains_ci(u, " doing") || contains_ci(u, " looking") || contains_ci(u, " trading") || ((contains_ci(u, "how") || contains_ci(u, "what")) && contains_ci(u, " look")) || contains_ci(u, " price") || contains_ci(u, " quote") || contains_ci(u, " stock");
+	let wk = ci_at(u, "show me ") >= 0 || ci_at(u, "pull up ") >= 0 || ci_at(u, "give me ") >= 0 || ci_at(u, "get me ") >= 0 || ci_at(u, "bring up ") >= 0 || ci_at(u, "look up ") >= 0;
+	var words = 0; var q = 0;
+	while q < u.len { while q < u.len && !is_tok(u[q]) { q += 1; } if q < u.len { words += 1; } while q < u.len && is_tok(u[q]) { q += 1; } }
+	if !(ask || follow || (wk && words <= 7)) || contains_ci(u, "pie chart") || contains_ci(u, "bar chart") || contains_ci(u, "flow chart") || contains_ci(u, "flowchart") { return false; }
 	azno_spec(u, true, tk, tf);
 	tk.len > 0
 }
 fn azno_reply_ok(reply const byte[:], facts const byte[:]) bool {
 	var r byte[>..] = [];
 	for c in reply { if c != ',' { r.push(c); } }
-	let fa = at_of(facts, "$");
+	let da = at_of(facts, "$"); let lv = at_of(facts, "level ");
+	let fa = if da >= 0 && (lv < 0 || da < lv) { da + 1 } else if lv >= 0 { lv + "level ".len } else { 0 - 1 };
 	if fa < 0 { return false; }
-	let fp = facts[fa + 1..];
+	let fp = facts[fa..];
 	let fc = at_of(fp, ",");
 	let fe = if fc > 0 { fc } else { fp.len };
 	if !contains(r[..], fp[..fe]) || contains_ci(r[..], "say that plainly") || contains_ci(r[..], "your own words") { return false; }
@@ -604,6 +610,192 @@ fn azno_kv(sb const byte[:], key const byte[:]) const byte[:] {
 	while e < sb.len && sb[e] > 32 { e += 1; }
 	sb[a + key.len..e]
 }
+fn mkt_idx(tk const byte[:]) bool { let k = str(" ", tk, " "); contains(" VIX SPX DJI IXIC COMP NDX RUT TNX DXY ", k[..]) }
+fn mkt_sym(tk const byte[:], out byte[>..]&) {
+	out.clear();
+	let k = str(" ", tk, " ");
+	if tk == "VIX" { out.append("%5EVIX"); } else if tk == "SPX" { out.append("%5EGSPC"); } else if tk == "DJI" { out.append("%5EDJI"); } else if tk == "IXIC" || tk == "COMP" { out.append("%5EIXIC"); } else if tk == "NDX" { out.append("%5ENDX"); } else if tk == "RUT" { out.append("%5ERUT"); } else if tk == "TNX" { out.append("%5ETNX"); } else if tk == "DXY" { out.append("DX-Y.NYB"); } else if contains(" BTC ETH SOL DOGE XRP ADA LTC AVAX DOT LINK SHIB BNB XLM BCH ATOM ", k[..]) { format(out, tk, "-USD"); } else { out.append(tk); }
+}
+fn mkt_num(out byte[>..]&, v real) { format_flt_fixed(out, v, if v >= 1.0 || v <= -1.0 { 2 } else { 6 }); }
+fn jf(d json::Doc&, a int, k int) real { let v, ok = json::as_f64(d, json::element(d, a, k)); if ok { v } else { 0.0 - 1.0 } }
+fn mkt_px(px byte[>..]&, w int, x int, y int, c int) {
+	if x < 0 || y < 0 || x >= w || y * w + x >= px.len / 3 { return; }
+	let o = (y * w + x) * 3;
+	px[o] = ((c >> 16) & 255) as byte; px[o + 1] = ((c >> 8) & 255) as byte; px[o + 2] = (c & 255) as byte;
+}
+fn mkt_rect(px byte[>..]&, w int, x0 int, y0 int, x1 int, y1 int, c int) {
+	var y = y0;
+	while y <= y1 { var x = x0; while x <= x1 { mkt_px(px, w, x, y, c); x += 1; } y += 1; }
+}
+fn mkt_text(px byte[>..]&, w int, x int, y int, s const byte[:], sc int, c int) {
+	let ord = "0123456789.-$%ABCDEFGHIJKLMNOPQRSTUVWXYZ^";
+	let bits = "111101101101111010110010010111111001111100111111001111001111101101111001001111100111001111111100111101111111001001001001111101111101111111101111001111000000000000010000000111000000011110111011110101001010100101010101111101101110101110101110011100100100011110101101101110111100110100111111100110100100011100101101011101101111101101111010010010111001001001101010101101110101101100100100100111101111111101101110101101101101010101101101010110101110100100010101101111011110101110101101011100010001110111010010010010101101101101111101101101010010101101111111101101101010101101101101010010010111001010100111010101000000000";
+	var cx = x;
+	for ch in s {
+		let up = if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch };
+		var gi = 0 - 1;
+		for k in ord.len { if ord[k] == up { gi = k; break; } }
+		if gi >= 0 { for r in 5 { for q in 3 { if bits[gi * 15 + r * 3 + q] == '1' { mkt_rect(px, w, cx + q * sc, y + r * sc, cx + q * sc + sc - 1, y + r * sc + sc - 1, c); } } } }
+		cx += 4 * sc;
+	}
+}
+var g_bb = 0;
+var g_bn = 0;
+fn mkt_rev(v int, n int) int { var r = 0; var x = v; for i in n { r = (r << 1) | (x & 1); x = x >> 1; } r }
+fn mkt_put(z byte[>..]&, v int, n int) {
+	g_bb = g_bb | (v << g_bn); g_bn += n;
+	while g_bn >= 8 { z.push((g_bb & 255) as byte); g_bb = g_bb >> 8; g_bn -= 8; }
+}
+fn mkt_lit(z byte[>..]&, s int) {
+	if s < 144 { mkt_put(z, mkt_rev(48 + s, 8), 8); } else if s < 256 { mkt_put(z, mkt_rev(400 + s - 144, 9), 9); } else if s < 280 { mkt_put(z, mkt_rev(s - 256, 7), 7); } else { mkt_put(z, mkt_rev(192 + s - 280, 8), 8); }
+}
+fn mkt_deflate(raw const byte[:], stride int, z byte[>..]&) {
+	let lb = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+	let le = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+	let db = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+	let de = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+	g_bb = 0; g_bn = 0;
+	z.push(120); z.push(1);
+	mkt_put(z, 1, 1); mkt_put(z, 1, 2);
+	var i = 0;
+	while i < raw.len {
+		var bl = 0; var bd = 0;
+		for c in 2 {
+			let dd = if c == 0 { 3 } else { stride };
+			if i >= dd {
+				var l = 0;
+				while l < 258 && i + l < raw.len && raw[i + l] == raw[i + l - dd] { l += 1; }
+				if l > bl { bl = l; bd = dd; }
+			}
+		}
+		if bl >= 4 {
+			var li = 0; while li < 28 && lb[li + 1] <= bl { li += 1; }
+			mkt_lit(z, 257 + li); mkt_put(z, bl - lb[li], le[li]);
+			var di = 0; while di < 29 && db[di + 1] <= bd { di += 1; }
+			mkt_put(z, mkt_rev(di, 5), 5); mkt_put(z, bd - db[di], de[di]);
+			i += bl;
+		} else { mkt_lit(z, raw[i] as int); i += 1; }
+	}
+	mkt_lit(z, 256);
+	if g_bn > 0 { z.push((g_bb & 255) as byte); g_bb = 0; g_bn = 0; }
+}
+fn mkt_png(path const byte[:], w int, h int, px const byte[:]) bool {
+	var raw byte[>..] = [];
+	for y in h { raw.push(0); raw.append(px[y * w * 3..(y + 1) * w * 3]); }
+	var z byte[>..] = [];
+	mkt_deflate(raw[..], w * 3 + 1, z);
+	codec_png::put_be32(z, codec_png::adler32(raw[..]));
+	var hd byte[>..] = [];
+	codec_png::put_be32(hd, w as u32); codec_png::put_be32(hd, h as u32);
+	hd.push(8); hd.push(2); hd.push(0); hd.push(0); hd.push(0);
+	var out byte[>..] = [];
+	for b in [137, 80, 78, 71, 13, 10, 26, 10] { out.push(b as byte); }
+	codec_png::put_chunk(out, "IHDR", hd[..]); codec_png::put_chunk(out, "IDAT", z[..]); codec_png::put_chunk(out, "IEND", "");
+	write_file(path, out[..]);
+	true
+}
+fn mkt_render(bo const real[:], bh const real[:], bl const real[:], bc const real[:], tk const byte[:], tf const byte[:], lp real, path const byte[:]) bool {
+	let w = 1000; let h = 540; let x0 = 12; let x1 = w - 97; let y0 = 67; let y1 = h - 17;
+	let n = bc.len;
+	if n < 2 { return false; }
+	var lo = bl[0]; var hi = bh[0];
+	for i in n { lo = if bl[i] < lo { bl[i] } else { lo }; hi = if bh[i] > hi { bh[i] } else { hi }; }
+	lo = if lp > 0.0 && lp < lo { lp } else { lo }; hi = if lp > hi { lp } else { hi };
+	let pdn = (hi - lo) * 0.07 + 0.000001;
+	lo = lo - pdn; hi = hi + pdn;
+	var px byte[>..] = [];
+	for i in w * h { px.push(13); px.push(17); px.push(23); }
+	let pc = if lp > 0.0 { lp } else { bc[n - 1] };
+	let ly = y1 - ((pc - lo) / (hi - lo) * ((y1 - y0) as real)) as int;
+	for g in 5 {
+		let gy = y0 + (y1 - y0) * g / 4;
+		mkt_rect(px, w, x0, gy, x1, gy, 0x1e2733);
+		var lb byte[>..] = []; mkt_num(lb, hi - (hi - lo) * (g as real) / 4.0);
+		if gy - ly > 18 || ly - gy > 18 { mkt_text(px, w, x1 + 8, gy - 5, lb[..], 2, 0x8291a0); }
+	}
+	let up = bc[n - 1] >= bc[0];
+	let step = (x1 - x0) as real / (n as real);
+	let bw = if step * 0.67 < 1.0 { 1 } else { (step * 0.67) as int };
+	for i in n {
+		let cx = x0 + (step * (i as real) + step * 0.5) as int;
+		let yo = y1 - ((bo[i] - lo) / (hi - lo) * ((y1 - y0) as real)) as int;
+		let yc = y1 - ((bc[i] - lo) / (hi - lo) * ((y1 - y0) as real)) as int;
+		let yh = y1 - ((bh[i] - lo) / (hi - lo) * ((y1 - y0) as real)) as int;
+		let yl = y1 - ((bl[i] - lo) / (hi - lo) * ((y1 - y0) as real)) as int;
+		let col = if bc[i] >= bo[i] { 0x2ec27e } else { 0xe5484d };
+		mkt_rect(px, w, cx, yh, cx, yl, col);
+		mkt_rect(px, w, cx - bw / 2, if yo < yc { yo } else { yc }, cx - bw / 2 + bw - 1, if yo < yc { yc } else { yo }, col);
+	}
+	var d = x0; while d < x1 { mkt_rect(px, w, d, ly, d + 3, ly, 0x5a6877); d += 8; }
+	let acc = if up { 0x2ec27e } else { 0xe5484d };
+	var pl byte[>..] = []; mkt_num(pl, pc);
+	mkt_rect(px, w, x1 + 4, ly - 9, w - 4, ly + 9, acc);
+	mkt_text(px, w, x1 + 8, ly - 5, pl[..], 2, 0x0d1117);
+	var hd byte[>..] = []; format(hd, tk, " ", tf);
+	mkt_text(px, w, x0, 18, hd[..], 5, 0xe6edf3);
+	mkt_text(px, w, x1 - 4 * 5 * (pl.len as int) - 8, 18, pl[..], 5, acc);
+	mkt_png(path, w, h, px[..])
+}
+fn mkt_build(jb const byte[:], tk const byte[:], tf const byte[:], now int, tmp const byte[:]) bool {
+	var d = json::Doc{};
+	let r, e = json::parse(jb, d);
+	if e.len != 0 || r < 0 { return false; }
+	let res = json::element(d, json::member(d, json::member(d, r, "chart"), "result"), 0);
+	let meta = json::member(d, res, "meta");
+	let ts = json::member(d, res, "timestamp");
+	let q = json::element(d, json::member(d, json::member(d, res, "indicators"), "quote"), 0);
+	let qo = json::member(d, q, "open"); let qh = json::member(d, q, "high"); let ql = json::member(d, q, "low"); let qc = json::member(d, q, "close");
+	let n = json::count(d, ts);
+	if res < 0 || n < 2 { return false; }
+	let g = if tf == "4h" { 4 } else { 1 };
+	var bo real[>..] = []; var bh real[>..] = []; var bl real[>..] = []; var bc real[>..] = []; var bt real[>..] = [];
+	var m = 0; var po = 0.0; var ph = 0.0; var pl = 0.0; var k = 0;
+	while k < n {
+		let vo = jf(d, qo, k); let vh = jf(d, qh, k); let vl = jf(d, ql, k); let vc = jf(d, qc, k); let vt = jf(d, ts, k);
+		k += 1;
+		if vo < 0.0 || vh < 0.0 || vl < 0.0 || vc < 0.0 || vt < 0.0 { continue; }
+		if m == 0 { po = vo; ph = vh; pl = vl; } else { ph = if vh > ph { vh } else { ph }; pl = if vl < pl { vl } else { pl }; }
+		m += 1;
+		if m == g { bo.push(po); bh.push(ph); bl.push(pl); bc.push(vc); bt.push(vt); m = 0; }
+	}
+	let nb = bc.len;
+	if nb < 2 { return false; }
+	let s0 = if nb > 180 { nb - 180 } else { 0 };
+	let rp, rok = json::as_f64(d, json::member(d, meta, "regularMarketPrice"));
+	let rt, tok = json::as_f64(d, json::member(d, meta, "regularMarketTime"));
+	let lt = bt[nb - 1] as int;
+	let maxh = if tf == "1d" { 140 } else { 80 };
+	let fresh = (now - lt) / 3600 <= maxh;
+	let lv = rok && rp > 0.0 && tok && (now - (rt as int)) / 3600 <= maxh;
+	let last = bc[nb - 1];
+	let base = if lv { rp } else { last };
+	let f0 = bc[s0];
+	var lo = bl[s0]; var hi = bh[s0];
+	for i in nb - s0 { lo = if bl[s0 + i] < lo { bl[s0 + i] } else { lo }; hi = if bh[s0 + i] > hi { bh[s0 + i] } else { hi }; }
+	lo = if base < lo { base } else { lo }; hi = if base > hi { base } else { hi };
+	let hrs = (lt - (bt[s0] as int)) / 3600;
+	var st byte[>..] = [];
+	format(st, "azno lp=");
+	if lv { mkt_num(st, rp); }
+	format(st, " last="); mkt_num(st, last);
+	let chg = (base - f0) / f0 * 100.0;
+	format(st, " chg=", if chg >= 0.0 { "+" } else { "" }); format_flt_fixed(st, chg, 2);
+	format(st, " span=", if hrs < 48 { str(hrs, "_hours") } else { str(hrs / 24, "_days") }, " lo="); mkt_num(st, lo);
+	format(st, " hi="); mkt_num(st, hi);
+	format(st, " fresh=", if fresh { "1" } else { "0" }, " bars=", str(nb - s0), " src=yahoo idx=", if mkt_idx(tk) { "1" } else { "0" }, "\n");
+	write_file(str(tmp, "/st.txt"), st[..]);
+	mkt_render(bo[s0..], bh[s0..], bl[s0..], bc[s0..], tk, tf, if lv { rp } else { 0.0 }, str(tmp, "/c.png"))
+}
+fn mkt_fetch(tk const byte[:], tf const byte[:], tmp const byte[:]) bool {
+	var ys byte[>..] = []; mkt_sym(tk, ys);
+	let iv = if tf == "1m" { "1m" } else if tf == "5m" { "5m" } else if tf == "15m" { "15m" } else if tf == "30m" { "30m" } else if tf == "1d" { "1d" } else { "60m" };
+	let rg = if tf == "1m" { "1d" } else if tf == "5m" || tf == "15m" { "5d" } else if tf == "30m" { "1mo" } else if tf == "1d" { "1y" } else if tf == "4h" { "3mo" } else { "1mo" };
+	let js = str(tmp, "/y.json");
+	if run_command(str("curl -sf --max-time 20 -A 'Mozilla/5.0' 'https://query1.finance.yahoo.com/v8/finance/chart/", ys[..], "?interval=", iv, "&range=", rg, "' >'", js, "' 2>/dev/null")) != 0 { return false; }
+	var jb byte[>..] = []; read_file(js, jb);
+	delete_file(js);
+	mkt_build(jb[..], tk, tf, time_ns() / 1000000000, tmp)
+}
 fn azno_fetch(tk const byte[:], tf const byte[:], tmp const byte[:]) {
 	var host byte[>..] = []; if !env("AZNO_SSH", host) || host.len == 0 { host.clear(); host.append("macmini"); }
 	var port byte[>..] = []; if !env("AZNO_PORT", port) || port.len == 0 { port.clear(); port.append("7060"); }
@@ -611,6 +803,39 @@ fn azno_fetch(tk const byte[:], tf const byte[:], tmp const byte[:]) {
 	let sh = str(tmp, "/get.sh"); let png = str(tmp, "/c.png"); let st = str(tmp, "/st.txt");
 	write_file(sh, str("lp=$(cd \"", root[..], "\" && .venv/bin/python -c \"from core.exchanges import ExchangeManager;p=ExchangeManager().get_price('", tk, "');print('%.6f'%p if p else '')\" 2>/dev/null | tail -1)\ncurl -s -m 20 http://127.0.0.1:", port[..], "/api/chart/", tk, "/", tf, " | grep -o -E '\"(x|c)\":[0-9.]+' | tail -360 | awk -F: -v now=$(date +%s) -v lp=\"$lp\" 'function p(v){return v>=1?sprintf(\"%.2f\",v):sprintf(\"%.6f\",v)}{v=$2+0}/x/{if(fx==0)fx=v;lx=v}/c/{if(n==0){f=v;lo=v;hi=v}n++;l=v;if(v<lo)lo=v;if(v>hi)hi=v}END{h=(lx-fx)/3600000;b=(lp+0>0?lp+0:l);a=(n>0?now/3600-lx/3600000:-1);printf \"azno lp=%s last=%s chg=%+.2f span=%s lo=%s hi=%s fresh=%d bars=%d\\n\",(lp+0>0?p(lp+0):\"\"),(n>0?p(l):\"\"),(n>0&&f>0?(b-f)/f*100:0),(h<48?sprintf(\"%.0f_hours\",h):sprintf(\"%.0f_days\",h/24)),(n>0?p(lo<b?lo:b):\"\"),(n>0?p(hi>b?hi:b):\"\"),(a>=0&&a<=80),n}' >&2\np=$(curl -s -m 45 -X POST -H 'content-type: application/json' -d '{\"message\":\"\",\"ticker\":\"", tk, "\",\"tf\":\"", tf, "\"}' http://127.0.0.1:", port[..], "/api/notify/watch | sed -n 's/.*\"chart\":\"\\([^\"]*\\)\".*/\\1/p')\n[ -n \"$p\" ] && cat \"$p\"\n"));
 	run_command(str("ssh -o BatchMode=yes -o ConnectTimeout=7 '", host[..], "' sh <'", sh, "' >'", png, "' 2>'", st, "'"));
+}
+fn mkt_cp(a const byte[:], b const byte[:]) { run_command(str("cp -f '", a, "' '", b, "' 2>/dev/null")); }
+fn quote_fetch(tk const byte[:], tf const byte[:], tmp const byte[:], cd const byte[:]) {
+	make_dir(cd);
+	let ck = str(cd, "/", tk, "_", tf);
+	var cs byte[>..] = []; read_file(str(ck, ".st"), cs);
+	let now = time_ns() / 1000000000;
+	let ts, tok = parse_int(azno_kv(cs[..], "ts="));
+	let none = contains(cs[..], "none=1");
+	if cs.len > 0 && tok && now - ts >= 0 && now - ts < (if none { 700 } else { 77 }) {
+		if !none { mkt_cp(str(ck, ".png"), str(tmp, "/c.png")); write_file(str(tmp, "/st.txt"), cs[..]); }
+		return;
+	}
+	if !mkt_idx(tk) { azno_fetch(tk, tf, tmp); }
+	var sb byte[>..] = []; read_file(str(tmp, "/st.txt"), sb);
+	var pb byte[>..] = []; read_file(str(tmp, "/c.png"), pb);
+	let good = azno_kv(sb[..], "lp=").len > 0 && azno_kv(sb[..], "fresh=") == "1" && pb.len >= 777 && pb[1] == 'P';
+	if !good {
+		let yd = str(tmp, "/y");
+		make_dir(yd);
+		if mkt_fetch(tk, tf, yd) { mkt_cp(str(yd, "/c.png"), str(tmp, "/c.png")); mkt_cp(str(yd, "/st.txt"), str(tmp, "/st.txt")); }
+		run_command(str("rm -rf '", yd, "'"));
+	}
+	var fs byte[>..] = []; read_file(str(tmp, "/st.txt"), fs);
+	if azno_kv(fs[..], "lp=").len > 0 || azno_kv(fs[..], "last=").len > 0 {
+		var ns byte[>..] = []; format(ns, "ts=", str(now), "\n", fs[..]);
+		write_file(str(ck, ".st"), ns[..]); mkt_cp(str(tmp, "/c.png"), str(ck, ".png"));
+	} else { write_file(str(ck, ".st"), str("ts=", str(now), " none=1\n")); }
+}
+fn ci_at(s const byte[:], p const byte[:]) int {
+	var i = 0;
+	while i + p.len <= s.len { if eq_ci(s[i..i + p.len], p) { return i; } i += 1; }
+	0 - 1
 }
 fn azno_spool(dir const byte[:]) {
 	var listing byte[>..] = [];
@@ -628,7 +853,7 @@ fn azno_spool(dir const byte[:]) {
 		azno_spec(cut(body[..], 77), false, tk, tf);
 		let wd = str(dir, "/", id, ".d");
 		make_dir(wd);
-		if tk.len > 0 { azno_fetch(tk[..], tf[..], wd); }
+		if tk.len > 0 { quote_fetch(tk[..], tf[..], wd, str(dir, "/cache")); }
 		write_file(str(dir, "/", id, ".done"), "1");
 	}
 }
@@ -646,27 +871,28 @@ fn azno_chart(arg const byte[:], out byte[>..]&) {
 		var waited = 0;
 		while waited < 280 && !file_exists(dn) { sleep(0.25); waited += 1; }
 		delete_file(dn[..]);
-	} else { make_dir(tmp); azno_fetch(tk[..], tf[..], tmp); }
+	} else { make_dir(tmp); quote_fetch(tk[..], tf[..], tmp, "/tmp/azno-cache"); }
 	let png = str(tmp, "/c.png"); let up = str(tmp, "/up.json");
 	var sb byte[>..] = []; read_file(str(tmp, "/st.txt"), sb);
 	let lp = azno_kv(sb[..], "lp="); let last = azno_kv(sb[..], "last="); let fresh = azno_kv(sb[..], "fresh=") == "1";
+	let idx = azno_kv(sb[..], "idx=") == "1"; let who = if azno_kv(sb[..], "src=") == "yahoo" { "Yahoo Finance" } else { "Azno" }; let cur = if idx { "" } else { "$" };
 	var span byte[>..] = []; for c in azno_kv(sb[..], "span=") { span.push(if c == '_' { ' ' } else { c }); }
 	g_azno_facts.clear(); g_azno_note.clear();
 	g_azno_lbl.clear(); format(g_azno_lbl, tk[..]);
-	if lp.len > 0 { format(g_azno_facts, "live price $", lp); } else if fresh && last.len > 0 { format(g_azno_facts, "last price $", last); }
-	if fresh && g_azno_facts.len > 0 { format(g_azno_facts, ", ", azno_kv(sb[..], "chg="), "% over the past ", span[..], " on the ", tf[..], " chart, low $", azno_kv(sb[..], "lo="), ", high $", azno_kv(sb[..], "hi=")); }
+	if lp.len > 0 { format(g_azno_facts, "live ", if idx { "level " } else { "price $" }, lp); } else if fresh && last.len > 0 { format(g_azno_facts, "last ", if idx { "level " } else { "price $" }, last); }
+	if fresh && g_azno_facts.len > 0 { format(g_azno_facts, ", ", azno_kv(sb[..], "chg="), "% over the past ", span[..], " on the ", tf[..], " chart, low ", cur, azno_kv(sb[..], "lo="), ", high ", cur, azno_kv(sb[..], "hi=")); }
 	var pb byte[>..] = []; read_file(png, pb);
 	let has_png = fresh && pb.len >= 777 && pb[1] == 'P' && pb[2] == 'N' && pb[3] == 'G';
 	var uurl byte[>..] = [];
 	let ru = if has_png { haven_upload(png, "image/png", up, uurl) } else { 1 };
 	run_command(str("rm -rf '", tmp, "'"));
-	if g_azno_facts.len == 0 { format(out, "azno_chart error: Azno finds no market price for ", tk[..], "."); return; }
+	if g_azno_facts.len == 0 { format(out, "azno_chart error: no market price for ", tk[..], " from Azno or Yahoo Finance."); return; }
 	if ru != 0 {
 		g_azno_note.append(if last.len > 0 && !fresh { "Azno's chart for it is still catching up, so ask again in a couple of minutes for the chart." } else if has_png { "The chart image didn't post this time." } else { "Azno has no chart for it." });
-		format(out, "azno_chart: no chart image. Azno live figures for ", tk[..], ": ", g_azno_facts[..], ".");
+		format(out, "azno_chart: no chart image. ", who, " live figures for ", tk[..], ": ", g_azno_facts[..], ".");
 		return;
 	}
-	format(out, "GENERATED_IMAGE_UPLOADED: ", uurl[..], "\nAzno live figures for ", tk[..], ": ", g_azno_facts[..], ". The chart image is attached to your reply automatically.");
+	format(out, "GENERATED_IMAGE_UPLOADED: ", uurl[..], "\n", who, " live figures for ", tk[..], ": ", g_azno_facts[..], ". The chart image is attached to your reply automatically.");
 	g_azno_up.clear(); g_azno_up.append(uurl[..]);
 }
 fn exec_tool(tool const byte[:], arg const byte[:], llm_base const byte[:], pdir const byte[:], out byte[>..]&) {
@@ -1455,14 +1681,26 @@ fn tools_selftest() bool {
 	let z3 = wants_azno_chart("$nvda daily chart please", "", ztk, ztf) && ztk[..] == "NVDA" && ztf[..] == "1d" && wants_azno_chart("How about cbrs", "Adam: Bitcoin is trading at $47,499", ztk, ztf) && ztk[..] == "CBRS" && wants_azno_chart("No, how is the CBRS ticker looking", "", ztk, ztf) && ztk[..] == "CBRS" && wants_azno_chart("I meant how is CBRS", "Adam: here is the chart", ztk, ztf) && ztk[..] == "CBRS";
 	let z4 = !wants_azno_chart("draw a pie chart of sales", "", ztk, ztf) && !wants_azno_chart("can you chart a path forward for me", "", ztk, ztf) && !wants_azno_chart("what are you doing", "", ztk, ztf) && !wants_azno_chart("how about lunch", "we talked about food", ztk, ztf) && !wants_azno_chart("how is it going", "", ztk, ztf) && wants_azno_chart("how is tesla looking today", "", ztk, ztf) && ztk[..] == "TSLA" && wants_azno_chart("Can you show me a chart of gme?", "", ztk, ztf) && ztk[..] == "GME" && wants_azno_chart("pull up the amd chart", "", ztk, ztf) && ztk[..] == "AMD";
 	let z5 = wants_azno_chart("@adam how's GDE look?", "", ztk, ztf) && ztk[..] == "GDE" && wants_azno_chart("hows gde looking", "", ztk, ztf) && ztk[..] == "GDE" && wants_azno_chart("what does NVDA look like", "", ztk, ztf) && ztk[..] == "NVDA" && wants_azno_chart("@adam how's gde look?", "", ztk, ztf) && ztk[..] == "GDE" && !wants_azno_chart("can you look at this for me", "", ztk, ztf) && !wants_azno_chart("how do I look", "", ztk, ztf);
+	let z6 = wants_azno_chart("@Adam can you show me  gde?", "", ztk, ztf) && ztk[..] == "GDE" && !g_az_sure && wants_azno_chart("@Adam how's VIX doing?", "", ztk, ztf) && ztk[..] == "VIX" && g_az_sure && wants_azno_chart("gde price", "", ztk, ztf) && ztk[..] == "GDE" && !wants_azno_chart("show me what you got", "", ztk, ztf) && !wants_azno_chart("can you show me that again", "", ztk, ztf) && !wants_azno_chart("give me a minute to think about where the logs are", "", ztk, ztf);
+	let zt = str("/tmp/azno-mkt-", str(time_ns()));
+	make_dir(zt);
+	let zj = "{\"chart\":{\"result\":[{\"meta\":{\"regularMarketPrice\":21.5,\"regularMarketTime\":1796800000},\"timestamp\":[1796780000,1796783600,1796787200,1796790800],\"indicators\":{\"quote\":[{\"open\":[20.0,21.0,22.0,21.0],\"high\":[21.5,22.5,23.0,22.0],\"low\":[19.5,20.5,21.0,20.5],\"close\":[21.0,22.0,21.2,21.5]}]}}]}}";
+	let zb = mkt_build(zj, "VIX", "1h", 1796800100, zt);
+	var zs byte[>..] = []; read_file(str(zt, "/st.txt"), zs);
+	var zp byte[>..] = []; read_file(str(zt, "/c.png"), zp);
+	var zy byte[>..] = []; mkt_sym("VIX", zy); var zc byte[>..] = []; mkt_sym("BTC", zc);
+	let z7 = zb && azno_kv(zs[..], "lp=") == "21.50" && azno_kv(zs[..], "chg=") == "+2.38" && azno_kv(zs[..], "lo=") == "19.50" && azno_kv(zs[..], "hi=") == "23.00" && azno_kv(zs[..], "span=") == "3_hours" && azno_kv(zs[..], "fresh=") == "1" && azno_kv(zs[..], "idx=") == "1" && zp.len > 777 && zp.len < 77777 && zp[1] == 'P' && zy[..] == "%5EVIX" && zc[..] == "BTC-USD" && !mkt_idx("GDE") && mkt_idx("VIX");
+	run_command(str("rm -rf '", zt, "'"));
+	let zv = "live level 21.50, +2.38% over the past 3 hours on the 1h chart, low 19.50, high 23.00";
+	let z8 = azno_reply_ok("VIX is at 21.50, up 2.38% over the past 3 hours.", zv) && !azno_reply_ok("VIX is at 24.00, up 2.38% over the past 3 hours.", zv) && !azno_reply_ok("VIX is at $9.99 right now.", zv);
 	azno_spec("eth 4h", false, ztk, ztf);
-	if !z1 || !z2 || !z3 || !z4 || !z5 || ztk[..] != "ETH" || ztf[..] != "4h" { print("tools_selftest FAIL azno_chart parse: ", z1, z2, z3, z4, z5, " ", ztk, " ", ztf); run_command(str("rm -rf '", td, "'")); return false; }
+	if !z1 || !z2 || !z3 || !z4 || !z5 || !z6 || !z7 || !z8 || ztk[..] != "ETH" || ztf[..] != "4h" { print("tools_selftest FAIL azno_chart parse: ", z1, z2, z3, z4, z5, z6, z7, z8, " ", ztk, " ", ztf); run_command(str("rm -rf '", td, "'")); return false; }
 	let zf = "live price $46886.91, -22.52% over the past 7 days on the 1h chart, low $41312.28, high $61250.18";
 	if !azno_reply_ok("Bitcoin's at $46,886.91, down 22.52% over the past 7 days.", zf) || azno_reply_ok("Bitcoin is trading at $46,886.91, lower than last week's close of $58,378.27.", zf) || azno_reply_ok("Azno doesn't track CBRS as a ticker. Say that plainly in one short sentence and invent no prices.", zf) { print("tools_selftest FAIL azno reply guard"); run_command(str("rm -rf '", td, "'")); return false; }
 	var zlive byte[>..] = [];
 	if env("AZNO_SELFTEST", zlive) && zlive.len > 0 {
 		o.clear(); azno_chart(zlive[..], o); print("azno_chart live: ", o);
-		if !contains(o[..], "GENERATED_IMAGE_UPLOADED") && !contains(o[..], "Azno live figures") { run_command(str("rm -rf '", td, "'")); return false; }
+		if !contains(o[..], "GENERATED_IMAGE_UPLOADED") && !contains(o[..], " live figures for ") { run_command(str("rm -rf '", td, "'")); return false; }
 	}
 	true
 }
@@ -2354,6 +2592,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	}
 	var az_tk byte[>..] = []; var az_tf byte[>..] = []; var az_hit = false;
 	if !game && wants_azno_chart(msg, str(reply_ctx, "\n", tail(chan_hist, 777)), az_tk, az_tf) {
+			let az_sure = g_az_sure;
 		let az_arg = str(az_tk[..], " ", az_tf[..]);
 		print(bot_name, " [step=0 zero-llm-wake azno_chart: ", az_arg, "]"); flush_stdout();
 		status_set(bot_name, "azno_chart", az_arg, "running");
@@ -2361,7 +2600,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		tools_log.append("- azno_chart("); tools_log.append(az_arg); tools_log.append(") -> "); tools_log.append(cut(gres_z, 140)); tools_log.push('\n');
 		az_hit = g_azno_facts.len > 0;
 		if az_hit { sp_tool.clear(); format(convo, "\n\nAZNO LIVE MARKET DATA for the ticker this message asks about, ", az_tk[..], if g_azno_up.len > 0 { " (the chart image is attached to your reply automatically)" } else { "" }, ": ", g_azno_facts[..], ". Answer about ", az_tk[..], " with these figures in your own words."); }
-		else { out.clear(); format(out, "Azno finds no market price for ", az_tk[..], "."); return true; }
+		else if az_sure { out.clear(); format(out, "I can't find a market price for ", az_tk[..], " on Azno or Yahoo Finance."); return true; }
 	}
 	var edit_img_u byte[>..] = [];
 	if !game && wants_image_reangle(msg) && g_last_img_prompt.len > 0 && (trim(reply_ctx).len > 0 || contains_ci(msg, "it") || contains_ci(msg, "that") || contains_ci(msg, "same") || find_img_token(tail(chan_hist, 1200), hbase[..], edit_img_u, true)) {
