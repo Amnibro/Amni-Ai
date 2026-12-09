@@ -1699,6 +1699,22 @@ fn echoes(reply const byte[:], own const byte[:], n int) bool {
 	}
 	false
 }
+fn unmention(q const byte[:], clean byte[>..]&) {
+	var o byte[>..] = [];
+	for i in clean.len {
+		var j = i + 1; while j < clean.len && name_char(clean[j]) { j++; }
+		if !(clean[i] == '@' && (i == 0 || clean[i - 1] == ' ' || clean[i - 1] == '\n' || clean[i - 1] == '(') && j > i + 1 && !contains_ci(q, clean[i..j])) { o.push(clean[i]); }
+	}
+	clean.clear(); clean.append(o);
+}
+fn drop_own(hist const byte[:], bot const byte[:], out byte[>..]&) {
+	var mine = false;
+	for hl in split(hist, '\n') {
+		var ce = 0; while ce < hl.len && hl[ce] != ':' { ce++; }
+		if ce > 0 && ce + 1 < hl.len && is_handle(hl[..ce]) { mine = eq_ci(hl[..ce], bot); }
+		if !mine && hl.len > 0 { out.append(hl); out.push('\n'); }
+	}
+}
 fn self_twin(prev const byte[:], reply const byte[:], loose bool) bool {
 	prev.len >= 75 && (near_same(prev, reply, 9) || (loose && (near_same(prev, reply, 7) || echoes(reply, prev, 12))))
 }
@@ -2768,11 +2784,18 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 				tex_rewind(tx, p_turn, convo, sent, gens);
 				continue;
 			}
+			if !game { unmention(q, clean); }
 			var eg_why byte[>..] = [];
 			let full_hist = str(chan_hist, "\n", ch_live[..], "\n", hist_ext[..]);
 			if egress_bad_chat(q, tools_log, clean, eg_why, full_hist[..]) && grades < 2 && step < 10 {
 				grades++; grade.clear(); grade.append("none"); gw.clear(); gw.append(eg_why);
 				print(bot_name, " [egress guard rejected draft: ", eg_why, "]"); flush_stdout();
+				if tx.ready && starts_with(eg_why[..], "repeated an earlier bot reply") {
+					var others byte[>..] = []; drop_own(chan_hist, bot_name, others);
+					tex_chat(tx, convo[..ql], tail(others, 1777), bot_name, str(qb, "\n[HARNESS]: You already used your earlier lines. Write something brand new for ", speaker, ", built from names and things people actually said above."));
+					sent = convo.len; gens = 0;
+					continue;
+				}
 				convo.append(str("\n\n[HARNESS]: Draft rejected (", eg_why, "). Call channel_history, amni_kb, haven_kb, web_fetch, or web_search if needed, and answer ONLY ", speaker, "'s actual question directly in 2-3 plain sentences using verified facts."));
 				tex_rewind(tx, p_turn, convo, sent, gens);
 				continue;
@@ -2780,9 +2803,9 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			grade.clear(); grade.append("done");
 		}
 		var hard_eg byte[>..] = [];
-		if !game && egress_bad_chat(q, tools_log, clean, hard_eg, hist_ext[..]) && !starts_with(hard_eg[..], "repeated an earlier bot reply") {
+		if !game && egress_bad_chat(q, tools_log, clean, hard_eg, hist_ext[..]) {
 			clean.clear();
-			clean.append("I couldn't verify that from a public source or live tool right now, and local host folders are sandboxed — I'd rather say that plainly than guess.");
+			clean.append(if starts_with(hard_eg[..], "repeated an earlier bot reply") { "I keep landing on the same lines, so no rerun from me. Hand me a name or a fresh detail and I'll come at it from there." } else { "I couldn't verify that from a public source or live tool right now, and local host folders are sandboxed — I'd rather say that plainly than guess." });
 		}
 		var seen byte[>..] = []; seen.append(sys); seen.append(convo);
 		keep_links(clean, seen, out);
