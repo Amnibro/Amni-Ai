@@ -94,7 +94,7 @@ fn proc_line(p Proc&, ms int, out byte[>..]&) bool {
 		let nl = find(p.buf, "\n", 0);
 		if nl >= 0 { out.append(p.buf[..nl]); var rest byte[>..] = []; rest.append(p.buf[nl + 1..]); p.buf.clear(); p.buf.append(rest); return true; }
 		let left = (end - clock_ns()) / 1000000;
-		if left <= 0 || !fd_ready(p.rfd, left) { return false; }
+		if !fd_ready(p.rfd, if left > 0 { left } else { 0 }) { return false; }
 		var chunk byte[>..] = []; chunk.resize(65536, 0);
 		let n = c_read(p.rfd as i32, ffi::ptr(chunk[..]), 65536 as uint);
 		if n <= 0 { return false; }

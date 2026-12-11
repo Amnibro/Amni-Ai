@@ -35,8 +35,9 @@ var PICK = Proc{}; var PICKING = false; var POUT byte[>..] = [];
 var VIEW = 0; var STEPS_ON = true; var SAVED = 0.0;
 var URL byte[>..] = []; var STEPS byte[>..] = []; var SYS byte[>..] = []; var PROV = false; var WS byte[>..] = [];
 var EP = net::Http{}; var EP_ON = false; var EP_T = 0.0; var EP_ST = 0; var EP_MODEL byte[>..] = []; var EP_PATH = 0; var EP_DONE_T = -100.0;
-var BACKEND byte[>..] = []; var OLLAMA_URL byte[>..] = []; var OLLAMA_MODEL byte[>..] = []; var HELIUM_URL byte[>..] = []; var API_URL byte[>..] = []; var API_MODEL byte[>..] = []; var API_TYPED byte[>..] = []; var KEY_SAVED = false; var KEY_MSG byte[>..] = [];
+var BACKEND byte[>..] = []; var OLLAMA_URL byte[>..] = []; var OLLAMA_MODEL byte[>..] = []; var HELIUM_URL byte[>..] = []; var HELIUM_MODEL byte[>..] = []; var API_URL byte[>..] = []; var API_MODEL byte[>..] = []; var API_TYPED byte[>..] = []; var KEY_SAVED = false; var KEY_MSG byte[>..] = [];
 var MODELS byte[>..][>..] = []; var TAGS = net::Http{}; var TAGS_ON = false; var TAGS_T = 0.0; var TAGS_ST = 0;
+var HMODELS byte[>..][>..] = []; var HM = net::Http{}; var HM_ON = false; var HM_T = 0.0; var HM_ST = 0;
 var CTLS Ctl[>..] = []; var FOLLOW = true; var EXE_DIR byte[>..] = [];
 fn col(v int) ui::Color { ui::rgb((v >> 16) & 255, (v >> 8) & 255, v & 255) }
 fn none() ui::Color { ui::rgba(0, 0, 0, 0) }
@@ -66,23 +67,23 @@ fn backend_name() byte[>..] { if BACKEND == "ollama" { str("Ollama") } else if B
 fn origin_of(u const byte[:]) byte[>..] { let t = trim(u); let s = find(t, "://", 0); if s < 0 { return str(t); } var e = s + 3; while e < t.len && t[e] != '/' { e++; } str(t[..e]) }
 fn chat_url_of(u const byte[:]) byte[>..] { let o = origin_of(u); if o.len == 0 { str("") } else { str(o, "/v1/chat/completions") } }
 fn active_base() byte[>..] { origin_of(if BACKEND == "ollama" { OLLAMA_URL } else if BACKEND == "api" { API_URL } else { HELIUM_URL }) }
-fn active_model() byte[..] { if BACKEND == "ollama" { OLLAMA_MODEL[..] } else if BACKEND == "api" { API_MODEL[..] } else { "" } }
+fn active_model() byte[..] { if BACKEND == "ollama" { OLLAMA_MODEL[..] } else if BACKEND == "api" { API_MODEL[..] } else if BACKEND == "helium" { HELIUM_MODEL[..] } else { "" } }
 fn sync_url() { URL = chat_url_of(active_base()); }
 fn refresh_key_flag() { var k byte[>..] = []; KEY_SAVED = sec_get(API_KEY_HANDLE, k) && k.len > 0; }
 fn cfg_val(v const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(v, d); if e.len == 0 { str(jstr(d, r)) } else { str(v) } }
 fn cfg_read() {
-	BACKEND = str("helium"); OLLAMA_URL = str("http://127.0.0.1:11434"); OLLAMA_MODEL.clear(); HELIUM_URL = getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8797/v1/chat/completions"); API_URL.clear(); API_MODEL.clear();
+	BACKEND = str("helium"); OLLAMA_URL = str("http://127.0.0.1:11434"); OLLAMA_MODEL.clear(); HELIUM_URL = getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8797/v1/chat/completions"); HELIUM_MODEL.clear(); API_URL.clear(); API_MODEL.clear();
 	var saw_helium = false; var legacy byte[>..] = [];
 	STEPS = getenv_or("AMNI_TOOL_STEPS", "7"); SYS.clear(); PROV = false; WS = home();
 	PLAN_POLICY = plan_policy();
 	var raw byte[>..] = []; let _cfg_loaded = read_file(cfg_path(), raw);
-	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" && v.len > 0 { legacy = copy(v); } else if k == "backend" && backend_known(lc(v)) { BACKEND = lc(v); } else if k == "ollama_url" && v.len > 0 { OLLAMA_URL = copy(v); } else if k == "ollama_model" { OLLAMA_MODEL = copy(v); } else if k == "helium_url" && v.len > 0 { HELIUM_URL = copy(v); saw_helium = true; } else if k == "api_url" { API_URL = copy(v); } else if k == "api_model" { API_MODEL = copy(v); } else if k == "steps" && v.len > 0 { STEPS = copy(v); } else if k == "system" { SYS = copy(v); } else if k == "providers" { PROV = v == "1"; } else if k == "workspace" && v.len > 0 { WS = copy(v); } else if k == "plan_policy" && (v == "always" || v == "worthwhile" || v == "skip") { PLAN_POLICY = copy(v); } }
+	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" && v.len > 0 { legacy = copy(v); } else if k == "backend" && backend_known(lc(v)) { BACKEND = lc(v); } else if k == "ollama_url" && v.len > 0 { OLLAMA_URL = copy(v); } else if k == "ollama_model" { OLLAMA_MODEL = copy(v); } else if k == "helium_url" && v.len > 0 { HELIUM_URL = copy(v); saw_helium = true; } else if k == "helium_model" { HELIUM_MODEL = copy(v); } else if k == "api_url" { API_URL = copy(v); } else if k == "api_model" { API_MODEL = copy(v); } else if k == "steps" && v.len > 0 { STEPS = copy(v); } else if k == "system" { SYS = copy(v); } else if k == "providers" { PROV = v == "1"; } else if k == "workspace" && v.len > 0 { WS = copy(v); } else if k == "plan_policy" && (v == "always" || v == "worthwhile" || v == "skip") { PLAN_POLICY = copy(v); } }
 	var e1 byte[>..] = []; if env("AMNI_BACKEND", e1) && backend_known(lc(trim(e1))) { BACKEND = lc(trim(e1)); }
 	if legacy.len > 0 && !saw_helium { HELIUM_URL = copy(legacy); }
-	OLLAMA_URL = env_or("AMNI_OLLAMA_URL", OLLAMA_URL); OLLAMA_MODEL = env_or("AMNI_OLLAMA_MODEL", OLLAMA_MODEL); HELIUM_URL = env_or("AMNI_HELIUM_URL", HELIUM_URL); API_URL = env_or("AMNI_API_URL", API_URL); API_MODEL = env_or("AMNI_API_MODEL", API_MODEL);
+	OLLAMA_URL = env_or("AMNI_OLLAMA_URL", OLLAMA_URL); OLLAMA_MODEL = env_or("AMNI_OLLAMA_MODEL", OLLAMA_MODEL); HELIUM_URL = env_or("AMNI_HELIUM_URL", HELIUM_URL); HELIUM_MODEL = env_or("AMNI_HELIUM_MODEL", HELIUM_MODEL); API_URL = env_or("AMNI_API_URL", API_URL); API_MODEL = env_or("AMNI_API_MODEL", API_MODEL);
 	sync_url(); refresh_key_flag();
 }
-fn cfg_save() { sync_url(); var o byte[>..] = []; o.append("url = "); jq(o, URL); o.append("\nbackend = "); jq(o, BACKEND); o.append("\nollama_url = "); jq(o, OLLAMA_URL); o.append("\nollama_model = "); jq(o, OLLAMA_MODEL); o.append("\nhelium_url = "); jq(o, HELIUM_URL); o.append("\napi_url = "); jq(o, API_URL); o.append("\napi_model = "); jq(o, API_MODEL); o.append("\nsteps = "); jq(o, STEPS); o.append("\nsystem = "); jq(o, SYS); o.append(if PROV { "\nproviders = \"1\"\nworkspace = " } else { "\nproviders = \"0\"\nworkspace = " }); jq(o, WS); o.append("\nplan_policy = "); jq(o, PLAN_POLICY); o.push('\n'); let p = cfg_path(); make_dirs(parent_dir(p)); write_file_atomic(p, o); SAVED = clock(); }
+fn cfg_save() { sync_url(); var o byte[>..] = []; o.append("url = "); jq(o, URL); o.append("\nbackend = "); jq(o, BACKEND); o.append("\nollama_url = "); jq(o, OLLAMA_URL); o.append("\nollama_model = "); jq(o, OLLAMA_MODEL); o.append("\nhelium_url = "); jq(o, HELIUM_URL); o.append("\nhelium_model = "); jq(o, HELIUM_MODEL); o.append("\napi_url = "); jq(o, API_URL); o.append("\napi_model = "); jq(o, API_MODEL); o.append("\nsteps = "); jq(o, STEPS); o.append("\nsystem = "); jq(o, SYS); o.append(if PROV { "\nproviders = \"1\"\nworkspace = " } else { "\nproviders = \"0\"\nworkspace = " }); jq(o, WS); o.append("\nplan_policy = "); jq(o, PLAN_POLICY); o.push('\n'); let p = cfg_path(); make_dirs(parent_dir(p)); write_file_atomic(p, o); SAVED = clock(); }
 fn child_env() byte[>..][>..] {
 	var raw byte[>..] = []; read_file("/proc/self/environ", raw); var o byte[>..][>..] = [];
 	for kv in split(raw, 0 as! byte) { if kv.len == 0 || starts_with(kv, "AMNI_LLM_URL=") || starts_with(kv, "AMNI_CTX_ID=") || starts_with(kv, "AMNI_STREAM_FILE=") || starts_with(kv, "AMNI_TOOL_STEPS=") || starts_with(kv, "AMNI_SYSTEM=") || starts_with(kv, "AMNI_PROVIDERS_ENABLED=") || starts_with(kv, "AMNI_WORKDIR=") || starts_with(kv, "AMNI_PLAN_POLICY=") || starts_with(kv, "AMNI_LLM_MODEL=") || starts_with(kv, "AMNI_LLM_KEY=") || starts_with(kv, "AMNI_LLM_KEY_HANDLE=") || starts_with(kv, "AMNI_BACKEND=") { continue; } o.push(str(kv)); }
@@ -216,10 +217,17 @@ fn poll_helper() {
 }
 fn pick_folder() {
 	if PICKING { return; }
-	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("kdialog --getexistingdirectory \"$1\" 2>/dev/null || zenity --file-selection --directory --filename=\"$1/\" 2>/dev/null")); av.push(str("pick")); av.push(copy(WS));
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("if command -v kdialog >/dev/null 2>&1; then exec kdialog --title \"Choose a folder\" --getexistingdirectory \"$1\" 2>/dev/null; else exec zenity --file-selection --directory --title=\"Choose a folder\" --filename=\"$1/\" 2>/dev/null; fi")); av.push(str("pick")); av.push(copy(WS));
 	var ev = child_env(); if proc_spawn(av, ev, PICK) { PICKING = true; POUT.clear(); }
 }
-fn poll_picker() { if !PICKING { return; } drain(PICK, POUT); var rc = 0; if !reaped(PICK, rc) { return; } drain(PICK, POUT); finish(PICK); PICKING = false; let p = trim(POUT); if rc == 0 && p.len > 0 && is_dir(p) { WS = str(p); FT_DIR = str(p); scan_tree(); cfg_save(); } }
+fn poll_picker() {
+	if !PICKING { return; }
+	drain(PICK, POUT); var rc = 0; if !reaped(PICK, rc) { return; }
+	drain(PICK, POUT); POUT.append(PICK.buf[..]); PICK.buf.clear();
+	finish(PICK); PICKING = false;
+	var p byte[>..] = []; for ln in split(POUT, '\n') { let t = trim(ln); if t.len > 0 { p = str(t); } }
+	if rc == 0 && p.len > 0 && is_dir(p) { WS = str(p); FT_DIR = str(p); scan_tree(); cfg_save(); }
+}
 fn open_terminal() {
 	var pre byte[>..] = []; pre.append(str("AMNI_LLM_URL=", desk_shq(URL), " AMNI_TOOL_STEPS=", desk_shq(STEPS), " AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" }, " AMNI_WORKDIR=", desk_shq(WS)));
 	let tm = active_model(); if tm.len > 0 { pre.append(str(" AMNI_LLM_MODEL=", desk_shq(tm))); }
@@ -227,19 +235,31 @@ fn open_terminal() {
 	let inner = str("t=$(command -v konsole || command -v kitty || command -v alacritty || command -v foot || command -v gnome-terminal || command -v xterm); exec env ", pre, " \"$t\" -e ", desk_shq(agent_bin()), " tui");
 	run_command(str("cd ", desk_shq(WS), " && setsid -f sh -c ", desk_shq(inner), " >/dev/null 2>&1"));
 }
-fn probe_path(i int) byte[>..] { if BACKEND == "ollama" { str("/api/tags") } else if BACKEND == "helium" { if i == 0 { str("/health") } else if i == 1 { str("/props") } else { str("/v1/models") } } else { str("/v1/models") } }
+fn probe_path(i int) byte[>..] { if BACKEND == "ollama" { str("/api/tags") } else if BACKEND == "helium" { if i == 0 { str("/props") } else if i == 1 { str("/v1/models") } else { str("/health") } } else { str("/v1/models") } }
 fn probe_last() int { if BACKEND == "helium" { 2 } else { 0 } }
 fn auth_headers() byte[>..] { var hd = str("Accept: application/json\r\n"); if BACKEND == "api" { var k byte[>..] = []; if sec_get(API_KEY_HANDLE, k) && k.len > 0 { hd.append(str("Authorization: Bearer ", k, "\r\n")); } } hd }
 fn probe_start() { EP = net::http_start("GET", str(active_base(), probe_path(EP_PATH)), auth_headers(), ""); EP_ON = true; EP_T = clock(); }
 fn probe() { EP_PATH = 0; EP_ST = 0; let b = active_base(); if b.len == 0 { EP_ON = false; EP_ST = 2; EP_DONE_T = clock(); return; } probe_start(); }
 fn tags_fetch() { if origin_of(OLLAMA_URL).len == 0 { TAGS_ON = false; TAGS_ST = 2; MODELS.clear(); return; } TAGS = net::http_start("GET", str(origin_of(OLLAMA_URL), "/api/tags"), "Accept: application/json\r\n", ""); TAGS_ON = true; TAGS_T = clock(); TAGS_ST = 0; }
-fn apply_backend() { sync_url(); refresh_key_flag(); probe(); if BACKEND == "ollama" { tags_fetch(); } }
+fn apply_backend() { sync_url(); refresh_key_flag(); probe(); if BACKEND == "ollama" { tags_fetch(); } if BACKEND == "helium" { hm_fetch(); } }
 fn pick_backend(b const byte[:]) { if BACKEND == b { return; } BACKEND = str(b); apply_backend(); cfg_save(); }
 fn poll_tags() {
 	if !TAGS_ON { return; }
 	let r = net::http_pump(TAGS); if r == net::HTTP_PENDING && clock() - TAGS_T < 4.0 { return; }
 	TAGS_ON = false; MODELS.clear(); TAGS_ST = if r == net::HTTP_DONE && TAGS.status == 200 { 1 } else { 2 };
 	if TAGS_ST == 1 { var d = json::Doc{}; let root, e = json::parse(TAGS.body, d); if e.len != 0 { TAGS_ST = 2; return; } json::each(d, json::member(d, root, "models")) { m => let n = jstr(d, json::member(d, m, "name")); if n.len > 0 { MODELS.push(str(n)); } }; }
+}
+fn hm_fetch() {
+	if origin_of(HELIUM_URL).len == 0 { HM_ON = false; HM_ST = 2; HMODELS.clear(); return; }
+	HM = net::http_start("GET", str(origin_of(HELIUM_URL), "/v1/models"), "Accept: application/json\r\n", "");
+	HM_ON = true; HM_T = clock(); HM_ST = 0; HMODELS.clear();
+}
+fn poll_hm() {
+	if !HM_ON { return; }
+	let r = net::http_pump(HM); if r == net::HTTP_PENDING && clock() - HM_T < 4.0 { return; }
+	HM_ON = false; HMODELS.clear(); HM_ST = if r == net::HTTP_DONE && HM.status == 200 { 1 } else { 2 };
+	if HM_ST == 1 { var d = json::Doc{}; let root, e = json::parse(HM.body, d); if e.len != 0 { HM_ST = 2; return; } json::each(d, json::member(d, root, "data")) { m => let id = jstr(d, json::member(d, m, "id")); if id.len > 0 { HMODELS.push(base_name(id)); } }; if HMODELS.len == 0 { json::each(d, json::member(d, root, "models")) { m => let id = jstr(d, json::member(d, m, "name")); if id.len > 0 { HMODELS.push(base_name(id)); } }; } }
+	if HM_ST == 1 && EP_MODEL.len == 0 && HMODELS.len > 0 && BACKEND == "helium" { EP_MODEL = str(HMODELS[0]); }
 }
 fn base_name(s const byte[:]) byte[>..] { var k = s.len - 1; while k >= 0 && s[k] != '/' { k--; } let b = s[k + 1..]; if ends_with(b, ".gguf") { str(b[..b.len - 5]) } else { str(b) } }
 fn poll_probe() {
@@ -329,11 +349,36 @@ fn plan_sync() {
 	if p.rev != PLAN_REV || p.state != PLAN.state { if !PLAN_DIRTY || p.rev != PLAN_REV { PLAN_EDIT = copy(p.text); PLAN_DIRTY = false; } PLAN_REV = p.rev; }
 	PLAN = copy(p);
 }
+fn clean_label(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; var sp = false; var i = 0;
+	while i < s.len {
+		let v = s[i] as int;
+		if v == 27 {
+			i += 1;
+			if i < s.len && s[i] == '[' {
+				i += 1;
+				while i < s.len { let p = s[i] as int; if p >= 0x40 && p <= 0x7e { break; } i += 1; }
+				i += 1;
+			} else if i < s.len && s[i] == ']' {
+				i += 1;
+				while i < s.len && s[i] != 7 && s[i] != 27 { i += 1; }
+				if i < s.len && s[i] == 27 { i += 1; }
+				i += 1;
+			} else if i < s.len {
+				i += 1;
+			}
+			continue;
+		}
+		if v < 32 || v == 127 { if !sp && o.len > 0 { o.push(' '); sp = true; } i += 1; continue; }
+		o.push(s[i]); if s[i] != ' ' && s[i] != '\t' { sp = false; } i += 1;
+	}
+	str(trim(o))
+}
 fn title_of(id const byte[:], p const byte[:]) byte[>..] {
 	for k in 0..TC_ID.len { if TC_ID[k] == id { return copy(TC_T[k]); } }
 	var h byte[>..] = []; read_file_range(p, 0, 8192, h); let nl = find(h, "\n", 0); if nl <= 0 { return str(""); }
 	var d = json::Doc{}; let r, e = json::parse(h[..nl], d); var t byte[>..] = []; if e.len == 0 { t.append(trim(jstr(d, json::member(d, r, "content")))); }
-	let l1 = find(t, "\n", 0); let tt = str(cut_utf8(if l1 > 0 { t[..l1] } else { t[..] }, 96)); TC_ID.push(str(id)); TC_T.push(copy(tt)); tt
+	let l1 = find(t, "\n", 0); let tt = clean_label(str(cut_utf8(if l1 > 0 { t[..l1] } else { t[..] }, 96))); TC_ID.push(str(id)); TC_T.push(copy(tt)); tt
 }
 fn scan_sessions() {
 	SS_T = clock(); SS.clear(); var ls byte[>..] = []; if !list_dir(ctx_dir(), ls) { return; }
@@ -364,14 +409,47 @@ fn wrap_into(t const byte[:], f ui::Font, w f32, m bool, b bool, out Line[>..]&)
 	}
 	out.push(Line{ t: copy(cur), m: m, b: b });
 }
+fn md_inline(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < s.len {
+		let c = s[i];
+		if c == '`' { i += 1; continue; }
+		if c == '*' && i + 1 < s.len && s[i + 1] == '*' { i += 2; continue; }
+		if c == '~' && i + 1 < s.len && s[i + 1] == '~' { i += 2; continue; }
+		if c == '[' {
+			var rb = i + 1; while rb < s.len && s[rb] != ']' { rb += 1; }
+			if rb + 1 < s.len && s[rb + 1] == '(' {
+				var rp = rb + 2; while rp < s.len && s[rp] != ')' { rp += 1; }
+				if rp < s.len { o.append(s[i + 1..rb]); i = rp + 1; continue; }
+			}
+		}
+		o.push(c); i += 1;
+	}
+	o
+}
+fn md_prefix(s const byte[:]) byte[>..] {
+	var lead = 0; while lead < s.len && (s[lead] == ' ' || s[lead] == '\t') { lead += 1; }
+	var body byte[..] = s[lead..];
+	var mark byte[>..] = [];
+	if starts_with(body, "- ") || starts_with(body, "* ") || starts_with(body, "+ ") { mark.append("\xc2\xb7  "); body = body[2..]; }
+	else if starts_with(body, "> ") { mark.append("\xc2\xbb  "); body = body[2..]; }
+	if mark.len == 0 { return str(s); }
+	var o byte[>..] = []; for k in 0..lead { o.push(' '); } o.append(mark); o.append(body); o
+}
 fn lay(text const byte[:], w f32, md bool, f ui::Font, out Line[>..]&) {
-	out.clear(); var code = false;
+	out.clear(); var code = false; var blanks = 0;
 	for raw in split(text, '\n') {
-		if md && starts_with(trim(raw), "```") { code = !code; out.push(Line{ t: str(""), m: true, b: false }); continue; }
-		if code { wrap_into(raw, F_MONO, w - 24.0, true, false, out); continue; }
-		let hd = md && starts_with(raw, "#"); var s = str(raw); if hd { var k = 0; while k < s.len && s[k] == '#' { k++; } s = str(trim(s[k..])); }
-		if md { var o byte[>..] = []; var k = 0; while k < s.len { if k + 1 < s.len && s[k] == '*' && s[k + 1] == '*' { k += 2; } else { o.push(s[k]); k++; } } s = copy(o); }
-		if s.len == 0 { out.push(Line{}); } else { wrap_into(s, if hd { F_SEMI } else { f }, w, false, hd, out); }
+		if md { let t = trim(raw); if starts_with(t, "```") || starts_with(t, "~~~") { code = !code; continue; } }
+		if code { if raw.len > 0 { wrap_into(str("  ", raw), F_MONO, w - 24.0, true, false, out); } else { out.push(Line{ t: str(""), m: true, b: false }); } continue; }
+		var s = str(raw);
+		if md {
+			let t = trim(s);
+			if t.len == 0 { if blanks == 0 && out.len > 0 && out[out.len - 1].t.len > 0 { out.push(Line{}); } blanks += 1; continue; }
+			blanks = 0;
+			if starts_with(t, "#") { var k = 0; while k < t.len && t[k] == '#' { k++; } s = str(trim(t[k..])); if out.len > 0 && out[out.len - 1].t.len > 0 { out.push(Line{}); } wrap_into(md_inline(s), F_SEMI, w, false, true, out); continue; }
+			s = md_prefix(md_inline(s));
+		}
+		if s.len == 0 { out.push(Line{}); } else { wrap_into(s, f, w, false, false, out); }
 	}
 }
 fn lh(l Line&) f32 { if l.m { 20.0 } else { 22.0 } }
@@ -660,7 +738,8 @@ fn status_chip(c ui::Context, x f32, y f32, w f32) {
 fn settings(c ui::Context, x f32, w f32) {
 	let top f32 = 68.0; let hh = H as f32 - top; let cw = min(640.0, w - 48.0); let cx = x + (w - cw) * 0.5;
 	if pane(c, "settings", x, top, w, hh, true) {
-		ui::layout_space_begin(c, ui::STATIC as int, max(hh, 1180.0 + ((MODELS.len + 1) / 2) as f32 * 56.0), 99); PY = top;
+		let mr = if BACKEND == "ollama" { MODELS.len } else if BACKEND == "helium" { HMODELS.len } else { 0 };
+		ui::layout_space_begin(c, ui::STATIC as int, max(hh, 1180.0 + ((mr + 1) / 2) as f32 * 56.0), 99); PY = top;
 		var y = top + 26.0;
 		label(c, cx, y, cw, "Backend"); y += 28.0;
 		let bw = (cw - 24.0) / 3.0;
@@ -675,13 +754,23 @@ fn settings(c ui::Context, x f32, w f32) {
 			let mw = (cw - 12.0) / 2.0;
 			for i in 0..MODELS.len {
 				let mx = cx + (i % 2) as f32 * (mw + 12.0);
-				if btn(c, mx, y, mw, 44.0, fit(MODELS[i], F_BODY, mw - 24.0), if MODELS[i] == OLLAMA_MODEL { 2 } else { 0 }) { OLLAMA_MODEL = str(MODELS[i]); probe(); }
+				if btn(c, mx, y, mw, 44.0, fit(MODELS[i], F_BODY, mw - 24.0), if MODELS[i] == OLLAMA_MODEL { 2 } else { 0 }) { OLLAMA_MODEL = str(MODELS[i]); probe(); cfg_save(); }
 				if i % 2 == 1 || i == MODELS.len - 1 { y += 56.0; }
 			}
 			y += 12.0;
 		} else if BACKEND == "helium" {
 			label(c, cx, y, cw, "Helium inference URL"); y += 28.0;
 			let _h = field(c, cx, y, cw, 44.0, HELIUM_URL, false, "helium-url"); y += 56.0;
+			label(c, cx, y, cw, if HELIUM_MODEL.len > 0 { str("Model: ", HELIUM_MODEL) } else { "Model (blank lets the server choose)" }); y += 28.0;
+			let _m = field(c, cx, y, cw, 44.0, HELIUM_MODEL, false, "helium-model"); y += 56.0;
+			label(c, cx, y, cw, if HM_ON { "Models on this endpoint: loading..." } else if HM_ST == 2 { "Models on this endpoint: could not read /v1/models (type an id above)" } else if HMODELS.len == 0 { "Models on this endpoint: none listed (type an id above)" } else { "Click a model to use it" }); y += 28.0;
+			let mw = (cw - 12.0) / 2.0;
+			for i in 0..HMODELS.len {
+				let mx = cx + (i % 2) as f32 * (mw + 12.0);
+				if btn(c, mx, y, mw, 44.0, fit(HMODELS[i], F_BODY, mw - 24.0), if HMODELS[i] == HELIUM_MODEL { 2 } else { 0 }) { HELIUM_MODEL = str(HMODELS[i]); probe(); cfg_save(); }
+				if i % 2 == 1 || i == HMODELS.len - 1 { y += 56.0; }
+			}
+			y += 12.0;
 			txt(c, cx, y, cw, 20.0, fit("The local Helium engine (bonsai_serve) or a llama-server on this machine, over OpenAI-compatible chat completions.", F_SMALL, cw), F_SMALL, C_DIM); y += 32.0;
 		} else {
 			label(c, cx, y, cw, "API base URL (OpenAI-compatible)"); y += 28.0;
@@ -695,6 +784,7 @@ fn settings(c ui::Context, x f32, w f32) {
 		let tw = (cw - 12.0) / 2.0;
 		if btn(c, cx, y, tw, 44.0, "Test connection", 0) { apply_backend(); }
 		if BACKEND == "ollama" { if btn(c, cx + tw + 12.0, y, tw, 44.0, "Refresh models", 0) { tags_fetch(); } }
+		if BACKEND == "helium" { if btn(c, cx + tw + 12.0, y, tw, 44.0, "Refresh models", 0) { hm_fetch(); } }
 		y += 56.0;
 		status_chip(c, cx, y, cw); y += 58.0;
 		label(c, cx, y, cw, "Max tool steps per turn"); y += 28.0;
@@ -945,7 +1035,7 @@ fn audit(path const byte[:]) int {
 	print(str("geometry: ", CTLS.len, " controls, ", bad, " failures")); bad
 }
 fn tick(c ui::Context, target gfx::Texture, live bool) {
-	poll_turn(); poll_helper(); poll_probe(); poll_tags(); poll_picker(); poll_diff(); term_poll();
+	poll_turn(); poll_helper(); poll_probe(); poll_tags(); poll_hm(); poll_picker(); poll_diff(); term_poll();
 	if clock() - SS_T > 2.0 { scan_sessions(); } if clock() - PEND_T > 1.0 { refresh_pending(); }
 	load_ctx();
 	if live { ui::input_from_gfx(c); if INJ > 0 { ui::input_begin(c); ui::input_motion(c, IX, IY); ui::input_button(c, ui::BUTTON_LEFT as int, IX, IY, INJ == 1); ui::input_end(c); INJ = if INJ == 1 { 2 } else { 0 }; } let ss = gfx::screen_size(); W = ss.x as int; H = ss.y as int; } else { ui::input_begin(c); ui::input_end(c); }
@@ -984,11 +1074,11 @@ fn main() {
 	s.edit.rounding = 4.0; s.edit.border = 1.0; s.edit.border_color = col(C_BORDER); s.edit.padding = float2{ 12.0, 12.0 }; s.edit.row_padding = 4.0; s.edit.cursor_size = 2.0; s.edit.selected_normal = col(C_ACCENT); s.edit.selected_hover = col(C_ACCENT); s.edit.selected_text_normal = col(C_INK); s.edit.selected_text_hover = col(C_INK); s.edit.text_normal = col(C_TEXT); s.edit.text_hover = col(C_TEXT); s.edit.text_active = col(C_TEXT); s.edit.cursor_normal = col(C_TEXT); s.edit.cursor_hover = col(C_TEXT);
 	ui::set_style(c, s);
 	let lt = gfx::load_texture(str(ad, "/mark-64.png"), 0); if lt.id != 0 { LOGO = ui::image_id(lt.id); HAS_LOGO = true; }
-	probe(); if BACKEND == "ollama" { tags_fetch(); }
+	probe(); if BACKEND == "ollama" { tags_fetch(); } if BACKEND == "helium" { hm_fetch(); }
 	var auto byte[>..] = []; if env("AMNI_DESKTOP_PROMPT", auto) && auto.len > 0 { start_turn(auto); }
 	if SHOT {
 		let rt = gfx::render_target(W, H, gfx::RGBA8);
-		let t0 = clock(); while (EP_ON || TAGS_ON || RUNNING) && clock() - t0 < 6.0 { poll_probe(); poll_tags(); poll_turn(); sleep_ms(20); }
+		let t0 = clock(); while (EP_ON || TAGS_ON || HM_ON || RUNNING) && clock() - t0 < 6.0 { poll_probe(); poll_tags(); poll_hm(); poll_turn(); sleep_ms(20); }
 		for k in 6 { tick(c, rt, false); }
 		let _ok = gfx::save_png(rt, shot[..]); print(str("saved ", shot));
 		let bad = audit(shot); gfx::close(); if bad > 0 { exit(2); } return;
