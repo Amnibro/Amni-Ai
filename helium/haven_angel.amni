@@ -2796,8 +2796,10 @@ fn tools_selftest() bool {
 	var pz_out byte[>..] = [];
 	let pz_ok = puzzle_solve_auto("unscramble 'M U I L E H' and decode 'D P Q L'", pz_out) && contains(pz_out[..], "**HELIUM**") && contains(pz_out[..], "**AMNI**");
 	let imp_ok = egress_bad_chat("Adam what kind of drugs are you on", "", "Amnibro: To keep him there\nbo0sted: what in the fuck", ew, "Amnibro: hi\nbo0sted: yo") && egress_bad_chat("show more", "", "(bo0sted replied to an older message of yours: hi)\nbo0sted: show more", ew, "bo0sted: hi") && !egress_bad_chat("@Adam steelman local GPUs", "", "Summary: Local 16 GB cards run open weights privately.\nVerdict: Local wins for power users.", ew, "Amnibro: hi") && !is_vocative_or_direct("adam just....invented things i said? i thought those were like...leaked conversations u had with someone", "Adam") && !is_vocative_or_direct("gotta make an adam robot IRL to do it for you", "Adam") && !is_vocative_or_direct("no wonder Adam was hallucinating so much", "Adam") && is_vocative_or_direct("Adam what kind of drugs are you on", "Adam") && !needs_factual_web_search("Adam what kind of drugs are you on", "direct_reason", 0, 0.10, false, false);
+	var sp_ch byte[>..] = []; var sp_th byte[>..] = [];
+	let thr_ok = !format_haven_send("fd689b3b", 0, 100, "hi", sp_ch) && sp_ch[..] == "{\"code\":\"fd689b3b\",\"content\":\"hi\",\"replyTo\":100}" && format_haven_send("fd689b3b", 70580, 70581, "hi", sp_th) && sp_th[..] == "{\"parentId\":70580,\"content\":\"hi\",\"replyTo\":70581}";
 	run_command(str("rm -rf '", td, "'"));
-	if !mk_ok || !ds_ok || !gm_ok || !mb_ok || !pz_ok || !imp_ok { print("tools_selftest FAIL new_features: mk=", mk_ok, " ds=", ds_ok, " gm=", gm_ok, " mb=", mb_ok, " pz=", pz_ok, " imp=", imp_ok); return false; }
+	if !mk_ok || !ds_ok || !gm_ok || !mb_ok || !pz_ok || !imp_ok || !thr_ok { print("tools_selftest FAIL new_features: mk=", mk_ok, " ds=", ds_ok, " gm=", gm_ok, " mb=", mb_ok, " pz=", pz_ok, " imp=", imp_ok, " thr=", thr_ok); return false; }
 	true
 }
 fn hard_asimov_threat(t const byte[:], law int) bool {
@@ -4810,62 +4812,115 @@ fn split_haven_chunks(text const byte[:], max_len int, chunks byte[>..][>..]&) {
 		while p < text.len && text[p] == '\n' { p++; }
 	}
 }
-fn emit_haven_payload(s net::Sio&, pend byte[>..][>..]&, payload const byte[:], bot_name const byte[:], spk const byte[:]) {
-	let sent_ok = net::sio_emit(s, "send-message", payload);
+fn format_haven_send(code const byte[:], tid int, mid int, content const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if tid > 0 { format(out, "{\"parentId\":", tid, ",\"content\":\""); }
+	else { out.append("{\"code\":\""); esc_json(code, out); out.append("\",\"content\":\""); }
+	esc_json(content, out);
+	if mid > 0 { format(out, "\",\"replyTo\":", mid, "}"); }
+	else { out.append("\"}"); }
+	tid > 0
+}
+fn fetch_thread_hist(s net::Sio&, tid int, cur_mid int, out_recs byte[>..]&, out_parent byte[>..]&) bool {
+	out_recs.clear(); out_parent.clear();
+	if tid <= 0 || !net::sio_emit(s, "get-thread-messages", str("{\"parentId\":", tid, "}")) { return false; }
+	let tw = clock();
+	var got = false;
+	var en byte[>..] = []; var ea byte[>..] = [];
+	while clock() - tw < 2.5 && !got {
+		var st = net::sio_pump(s);
+		for pk in 7 { if st != net::SIO_ERR && st != net::SIO_CLOSED { st = net::sio_pump(s); } }
+		if st == net::SIO_ERR || st == net::SIO_CLOSED { break; }
+		while net::sio_event(s, en, ea) != -2 {
+			if en != "thread-messages" { env_keep(en, ea); continue; }
+			var d = json::Doc{};
+			let root, err = json::parse(ea, d);
+			let p0 = if err.len == 0 && root >= 0 { json::element(d, root, 0) } else { -1 };
+			let pid, okp = json::as_i64(d, json::member(d, p0, "parentId"));
+			if !okp || pid != tid { env_keep(en, ea); continue; }
+			got = true;
+			let pu, okpu = json::as_string(d, json::member(d, p0, "parentUsername"));
+			let pc, okpc = json::as_string(d, json::member(d, p0, "parentContent"));
+			if okpc && trim(pc).len > 0 {
+				format(out_parent, if okpu && pu.len > 0 { pu } else { "user" }, ": ", cut(trim(pc), 1400));
+				out_recs.append(out_parent[..]); out_recs.push(30);
+			}
+			let ms = json::member(d, p0, "messages");
+			let mc = json::count(d, ms);
+			let i0 = if mc > 35 { mc - 35 } else { 0 };
+			var idx = i0;
+			while idx < mc {
+				let hm = json::element(d, ms, idx);
+				let hid, okh = json::as_i64(d, json::member(d, hm, "id"));
+				let un, oku = json::as_string(d, json::member(d, hm, "username"));
+				if !okh || hid != cur_mid {
+					var mtxt byte[>..] = []; var nob byte[>..] = [];
+					env_text(d, hm, if okh { hid } else { 0 }, mtxt, nob);
+					if trim(mtxt[..]).len > 0 {
+						format(out_recs, if oku && un.len > 0 { un } else { "user" }, ": ", cut(trim(mtxt[..]), 1400));
+						out_recs.push(30);
+					}
+				}
+				idx++;
+			}
+			break;
+		}
+		if !got { sleep(0.005); }
+	}
+	got
+}
+fn emit_haven_payload(s net::Sio&, pend byte[>..][>..]&, payload const byte[:], bot_name const byte[:], spk const byte[:], tid int = 0) {
+	let ev = if tid > 0 { "send-thread-message" } else { "send-message" };
+	let sent_ok = net::sio_emit(s, ev, payload);
 	let st2 = net::sio_pump(s);
 	if !sent_ok || st2 == net::SIO_ERR || st2 == net::SIO_CLOSED {
 		s.outq.clear();
 		let pp = pend.push([]);
+		pp.push(if tid > 0 { 't' } else { 'c' });
 		pp.append(payload);
 		print(bot_name, " send to ", spk, " failed (", s.err, "), resending after reconnect");
 		flush_stdout();
 	}
 }
-fn send_haven_one(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid int, reply const byte[:], my_is_bot bool, bot_name const byte[:], spk const byte[:]) {
+fn send_haven_one(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid int, reply const byte[:], my_is_bot bool, bot_name const byte[:], spk const byte[:], tid int = 0) {
 	if reply.len <= 1950 {
 		var payload byte[>..] = [];
-		payload.append("{\"code\":\""); esc_json(code, payload);
-		payload.append("\",\"content\":\""); esc_json(reply, payload);
-		if mid > 0 { payload.append("\",\"replyTo\":"); payload.append(str(mid)); payload.append("}"); }
-		else { payload.append("\"}"); }
-		emit_haven_payload(s, pend, payload[..], bot_name, spk);
+		let _ = format_haven_send(code, tid, mid, reply, payload);
+		emit_haven_payload(s, pend, payload[..], bot_name, spk, tid);
 		return;
 	}
 	if my_is_bot && reply.len <= 5900 {
 		var echunks byte[>..][>..] = [];
 		split_haven_chunks(reply, 3950, echunks);
 		var payload byte[>..] = [];
-		payload.append("{\"code\":\""); esc_json(code, payload);
-		payload.append("\",\"content\":\"\",\"embeds\":[");
+		if tid > 0 { format(payload, "{\"parentId\":", tid, ",\"content\":\"\",\"embeds\":["); }
+		else { payload.append("{\"code\":\""); esc_json(code, payload); payload.append("\",\"content\":\"\",\"embeds\":["); }
 		for ci in echunks.len {
 			if ci > 0 { payload.push(','); }
 			payload.append("{\"description\":\""); esc_json(echunks[ci][..], payload); payload.append("\"}");
 		}
 		if mid > 0 { payload.append("],\"replyTo\":"); payload.append(str(mid)); payload.append("}"); }
 		else { payload.append("]}"); }
-		emit_haven_payload(s, pend, payload[..], bot_name, spk);
+		emit_haven_payload(s, pend, payload[..], bot_name, spk, tid);
 		return;
 	}
 	var chunks byte[>..][>..] = [];
 	split_haven_chunks(reply, 1900, chunks);
 	for ci in chunks.len {
 		var payload byte[>..] = [];
-		payload.append("{\"code\":\""); esc_json(code, payload);
-		payload.append("\",\"content\":\""); esc_json(chunks[ci][..], payload);
-		if ci == 0 && mid > 0 { payload.append("\",\"replyTo\":"); payload.append(str(mid)); payload.append("}"); }
-		else { payload.append("\"}"); }
-		emit_haven_payload(s, pend, payload[..], bot_name, spk);
+		let _ = format_haven_send(code, tid, if ci == 0 { mid } else { 0 }, chunks[ci][..], payload);
+		emit_haven_payload(s, pend, payload[..], bot_name, spk, tid);
 		if ci + 1 < chunks.len { sleep(0.25); }
 	}
 }
-fn send_haven_reply(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid int, reply const byte[:], my_is_bot bool, bot_name const byte[:], spk const byte[:]) {
+fn send_haven_reply(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid int, reply const byte[:], my_is_bot bool, bot_name const byte[:], spk const byte[:], tid int = 0) {
 	var bubbles byte[>..][>..] = [];
 	split_multi_bubbles(reply, bubbles);
 	for bi in bubbles.len {
-		send_haven_one(s, pend, code, if bi == 0 { mid } else { 0 }, bubbles[bi][..], my_is_bot, bot_name, spk);
+		send_haven_one(s, pend, code, if bi == 0 { mid } else { 0 }, bubbles[bi][..], my_is_bot, bot_name, spk, tid);
 		if bi + 1 < bubbles.len { sleep(0.32); }
 	}
-	print(bot_name, " replied to ", spk, " in #", code, " (len=", reply.len, ", bubbles=", bubbles.len, ")");
+	print(bot_name, " replied to ", spk, " in #", code, if tid > 0 { str(" thread ", tid) } else { "" }, " (len=", reply.len, ", bubbles=", bubbles.len, ")");
 	flush_stdout();
 }
 fn scrub_amem_one(bot_name const byte[:]) {
@@ -5146,7 +5201,13 @@ fn main() {
 				let nc = json::count(d, p0);
 				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", hb_s, " s, capped peers: ", peer_show, " plus any bot account");
 				flush_stdout();
-				for pp in pend { net::sio_emit(s, "send-message", pp); print(bot_name, " resent a reply after reconnect"); flush_stdout(); }
+				for pp in pend {
+					let is_t = pp.len > 1 && pp[0] == 't';
+					let ev = if is_t { "send-thread-message" } else { "send-message" };
+					let pbody = if pp.len > 1 && (pp[0] == 't' || pp[0] == 'c') { pp[1..] } else { pp[..] };
+					net::sio_emit(s, ev, pbody);
+					print(bot_name, " resent a reply after reconnect"); flush_stdout();
+				}
 				pend.clear();
 				hb_chans.clear(); hb_max.clear(); hb_synced.clear();
 				for ci in nc {
@@ -5193,7 +5254,7 @@ fn main() {
 				} else if bi < hb_synced.len {
 					hb_synced[bi] = true;
 				}
-			} else if ev_name == "new-message" {
+			} else if ev_name == "new-message" || ev_name == "new-thread-message" {
 				let it = items.push([]); it.push('l'); json::format_node(it, d, p0);
 			}
 		}
@@ -5206,22 +5267,27 @@ fn main() {
 			let code, okc = json::as_string(d, json::member(d, p0, "channelCode"));
 			let m = json::member(d, p0, "message");
 			if !okc || m < 0 { continue; }
+			let pid, okp = json::as_i64(d, json::member(d, p0, "parentId"));
+			let tmid, oktm = json::as_i64(d, json::member(d, m, "thread_id"));
+			let tid = if okp && pid > 0 { pid } else if oktm && tmid > 0 { tmid } else { 0 };
+			var hkey byte[>..] = []; hkey.append(code);
+			if tid > 0 { format(hkey, "#t", tid); }
 			let mid, okid = json::as_i64(d, json::member(d, m, "id"));
 			let uid, oku = json::as_i64(d, json::member(d, m, "user_id"));
 			let un, okun = json::as_string(d, json::member(d, m, "username"));
 			let content, okm = json::as_string(d, json::member(d, m, "content"));
 			if !okid || !oku || !okm { continue; }
-			if !beat {
+			if !beat && tid == 0 {
 				for hci in hb_chans.len { if hb_chans[hci] == code && hci < hb_synced.len && hb_synced[hci] && mid > hb_max[hci] { hb_max[hci] = mid; break; } }
 			}
 			let spk = if okun { un } else { "user" };
 			var chan_hist byte[>..] = [];
 			var corpus byte[>..] = [];
-			for hi in hist_codes.len { if hist_codes[hi] == code { chan_hist.append(hist_lines[hi]); chan_hist.push('\n'); } }
+			for hi in hist_codes.len { if hist_codes[hi] == hkey[..] { chan_hist.append(hist_lines[hi]); chan_hist.push('\n'); } }
 			var recs byte[>..] = [];
-			for hi in hist_codes.len { if hist_codes[hi] == code { recs.append(hist_lines[hi]); recs.push(30); } }
+			for hi in hist_codes.len { if hist_codes[hi] == hkey[..] { recs.append(hist_lines[hi]); recs.push(30); } }
 			env_corpus(env_users, recs, corpus);
-			let cslot = hist_codes.push([]); cslot.append(code);
+			let cslot = hist_codes.push([]); cslot.append(hkey[..]);
 			var shown byte[>..] = []; var nob byte[>..] = [];
 			env_text(d, m, mid, shown, nob);
 			if trim(shown).len == 0 && okun && env_has(env_users, un) { print("env ! message ", mid, " from ", un, " has nothing this reader can show: its message format changed"); flush_stdout(); }
@@ -5231,10 +5297,10 @@ fn main() {
 			lslot.append(spk); lslot.append(": ");
 			lslot.append(cut(shown, 1777));
 			var hrow byte[>..] = [];
-			format(hrow, "{\"i\":", mid, ",\"c\":\""); esc_json(code, hrow);
+			format(hrow, "{\"i\":", mid, ",\"c\":\""); esc_json(hkey[..], hrow);
 			hrow.append("\",\"l\":\""); esc_json(lslot, hrow); hrow.append("\"}\n");
 			if seen_live { hist_codes.pop(); hist_lines.pop(); } else { append_file(hpath, hrow); }
-			if hist_codes.len > 64 { remove_at(hist_codes, 0); remove_at(hist_lines, 0); }
+			if hist_codes.len > 75 { remove_at(hist_codes, 0); remove_at(hist_lines, 0); }
 			if uid == my_id {
 				if !contains(my_ids[..], mid) { my_ids.push(mid); }
 				if my_ids.len > 200 { remove_at(my_ids, 0); }
@@ -5269,6 +5335,8 @@ fn main() {
 			if !addressed && okrt {
 				for k in my_ids.len { if my_ids[k] == rto { addressed = true; break; } }
 			}
+			let tsf, oktsf = json::as_i64(d, json::member(d, p0, "threadStartedFor"));
+			if !addressed && tid > 0 && oktsf && tsf == my_id { addressed = true; }
 			let is_peer = (okun && env_has(peers, un)) || botf;
 			var has_other_at = false;
 			if !explicit_me {
@@ -5284,13 +5352,13 @@ fn main() {
 			if addressed && !explicit_me && has_other_at {
 				addressed = false;
 			}
-			if !addressed && !is_peer && !has_other_at && (is_vocative_or_direct(content, bot_name, my_user[..]) || is_active_chat_game_move(bot_name, code, spk, content)) { addressed = true; }
+			if !addressed && !is_peer && !has_other_at && (is_vocative_or_direct(content, bot_name, my_user[..]) || is_active_chat_game_move(bot_name, hkey[..], spk, content)) { addressed = true; }
 			if !beat && !seen_live && !is_peer {
 				var rci = -1;
-				for ri in react_codes.len { if react_codes[ri] == code { rci = ri; break; } }
+				for ri in react_codes.len { if react_codes[ri] == hkey[..] { rci = ri; break; } }
 				if rci < 0 {
 					rci = react_codes.len;
-					let rcs = react_codes.push([]); rcs.append(code);
+					let rcs = react_codes.push([]); rcs.append(hkey[..]);
 					react_at.push(-200.0);
 					react_gap.push(5);
 				} else {
@@ -5307,7 +5375,7 @@ fn main() {
 			}
 			if !addressed { continue; }
 			if beat { beat_hits++; }
-			print(bot_name, " heard ", spk, " in #", code, " (message ", mid, if beat { ", caught by heartbeat" } else { ", live" }, ")"); flush_stdout();
+			print(bot_name, " heard ", spk, " in #", code, if tid > 0 { str(" thread ", tid) } else { "" }, " (message ", mid, if beat { ", caught by heartbeat" } else { ", live" }, ")"); flush_stdout();
 			answered.push(mid);
 			if answered.len > 400 { remove_at(answered, 0); }
 			if is_peer {
@@ -5315,6 +5383,13 @@ fn main() {
 				if peer_streak > 1 { continue; }
 			} else if explicit_me {
 				peer_streak = 0;
+			}
+			if tid > 0 {
+				var trecs byte[>..] = []; var tparent byte[>..] = [];
+				if fetch_thread_hist(s, tid, mid, trecs, tparent) {
+					if trecs.len > 0 { recs.clear(); recs.append(trecs[..]); }
+					if reply_ctx.len == 0 && tparent.len > 0 { reply_ctx.append(cut(tparent[..], 360)); }
+				}
 			}
 			var chat = Chat { s: s, code: "", me: my_id, sent: [], watch: [], users: "", btn: [], mid: -1, typ: 0.0, oth: -1 };
 			chat.code.append(cut(code, 63)); chat.users.append(env_users);
@@ -5331,7 +5406,7 @@ fn main() {
 			print(bot_name, " game session: ", game); flush_stdout();
 			if uid == owner_id { mem_verify(bot_name, str("user:", spk), eff_msg[..]); }
 			var hsel byte[>..] = []; var qsel byte[>..] = []; resolve_q(eff_msg[..], reply_ctx, qsel); if game { game_hist(bot_name, recs, hsel); } else { pick_hist(recs, spk, qsel, bot_name, hsel, env_users); }
-			g_cur_chan.clear(); g_cur_chan.append(code);
+			g_cur_chan.clear(); g_cur_chan.append(hkey[..]);
 			let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, eff_msg[..], reply_ctx, hsel, corpus, uid == owner_id, game, pdir, reply);
 			for x in chat.sent { act_ids.push(x); }
 			while act_ids.len > 400 { remove_at(act_ids, 0); }
@@ -5340,14 +5415,14 @@ fn main() {
 			if env_halted {
 				let hmid = if env_halt_mid > 0 { env_halt_mid } else { mid };
 				if env_halt_mid > 0 && !contains(answered[..], env_halt_mid) { answered.push(env_halt_mid); }
-				send_haven_reply(s, pend, code, hmid, "Stopped — holding off right here until you ask again.", my_is_bot, bot_name, if env_halt_by.len > 0 { env_halt_by[..] } else { spk });
+				send_haven_reply(s, pend, code, hmid, "Stopped — holding off right here until you ask again.", my_is_bot, bot_name, if env_halt_by.len > 0 { env_halt_by[..] } else { spk }, tid);
 				env_halted = false;
 				break;
 			}
-			if got && reply.len > 0 && !(reply == last_reply && code == last_code) {
-				last_reply.clear(); last_reply.append(reply); last_code.clear(); last_code.append(code);
+			if got && reply.len > 0 && !(reply == last_reply && hkey[..] == last_code[..]) {
+				last_reply.clear(); last_reply.append(reply); last_code.clear(); last_code.append(hkey[..]);
 				let _ = net::sio_pump(s);
-				send_haven_reply(s, pend, code, mid, reply[..], my_is_bot, bot_name, spk);
+				send_haven_reply(s, pend, code, mid, reply[..], my_is_bot, bot_name, spk, tid);
 				run_post_turn_curation(env_url, llm_url, pdir);
 			}
 		}
