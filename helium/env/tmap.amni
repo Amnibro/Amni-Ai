@@ -884,7 +884,7 @@ fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, o
 		out.append("vault_op");
 		return;
 	}
-	if any_ci(msg, "bash|python|helium|docker|script|function|regex|sql|dockerfile|snippet") {
+	if any_ci(msg, "bash|python|helium|docker|script|function|regex|sql|dockerfile|snippet|monte carlo|simulate solutions|write programs to simulate|molecular synthesis|pharmacokinetic|rk4|runge-kutta") {
 		out.append("code_synth");
 		return;
 	}
@@ -925,7 +925,7 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 	var seed_goal byte[>..] = [];
 	sphere_goal_seed(bot_name, msg, game_live, seed_goal);
 	var lut_goal byte[>..] = [];
-	let gpts = if seed_goal == "self_arch" || seed_goal == "env_act" || seed_goal == "seq_gen" || seed_goal == "exact_calc" || seed_goal == "repo_fetch" || seed_goal == "chan_hist" || seed_goal == "time_check" || seed_goal == "haven_docs" || seed_goal == "amni_docs" || seed_goal == "image_gen" || seed_goal == "vault_op" || seed_goal == "deep_research" || seed_goal == "live_lookup" { -1000 } else { near(dir, "chat_goal", key[..], 0.57, lut_goal) };
+	let gpts = if seed_goal == "self_arch" || seed_goal == "env_act" || seed_goal == "seq_gen" || seed_goal == "exact_calc" || seed_goal == "repo_fetch" || seed_goal == "chan_hist" || seed_goal == "time_check" || seed_goal == "haven_docs" || seed_goal == "amni_docs" || seed_goal == "image_gen" || seed_goal == "vault_op" || seed_goal == "code_synth" || seed_goal == "deep_research" || seed_goal == "live_lookup" { -1000 } else { near(dir, "chat_goal", key[..], 0.57, lut_goal) };
 	if gpts >= 1 && lut_goal.len > 0 && lut_goal != "image_gen" { goal_out.append(lut_goal[..]); } else { goal_out.append(seed_goal[..]); }
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
@@ -977,6 +977,8 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 		plan_tool_out.append("web_fetch");
 	} else if goal_out == "time_check" {
 		plan_tool_out.append("get_time");
+	} else if goal_out == "code_synth" && any_ci(msg, "helium|.he |.amni|monte carlo|simulate|simulation|molecular|pharmacokinetic|rk4|runge-kutta") {
+		plan_tool_out.append("hc_run");
 	} else if goal_out == "live_lookup" {
 		plan_tool_out.append("web_search");
 	} else if best_path.len > 0 {

@@ -998,6 +998,8 @@ fn helium_lang_cheat(out byte[>..]&) {
 	out.append("  * `T[k]` fixed array (`int[3]`), `T[:]` slice view (`int[:]`, `const int[:]`), `T[>..]` growable array (`var xs int[>..] = []; xs.push(v);`), `T[>..<]` stack/queue.\n");
 	out.append("  * Multi-dimensional / 2D data (e.g. 3-SAT clauses or matrices): `int[3][:]` / `int[3][>..]` (slice/growable of fixed `int[3]` rows, directly indexable `clauses[i][j]`), OR `struct Clause { a int, b int, c int }` with `Clause[:]` / `Clause[>..]`, OR flat 1D `int[:]` (`clauses[i * 3 + j]`). Resizable `T[>..]` cannot be nested inside another array (`int[>..][>..]` is invalid; `byte[][>..]` is a list of frozen strings, iterable only).\n");
 	out.append("- Bitwise & Loops: `(mask >> (v - 1)) & 1`, `1 << n`, `for mask in (1 << n) { ... }` (`.amni`) or `for mask 0..(1 << n):` (`.he`). Always test your code with `hc_run` before replying!\n");
+	out.append("- Math & Monte Carlo PRNG: `import math;` (`.amni`) / `use math` (`.he`) gives unqualified `exp(x)`, `log(x)`, `sqrt(x)`, `powi(x, n)` (integer power; for real power `x^y` write `exp(y * log(x))`, NEVER `pow(x, y)`!), `sin(x)`, `cos(x)`, `floor(x)`, `ceil(x)`, `PI` (`abs`, `min`, `max`, `clamp` are built-in). Fast 64-bit Xorshift PRNG in `(0,1)`: `var seed uint = 88172745473325252; seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; let u = ((seed & 0xFFFFF) + 1) as real / 1048577.0;`.\n");
+	out.append("- SCIENTIFIC & GOAL SIMULATIONS (HARD RULE): NEVER write a toy `print(\"<goal>\")` echo stub or unrelated integer loop, and NEVER punt with 'just give me the task'! For scientific, biomedical, molecular, pharmacokinetic, or Monte Carlo prompts, write and `hc_run`-verify a REAL multi-function quantitative `.amni` or `.he` simulation (e.g. `import math; fn hill_occ(conc real, kd real) real { conc / (conc + kd) }` + Monte Carlo trials sampling mutant vs wild-type `kd`, receptor occupancy, and Gompertz tumor-burden reduction over time, printing concrete mean selectivity & inhibition metrics), include the complete fenced code block in your reply, and explain the computed numbers and biophysical assumptions!\n");
 }
 fn amni_kb_lookup(arg const byte[:], out byte[>..]&) {
 	let qa = trim(arg);
@@ -1497,7 +1499,14 @@ fn hc_run_sandbox(arg const byte[:], pdir const byte[:], repaired bool, err_raw 
 		out.append("hc_run refused: sandboxed Helium execution does not allow shell, filesystem write, FFI, or network calls.");
 		return 1;
 	}
-	let is_amni = (contains(code[..], "fn main") || contains(code[..], "import ")) && contains(code[..], "{") && contains(code[..], ";");
+	let is_amni = (contains(code[..], "fn ") || contains(code[..], "import ")) && contains(code[..], "{") && contains(code[..], ";");
+	let uses_m = contains(code[..], "exp(") || contains(code[..], "log(") || contains(code[..], "sqrt(") || contains(code[..], "sin(") || contains(code[..], "cos(") || contains(code[..], "tan(") || contains(code[..], "atan2(") || contains(code[..], "floor(") || contains(code[..], "ceil(") || contains(code[..], "round(") || contains(code[..], "powi(") || contains(code[..], "PI");
+	if uses_m && !contains(code[..], "import math") && !contains(code[..], "use math") {
+		var with_m byte[>..] = [];
+		with_m.append(if is_amni { "import math;\n" } else { "use math\n" });
+		with_m.append(code[..]);
+		code.clear(); code.append(with_m[..]);
+	}
 	let tmp = str("/tmp/amni-hcrun-", time_ns());
 	make_dir(tmp);
 	var wd_hc byte[>..] = []; ws_dir(pdir, wd_hc);
