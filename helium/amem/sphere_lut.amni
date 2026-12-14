@@ -1,0 +1,391 @@
+import os;
+import math;
+import json;
+import .sphere;
+import .atex3d;
+namespace sphere_lut;
+let BUCKETS = 1734;
+let TOK_MAP = 4096;
+struct LutEntry {
+	id int,
+	cx real,
+	cy real,
+	cz real,
+	face int,
+	u int,
+	v int,
+	cell1024 int,
+	nodes int[>..],
+	tok_h int[>..],
+	tok_w real[>..],
+	trit int,
+	wins int,
+	fails int,
+	timeless bool,
+	ts_sec int,
+	ttl_sec int,
+	domain byte[>..],
+	key_text byte[>..],
+	answer byte[>..]
+}
+struct LutHit {
+	tier int,
+	entry_id int,
+	conf real,
+	cos_sim real,
+	idf_cov real,
+	tan_sim real,
+	margin real,
+	face int,
+	u int,
+	v int,
+	elapsed_us int,
+	domain byte[>..],
+	answer byte[>..]
+}
+var entries LutEntry[>..];
+var buckets int[>..][>..];
+var tok_idx int[>..][>..];
+var lut_ready bool = false;
+var lut_path byte[>..];
+var next_id int = 1;
+fn low_b(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn is_alnum(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' }
+fn is_stop(w const byte[:]) bool {
+	if w.len <= 1 { return true; }
+	for s in ["the", "is", "are", "was", "were", "be", "been", "being", "a", "an", "and", "or", "but", "not", "no", "of", "to", "in", "on", "at", "by", "for", "from", "with", "about", "as", "into", "like", "what", "whats", "who", "where", "when", "why", "how", "can", "could", "would", "should", "will", "do", "does", "did", "have", "has", "had", "it", "its", "this", "that", "these", "those", "i", "me", "my", "you", "your", "he", "him", "his", "she", "her", "they", "them", "their", "we", "us", "our", "adam", "ami", "tell", "explain", "please", "just", "very", "bit", "really", "actually", "so", "if", "then", "than", "also", "too", "some", "any", "all", "more", "most", "much", "many", "there", "here", "out", "up", "down", "over", "under"] {
+		if w == s { return true; }
+	}
+	false
+}
+fn is_time_sensitive(q const byte[:]) bool {
+	var lo byte[>..] = [];
+	for c in q { lo.push(low_b(c)); }
+	let s = lo[..];
+	for kw in ["today", "tonight", "yesterday", "tomorrow", "right now", "currently", "latest", "recent", "news", "weather", "forecast", "price", "stock", "ticker", "chart", "market", "score", "who won", "who said", "said above", "chat above", "posted above", "draw ", "paint ", "generate ", "render ", "image", "picture", "roast", "joke", "funny", "lmao", "lol", "shut up", "stop", "play ", "fish", "hunt", "sell", "buy", "gamble", "slots", "blackjack", "remember ", "forget ", "self_info", "uptime", "time is it", "what time", "what day", "date today"] {
+		if find(s, kw, 0) >= 0 { return true; }
+	}
+	false
+}
+fn tok_idf(w const byte[:]) real {
+	let cnt = sphere::count_of(w);
+	let raw = 1.0 + log(10000000.0 / ((cnt as real) + 10.0));
+	if raw < 1.0 { 1.0 } else if raw > 14.0 { 14.0 } else { raw }
+}
+fn oov_xyz(h int, ox real&, oy real&, oz real&) {
+	let a = ((h & 65535) as real) * 0.00009587379924285257;
+	let b = ((((h >> 16) & 65535) as real) / 32767.5) - 1.0;
+	let r = sqrt(max(0.0, 1.0 - b * b));
+	ox = r * cos(a);
+	oy = r * sin(a);
+	oz = b;
+}
+fn project_query(q const byte[:], cx real&, cy real&, cz real&, out_nodes int[>..]&, out_h int[>..]&, out_w real[>..]&) bool {
+	out_nodes.clear(); out_h.clear(); out_w.clear();
+	var sx = 0.0; var sy = 0.0; var sz = 0.0; var wsum = 0.0;
+	var i = 0;
+	while i < q.len {
+		while i < q.len && !is_alnum(q[i]) { i++; }
+		let st = i;
+		while i < q.len && is_alnum(q[i]) { i++; }
+		if i <= st { break; }
+		var w byte[>..] = [];
+		for k in st..i { w.push(low_b(q[k])); }
+		if is_stop(w[..]) { continue; }
+		let wh = sphere::whash(w[..]);
+		var dup = false;
+		for eh in out_h { if eh == wh { dup = true; break; } }
+		if dup { continue; }
+		let nd = sphere::node_of(w[..]);
+		let idf = if nd >= 0 { tok_idf(w[..]) } else { 12.5 };
+		out_h.push(wh); out_w.push(idf);
+		if nd >= 0 && nd < sphere::px.len {
+			if out_nodes.len < 8 { out_nodes.push(nd); }
+			sx += idf * (sphere::px[nd] as real);
+			sy += idf * (sphere::py[nd] as real);
+			sz += idf * (sphere::pz[nd] as real);
+			wsum += idf;
+		} else {
+			var ox = 0.0; var oy = 0.0; var oz = 0.0;
+			oov_xyz(wh, ox, oy, oz);
+			sx += idf * ox; sy += idf * oy; sz += idf * oz;
+			wsum += idf;
+		}
+		let dash = find(w[..], "-", 0);
+		if dash > 0 && dash + 1 < w.len {
+			for part in [w[..dash], w[dash + 1..]] {
+				if !is_stop(part) {
+					let ph = sphere::whash(part);
+					var pdup = false;
+					for eh in out_h { if eh == ph { pdup = true; break; } }
+					if !pdup {
+						let pnd = sphere::node_of(part);
+						let pidf = if pnd >= 0 { tok_idf(part) * 0.7 } else { 8.5 };
+						out_h.push(ph); out_w.push(pidf);
+						if pnd >= 0 && pnd < sphere::px.len {
+							if out_nodes.len < 8 { out_nodes.push(pnd); }
+							sx += pidf * (sphere::px[pnd] as real);
+							sy += pidf * (sphere::py[pnd] as real);
+							sz += pidf * (sphere::pz[pnd] as real);
+							wsum += pidf;
+						}
+					}
+				}
+			}
+		}
+	}
+	if wsum <= 0.0 || out_h.len == 0 { cx = 1.0; cy = 0.0; cz = 0.0; return false; }
+	let norm = sqrt(sx * sx + sy * sy + sz * sz);
+	if norm < 1e-9 { cx = 1.0; cy = 0.0; cz = 0.0; return false; }
+	cx = sx / norm; cy = sy / norm; cz = sz / norm;
+	true
+}
+fn cell_of_xyz(x real, y real, z real, n int) int {
+	let ax = abs(x); let ay = abs(y); let az = abs(z);
+	var f = 0; var u = 0.0; var v = 0.0;
+	if ax >= ay && ax >= az {
+		let d = if ax < 1e-9 { 1.0 } else { ax };
+		f = if x >= 0.0 { 0 } else { 1 }; u = y / d; v = z / d;
+	} else if ay >= az {
+		let d = if ay < 1e-9 { 1.0 } else { ay };
+		f = if y >= 0.0 { 2 } else { 3 }; u = x / d; v = z / d;
+	} else {
+		let d = if az < 1e-9 { 1.0 } else { az };
+		f = if z >= 0.0 { 4 } else { 5 }; u = x / d; v = y / d;
+	}
+	let ui = clamp(floor((u + 1.0) * ((n as real) * 0.5)) as int, 0, n - 1);
+	let vi = clamp(floor((v + 1.0) * ((n as real) * 0.5)) as int, 0, n - 1);
+	f * n * n + ui * n + vi
+}
+fn index_entry(idx int) {
+	let col = atex3d::col_idx(entries[idx].face, entries[idx].u, entries[idx].v);
+	buckets[col].push(idx);
+	for h in entries[idx].tok_h {
+		let slot = ((h % TOK_MAP) + TOK_MAP) % TOK_MAP;
+		var has = false;
+		for ei in tok_idx[slot] { if ei == idx { has = true; break; } }
+		if !has { tok_idx[slot].push(idx); }
+	}
+}
+fn add_entry(domain const byte[:], key_text const byte[:], answer const byte[:], timeless bool, ttl_sec int, trit int, wins int, fails int, ts_sec int) int {
+	var cx = 0.0; var cy = 0.0; var cz = 0.0;
+	var nds int[>..] = []; var th int[>..] = []; var tw real[>..] = [];
+	if !project_query(key_text, cx, cy, cz, nds, th, tw) { return -1; }
+	let c3 = atex3d::project_xyz(cx, cy, cz);
+	let c1024 = cell_of_xyz(cx, cy, cz, 1024);
+	for i in entries.len {
+		if entries[i].domain[..] == domain && entries[i].key_text[..] == key_text {
+			entries[i].answer.clear(); entries[i].answer.append(answer);
+			entries[i].trit = trit; entries[i].wins = wins; entries[i].fails = fails;
+			entries[i].timeless = timeless; entries[i].ttl_sec = ttl_sec; entries[i].ts_sec = ts_sec;
+			return entries[i].id;
+		}
+	}
+	let eid = next_id; next_id++;
+	let idx = entries.len;
+	entries.push(LutEntry {
+		id: eid, cx: cx, cy: cy, cz: cz, face: c3.face, u: c3.u, v: c3.v, cell1024: c1024,
+		nodes: copy(nds), tok_h: copy(th), tok_w: copy(tw), trit: trit, wins: wins, fails: fails,
+		timeless: timeless, ts_sec: ts_sec, ttl_sec: ttl_sec,
+		domain: str(domain), key_text: str(key_text), answer: str(answer)
+	});
+	index_entry(idx);
+	let _ = atex3d::insert_presorted(c3, 4000 + (eid % 70000), eid % 17, trit, atex3d::col_idx(c3.face, c3.u, c3.v), 1, if trit > 0 { 78000 } else { 25000 });
+	eid
+}
+fn seed_defaults() {
+	let now = (time_ns() / 1000000000) as int;
+	let _ = add_entry("amni", "what is helium amni-lang programming language compiler benchmark", "Helium is Amnibro's compiled systems programming language (Amni-Lang, AOT compiler `hcn`/`hc`). On the 7-program benchmark suite relative to C (`gcc -O2` = 1.00x), Helium (`hcn`) achieves 1.06x geometric-mean speedup (ahead of Zig at 0.97x and Rust at 0.92x). Idiomatic `.he` uses indentation without braces, `:=` immutable bindings, `~=` mutable bindings, `for i 0..n:` half-open loops, `real` for floats, and puts array/slice brackets AFTER the element type (`int[:]`, `int[>..]`).", true, 0, 1, 5, 0, now);
+	let _ = add_entry("helium", "helium slice array syntax brackets int[:] int[>..] mutable variable loop", "In Helium (`.he` and `.amni`), slice and array brackets ALWAYS go AFTER the element type: `int[:]` for slices, `int[>..]` for growable arrays, and `int[3][:]` for slices of 3-int tuples (never prefix `[]int` or `[][]int`). Floats use `real` (not `float`), immutable bindings use `:=` (`.he`) or `let` (`.amni`), mutable variables use `~=` (`.he`) or `var` (`.amni`), and ranges `0..n` are half-open `[0, n)`.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "what is gold programming language amni-scient specification", "Gold is Amnibro's natural-language-to-Helium specification language (`.gold` files) in the Amni-Lang toolchain, compiling structured English specs directly into verified native Helium (`.amni`/`.he`) modules.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "what is amni-crypt encryption cipher algorithm github", "Amni-Crypt is Amnibro's proprietary post-quantum / multi-layer encryption and cipher suite built under Amni-Scient (amni-scient.com). It is closed-source (no public GitHub repository).", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "what is amni-cad parametric cad fea engineering material", "Amni-CAD is Amnibro's browser and native parametric 3D CAD + FEA modeling studio under Amni-Scient (amni-scient.com), using exact `mat_lib.js` material IDs (`steela36`, `al5052`, `pcacetal`, etc.) and Z-up coordinate frames with downward gravity/load vectors `[0, 0, -F]`.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "what is amnitex railgun 3d tmu memory lookup sphere lut", "AmniTex (ATEX) is Amnibro's 3D Texture Mapping Unit (TMU) and S² Sphere lookup memory architecture for Amni-Ai. It packs verified facts and reasoning routes into GF(17) cube-map tiles (`6` faces × `17×17` columns × `17` shells) for O(1) sub-millisecond recall without slow token-by-token LLM inference.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "what is gf17 quantization reffelt constant eigenstretch tensor navier-stokes master momentum", "GF(17) Quantization, the Reffelt Constant, Eigenstretch Tensor, Navier-Stokes Coherence Path, and Master Momentum are original research papers and mathematical frameworks authored solely by Amnibro at amni-scient.com.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "who created amni-scient amni-ai waystone symphony pom-pom grove", "Amnibro is the sole author and creator of Amni-Scient (amni-scient.com) and all its software, games, and research papers — including Amni-Ai, Helium, Gold, Amni-CAD, AmniTex, Waystone, Symphony, and Pom-Pom Grove.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("haven", "who built haven chat platform ancsemi amnibro self-host", "Haven was originally built by ANCsemi, with Amnibro contributing as Amni-Scient. It is a self-hosted chat platform with channels, forums, webhooks, file uploads, and bot APIs.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("haven", "haven admin auto-cleanup purge chat command uploads retention", "Haven does NOT have built-in `?purge` or `?cleanup` chat commands. Attachment and message cleanup is configured in the server Admin Auto-Cleanup settings, which control upload limits and deleted-attachment retention.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("cad", "amni-cad material ids steela36 al5052 pcacetal fea load sign", "Amni-CAD uses exact `mat_lib.js` material IDs such as `steela36` (A36 mild steel), `al5052` (5052 aluminum), `al6061`, `ti6al4v`, and `pcacetal` (Delrin/acetal). Coordinate axes are Z-up, so downward vertical FEA loads use negative Z vectors `[0, 0, -F]`.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "what is amni-gen moss image generation studio", "Amni-Gen is Amnibro's local GPU image generation studio running MOSS-Image on his workstation, accessible directly in Haven chat for safe-for-work image generation and img2img edits.", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "what is the 22 step reasoning spine steps cerberus rgba", "The 22-Step Reasoning Spine is Amnibro's structured 22-stage reasoning loop (`[1]`..`[22 ship it!]`) used in Amni-Ai: parse speaker & context (1-6), lock verified `+1` knowns from O(1) LUT memory (7), flag `-1` hazards & `0` watch items (8), pass the RGBA safety/cost/code/legal guardrail (9), look up prior art and check downstream-safe bypasses (10-11), build & monitor with Cerberus problem parking (12-14), branch/simplify/rebase (15-17), then test, polish, audit, and ship (18-22).", true, 0, 1, 5, 0, now);
+	let _ = add_entry("amni", "explain the 8 layer s2 2s sphere architecture spherical recall method", "Amni-Ai's 8-Layer S² Sphere is Amnibro's spherical semantic memory & routing system: it projects queries onto IDF-weighted unit vectors on the S² sphere (`sphere.npz`, 229k words / 200k nodes / 293k tangents), indexes them across 6 cube-map faces (`17×17` coarse cells + `1024` fine cells + `17` GF(17) radial shells), tracks `+1/0/-1` epistemic states across layers (goal seeding, recall, surprise detection, and settle/consolidation), and gates answers by calibrated confidence so verified facts return in microseconds without running LLM inference.", true, 0, 1, 5, 0, now);
+}
+fn esc_j(s const byte[:], out byte[>..]&) {
+	for c in s {
+		if c == '"' { out.append("\\\""); }
+		else if c == '\\' { out.append("\\\\"); }
+		else if c == '\n' { out.append("\\n"); }
+		else if c == '\r' { out.append("\\r"); }
+		else if c == '\t' { out.append("\\t"); }
+		else if c >= 32 { out.push(c); }
+	}
+}
+fn save_disk() bool {
+	if lut_path.len == 0 { return false; }
+	var buf byte[>..] = [];
+	for e in entries {
+		format(buf, "{\"id\":", e.id, ",\"trit\":", e.trit, ",\"wins\":", e.wins, ",\"fails\":", e.fails, ",\"timeless\":", if e.timeless { "true" } else { "false" }, ",\"ts\":", e.ts_sec, ",\"ttl\":", e.ttl_sec, ",\"domain\":\"");
+		esc_j(e.domain[..], buf); buf.append("\",\"key\":\"");
+		esc_j(e.key_text[..], buf); buf.append("\",\"ans\":\"");
+		esc_j(e.answer[..], buf); buf.append("\"}\n");
+	}
+	write_file_atomic(lut_path[..], buf)
+}
+fn load_disk(path const byte[:]) {
+	var raw byte[>..] = [];
+	if !read_file(path, raw) || raw.len == 0 { return; }
+	var p = 0;
+	while p < raw.len {
+		var e = p; while e < raw.len && raw[e] != '\n' { e++; }
+		if e > p {
+			var d = json::Doc{}; let root, err = json::parse(raw[p..e], d);
+			if err.len == 0 && root >= 0 {
+				let dom, ok1 = json::as_string(d, json::member(d, root, "domain"));
+				let key, ok2 = json::as_string(d, json::member(d, root, "key"));
+				let ans, ok3 = json::as_string(d, json::member(d, root, "ans"));
+				let tr, ok4 = json::as_i64(d, json::member(d, root, "trit"));
+				let wn, ok5 = json::as_i64(d, json::member(d, root, "wins"));
+				let fl, ok7 = json::as_i64(d, json::member(d, root, "fails"));
+				let tl, ok8 = json::as_bool(d, json::member(d, root, "timeless"));
+				let ts, ok9 = json::as_i64(d, json::member(d, root, "ts"));
+				let ttl, ok10 = json::as_i64(d, json::member(d, root, "ttl"));
+				if ok1 && ok2 && ok3 && key.len > 0 && ans.len > 0 {
+					let _ = add_entry(dom, key, ans, if ok8 { tl } else { true }, if ok10 { ttl as int } else { 0 }, if ok4 { tr as int } else { 1 }, if ok5 { wn as int } else { 1 }, if ok7 { fl as int } else { 0 }, if ok9 { ts as int } else { 0 });
+				}
+			}
+		}
+		p = e + 1;
+	}
+}
+fn init(dir const byte[:]) {
+	if lut_ready && dir == lut_path[..if lut_path.len > 16 { lut_path.len - 16 } else { 0 }] { return; }
+	let _ = sphere::load();
+	if atex3d::face_loaded.len == 0 { atex3d::init_volume(dir); }
+	entries.clear(); buckets.clear(); tok_idx.clear();
+	for _ in BUCKETS { buckets.push([]); }
+	for _ in TOK_MAP { tok_idx.push([]); }
+	next_id = 1;
+	lut_path.clear();
+	if dir.len > 0 { make_dir(dir); format(lut_path, dir, "/sphere_lut.jsonl"); }
+	seed_defaults();
+	if lut_path.len > 0 { load_disk(lut_path[..]); }
+	lut_ready = true;
+}
+fn query(q const byte[:], allow_direct bool) LutHit {
+	let t0 = time_ns();
+	var cx = 0.0; var cy = 0.0; var cz = 0.0;
+	var q_nodes int[>..] = []; var q_h int[>..] = []; var q_w real[>..] = [];
+	if !lut_ready || !project_query(q, cx, cy, cz, q_nodes, q_h, q_w) {
+		return LutHit { tier: 0, entry_id: -1, conf: 0.0, cos_sim: 0.0, idf_cov: 0.0, tan_sim: 0.0, margin: 0.0, face: 0, u: 0, v: 0, elapsed_us: ((time_ns() - t0) / 1000) as int, domain: str(""), answer: str("") };
+	}
+	let p0 = atex3d::project_xyz(cx, cy, cz);
+	let q_c1024 = cell_of_xyz(cx, cy, cz, 1024);
+	let _ = atex3d::tmu_sample(atex3d::slot_idx(p0));
+	let now = (time_ns() / 1000000000) as int;
+	let time_sens = is_time_sensitive(q);
+	let can_direct = allow_direct && !time_sens && q_h.len >= 2;
+	var q_wsum = 0.0;
+	for w in q_w { q_wsum += w; }
+	var cands int[>..] = [];
+	for du in -1..2 {
+		for dv in -1..2 {
+			let nb = atex3d::step_sphere(p0, du, dv, 0);
+			let col = atex3d::col_idx(nb.face, nb.u, nb.v);
+			for ei in buckets[col] {
+				var seen = false;
+				for ci in cands { if ci == ei { seen = true; break; } }
+				if !seen { cands.push(ei); }
+			}
+		}
+	}
+	for h in q_h {
+		let slot = ((h % TOK_MAP) + TOK_MAP) % TOK_MAP;
+		for ei in tok_idx[slot] {
+			var seen = false;
+			for ci in cands { if ci == ei { seen = true; break; } }
+			if !seen { cands.push(ei); }
+		}
+	}
+	var best_i = -1; var best_c = 0.0; var second_c = 0.0;
+	var best_cos = 0.0; var best_idf = 0.0; var best_tan = 0.0;
+	for ei in cands {
+		let e = entries[ei];
+		if e.trit < 0 { continue; }
+		if !e.timeless && e.ttl_sec > 0 && now - e.ts_sec > e.ttl_sec { continue; }
+		let cs = max(0.0, cx * e.cx + cy * e.cy + cz * e.cz);
+		var m_qw = 0.0; var m_ew = 0.0; var e_wsum = 0.0;
+		for j in e.tok_w.len { e_wsum += e.tok_w[j]; }
+		for i in q_h.len {
+			for j in e.tok_h.len {
+				if q_h[i] == e.tok_h[j] { m_qw += q_w[i]; m_ew += e.tok_w[j]; break; }
+			}
+		}
+		let q_rec = if q_wsum > 0.0 { m_qw / q_wsum } else { 0.0 };
+		let e_rec = if e_wsum > 0.0 { m_ew / e_wsum } else { 0.0 };
+		let idf_cov = 0.82 * q_rec + 0.18 * e_rec;
+		var tan_hits = 0;
+		for qn in q_nodes {
+			for en in e.nodes {
+				if qn == en || sphere::tangent(qn, en) { tan_hits++; break; }
+			}
+		}
+		let tan_f = if q_nodes.len > 0 { (tan_hits as real) / (q_nodes.len as real) } else { 0.0 };
+		let tan_sim = if q_c1024 == e.cell1024 { max(tan_f, 0.9) } else { tan_f };
+		let rel = (((e.wins as real) + 2.0) / ((e.wins + e.fails) as real + 3.0)) * (if e.trit > 0 { 1.0 } else { 0.75 });
+		var conf = clamp(0.35 * cs + 0.45 * idf_cov + 0.12 * tan_sim + 0.08 * rel, 0.0, 1.0);
+		if q_rec < 0.35 { conf = min(conf, 0.44); }
+		if conf > best_c {
+			second_c = best_c; best_c = conf; best_i = ei;
+			best_cos = cs; best_idf = idf_cov; best_tan = tan_sim;
+		} else if conf > second_c {
+			second_c = conf;
+		}
+	}
+	let dt_us = ((time_ns() - t0) / 1000) as int;
+	if best_i < 0 {
+		return LutHit { tier: 0, entry_id: -1, conf: 0.0, cos_sim: 0.0, idf_cov: 0.0, tan_sim: 0.0, margin: 0.0, face: p0.face, u: p0.u, v: p0.v, elapsed_us: dt_us, domain: str(""), answer: str("") };
+	}
+	let be = entries[best_i];
+	let margin = best_c - second_c;
+	let tier = if can_direct && be.timeless && be.trit > 0 && best_c >= 0.77 && best_idf >= 0.52 && (margin >= 0.07 || second_c < 0.50) { 1 }
+		else if best_c >= 0.55 && best_idf >= 0.30 { 2 }
+		else { 0 };
+	LutHit {
+		tier: tier, entry_id: be.id, conf: best_c, cos_sim: best_cos, idf_cov: best_idf, tan_sim: best_tan, margin: margin,
+		face: p0.face, u: p0.u, v: p0.v, elapsed_us: dt_us, domain: str(be.domain[..]), answer: str(be.answer[..])
+	}
+}
+fn mint(domain const byte[:], key_text const byte[:], answer const byte[:], timeless bool, ttl_sec int) int {
+	if !lut_ready || key_text.len < 12 || answer.len < 24 || answer.len > 1400 || is_time_sensitive(key_text) { return -1; }
+	let now = (time_ns() / 1000000000) as int;
+	let eid = add_entry(domain, key_text, answer, timeless, ttl_sec, 1, 2, 0, now);
+	if eid > 0 { let _ = save_disk(); }
+	eid
+}
+fn feedback(entry_id int, won bool) {
+	if !lut_ready || entry_id <= 0 { return; }
+	for i in entries.len {
+		if entries[i].id == entry_id {
+			if won { entries[i].wins++; if entries[i].trit == 0 { entries[i].trit = 1; } }
+			else { entries[i].fails++; if entries[i].fails >= 2 && entries[i].fails > entries[i].wins { entries[i].trit = -1; } }
+			let _ = save_disk();
+			return;
+		}
+	}
+}
+fn selftest() bool {
+	init("");
+	let h1 = query("What is Helium and how fast is its compiler?", true);
+	let h2 = query("How do slice and array brackets work in Helium?", true);
+	let h3 = query("Does Haven have a purge chat command for cleanup?", true);
+	let h4 = query("@adam explain how anc is being a bit extreme", true);
+	let h5 = query("@adam how about qman, is he being extreme", true);
+	let h6 = query("What is the weather today in Buffalo?", true);
+	let h7 = query("What is Amni-CAD and what material IDs does it use?", true);
+	let mid = mint("amni", "what is bonsai_serve native helium vulkan engine", "bonsai_serve is Amni-Ai's 100% native Helium Vulkan compute engine running Q2_0, Q4_K, Q5_K, Q6_K, Q8_0, and F16 models directly on Radeon GPUs with zero llama.cpp or Python.", true, 0);
+	let h8 = query("Tell me about bonsai_serve native helium vulkan engine", true);
+	let h9 = query("@adam what is the 22 step reasoning spine", true);
+	let h10 = query("Explain the 8 layer 2s sphere", true);
+	print("sphere_lut selftest: h1=T", h1.tier, "(", h1.conf, ",", h1.elapsed_us, "us) h2=T", h2.tier, "(", h2.conf, ") h3=T", h3.tier, "(", h3.conf, ") h4=T", h4.tier, "(", h4.conf, ") h5=T", h5.tier, "(", h5.conf, ") h6=T", h6.tier, "(", h6.conf, ") h7=T", h7.tier, "(", h7.conf, ") h8=T", h8.tier, "(", h8.conf, ",", h8.elapsed_us, "us) h9=T", h9.tier, "(", h9.conf, ") h10=T", h10.tier, "(", h10.conf, ")"); flush_stdout();
+	h1.tier == 1 && h2.tier == 1 && h3.tier == 1 && h4.tier == 0 && h5.tier == 0 && h6.tier == 0 && h7.tier >= 1 && mid > 0 && h8.tier == 1 && h9.tier == 1 && h10.tier == 1
+}

@@ -1,0 +1,168 @@
+import os;
+import json;
+fn sh_esc(s const byte[:], out byte[>..]&) {
+	out.push('\'');
+	for c in s {
+		if c == '\'' { out.append("'\\''"); } else { out.push(c); }
+	}
+	out.push('\'');
+}
+fn json_esc(s const byte[:], out byte[>..]&) {
+	for c in s {
+		if c == '"' { out.append("\\\""); }
+		else if c == '\\' { out.append("\\\\"); }
+		else if c == '\n' { out.append("\\n"); }
+		else if c == '\r' { out.append("\\r"); }
+		else if c == '\t' { out.append("\\t"); }
+		else if c >= 32 { out.push(c); }
+	}
+}
+fn has_ci(h const byte[:], n const byte[:]) bool {
+	if n.len == 0 || h.len < n.len { return false; }
+	for i in 0..h.len - n.len + 1 {
+		var ok = true;
+		for j in 0..n.len {
+			let a = if h[i + j] >= 'A' && h[i + j] <= 'Z' { h[i + j] + 32 } else { h[i + j] };
+			let b = if n[j] >= 'A' && n[j] <= 'Z' { n[j] + 32 } else { n[j] };
+			if a != b { ok = false; break; }
+		}
+		if ok { return true; }
+	}
+	return false;
+}
+fn round16(v int) int {
+	let r = ((v + 8) / 16) * 16;
+	return if r < 272 { 272 } else if r > 512 { 512 } else { r };
+}
+fn probe_dims(img_path const byte[:], tmp const byte[:], w int&, h int&) {
+	var esc byte[>..] = []; sh_esc(img_path, esc);
+	let df = str(tmp, "/dims.txt");
+	let _ = run_command(str("ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x ", esc[..], " >", df, " 2>/dev/null"));
+	var db byte[>..] = [];
+	if !file_exists(df) { return; }
+	read_file(df, db);
+	var xi = -1;
+	for k in 0..db.len { if db[k] == 'x' { xi = k; break; } }
+	if xi <= 0 { return; }
+	var ye = db.len;
+	while ye > xi + 1 && (db[ye - 1] < '0' || db[ye - 1] > '9') { ye -= 1; }
+	let iw, okw = parse_int(db[0..xi], 10);
+	let ih, okh = parse_int(db[xi + 1..ye], 10);
+	if !okw || !okh || iw <= 0 || ih <= 0 { return; }
+	if iw * 10 > ih * 12 { w = 512; h = round16((512 * ih) / iw); }
+	else if ih * 10 > iw * 12 { h = 512; w = round16((512 * iw) / ih); }
+	else { w = 448; h = 448; }
+}
+fn pick_prompt_dims(p const byte[:], w int&, h int&) {
+	let land = has_ci(p, "car") || has_ci(p, "city") || has_ci(p, "road") || has_ci(p, "driv") || has_ci(p, "landscape") || has_ci(p, "sunset") || has_ci(p, "ocean") || has_ci(p, "sky") || has_ci(p, "street") || has_ci(p, "cyberpunk") || has_ci(p, "mountain") || has_ci(p, "forest") || has_ci(p, "space") || has_ci(p, "wide") || has_ci(p, "scene") || has_ci(p, "beach") || has_ci(p, "neon") || has_ci(p, "train") || has_ci(p, "ship");
+	let port = !land && (has_ci(p, "portrait") || has_ci(p, "standing") || has_ci(p, "full body") || has_ci(p, "tall") || has_ci(p, "person") || has_ci(p, "woman") || has_ci(p, "man") || has_ci(p, "character") || has_ci(p, "selfie"));
+	w = if land { 512 } else if port { 320 } else { 448 };
+	h = if land { 320 } else if port { 512 } else { 448 };
+}
+fn main() {
+	let av = args();
+	var prompt byte[>..] = [];
+	var init_img byte[>..] = [];
+	var out_path byte[>..] = [];
+	var want_mp4 = false;
+	var frames = 25;
+	var fps = 12;
+	var width = 0;
+	var height = 0;
+	var i = 1;
+	while i < av.len {
+		let a = av[i];
+		if (a == "--prompt" || a == "-p") && i + 1 < av.len { prompt.clear(); prompt.append(av[i + 1]); i += 2; }
+		else if (a == "--img" || a == "-i") && i + 1 < av.len { init_img.clear(); init_img.append(av[i + 1]); i += 2; }
+		else if (a == "--out" || a == "-o") && i + 1 < av.len { out_path.clear(); out_path.append(av[i + 1]); i += 2; }
+		else if (a == "--width" || a == "-W") && i + 1 < av.len { let v, ok = parse_int(av[i + 1], 10); if ok && v >= 272 && v <= 512 { width = round16(v); } i += 2; }
+		else if (a == "--height" || a == "-H") && i + 1 < av.len { let v, ok = parse_int(av[i + 1], 10); if ok && v >= 272 && v <= 512 { height = round16(v); } i += 2; }
+		else if a == "--frames" && i + 1 < av.len { let v, ok = parse_int(av[i + 1], 10); if ok && v >= 5 && v <= 49 { frames = ((v - 1) / 4) * 4 + 1; } i += 2; }
+		else if a == "--fps" && i + 1 < av.len { let v, ok = parse_int(av[i + 1], 10); if ok && v >= 4 && v <= 24 { fps = v; } i += 2; }
+		else if a == "--mp4" { want_mp4 = true; i += 1; }
+		else { i += 1; }
+	}
+	if prompt.len == 0 || out_path.len == 0 {
+		print("usage: amni_gif --prompt <text> [--img <init.jpg>] [--mp4] [--frames 25] [--fps 12] [-W w] [-H h] --out <path>");
+		exit(2);
+	}
+	let ts = time_ns();
+	let tmp = str("/tmp/amni_gif_", ts);
+	make_dir(tmp);
+	var hm byte[>..] = []; let _ = env("HOME", hm);
+	let sd = str(hm[..], "/ai/Creative/Amni-Gen/bin/sdcpp-next/sd-cli");
+	let wan = str(hm[..], "/ai/Creative/Amni-Gen/models/wan");
+	let gy = str(hm[..], "/ai/Amni-Ai/helium/gpu_yield");
+	let _ = run_command(str("'", gy, "' adam-helium.service && '", gy, "' ami-helium.service"));
+	var img_use byte[>..] = [];
+	if init_img.len > 0 && file_exists(init_img[..]) {
+		let norm_img = str(tmp, "/init.png");
+		var raw_esc byte[>..] = []; sh_esc(init_img[..], raw_esc);
+		let nrc = run_command(str("ffmpeg -y -i ", raw_esc[..], " -frames:v 1 ", norm_img, " >/dev/null 2>&1"));
+		let src_use = if nrc == 0 && file_exists(norm_img) { norm_img[..] } else { init_img[..] };
+		if width == 0 || height == 0 {
+			width = 448; height = 448;
+			probe_dims(src_use, tmp[..], width, height);
+		}
+		img_use.append(src_use);
+	} else {
+		if width == 0 || height == 0 { pick_prompt_dims(prompt[..], width, height); }
+		let kf = str(tmp, "/keyframe.png");
+		let rq = str(tmp, "/kf_req.json");
+		let sse = str(tmp, "/kf_sse.txt");
+		var req byte[>..] = [];
+		req.append("{\"prompt\":\""); json_esc(prompt[..], req);
+		format(req, "\",\"negative\":\"\",\"backend\":\"z-image-turbo\",\"steps\":9,\"guidance\":1.0,\"sampler\":\"euler\",\"width\":", width * 2, ",\"height\":", height * 2, ",\"save_images\":true}");
+		write_file(rq, req[..]);
+		let krc = run_command(str("curl -sfN --max-time 180 -H 'Content-Type: application/json' -d @", rq, " http://127.0.0.1:8763/generate >", sse, " 2>/dev/null"));
+		var fname byte[>..] = [];
+		if krc == 0 && file_exists(sse) {
+			var sbuf byte[>..] = []; read_file(sse, sbuf);
+			for ln in split(sbuf[..], '\n') {
+				if !starts_with(ln, "data: ") { continue; }
+				var jd = json::Doc{};
+				let jr, je = json::parse(ln[5 + 1..], jd);
+				if je.len != 0 || jr < 0 { continue; }
+				let tp, okt = json::as_string(jd, json::member(jd, jr, "type"));
+				if okt && tp == "done" {
+					let fnm, okf = json::as_string(jd, json::member(jd, jr, "filename"));
+					if okf && fnm.len > 0 { fname.clear(); fname.append(fnm); }
+				}
+			}
+		}
+		let _ = run_command("curl -sf -m 10 -X POST http://127.0.0.1:8763/unload >/dev/null 2>&1 || true");
+		let gen_path = str(hm[..], "/ai/Creative/Amni-Gen/outputs/", fname[..]);
+		if fname.len == 0 || !file_exists(gen_path) || run_command(str("cp '", gen_path, "' ", kf)) != 0 || !file_exists(kf) {
+			let _ = run_command(str("rm -rf ", tmp));
+			print("AMNI_GIF_ERR: keyframe generation failed");
+			exit(3);
+		}
+		img_use.append(kf);
+	}
+	var full_p byte[>..] = [];
+	full_p.append(prompt[..]);
+	full_p.append(" <lora:|high_noise|wan22_i2v_4step_high:1.0> <lora:wan22_i2v_4step_low:1.0>");
+	var fp_esc byte[>..] = []; sh_esc(full_p[..], fp_esc);
+	var im_esc byte[>..] = []; sh_esc(img_use[..], im_esc);
+	let raw_out = str(tmp, "/wan_out.avi");
+	let vcmd = str("GGML_VK_VISIBLE_DEVICES=0 MESA_VK_DEVICE_SELECT=1002:747e! ", sd, " -M vid_gen --high-noise-diffusion-model ", wan, "/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf --diffusion-model ", wan, "/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf --vae ", wan, "/wan_2.1_vae.safetensors --t5xxl ", wan, "/umt5-xxl-encoder-Q5_K_M.gguf --lora-model-dir ", wan, "/lora_f32 --lora-apply-mode at_runtime -i ", im_esc[..], " -p ", fp_esc[..], " -W ", width, " -H ", height, " --video-frames ", frames, " --fps ", fps, " --steps 4 --high-noise-steps 2 --cfg-scale 1.0 --high-noise-cfg-scale 1.0 --flow-shift 5.0 --offload-to-cpu --vae-tiling -o ", raw_out);
+	let vrc = run_command(vcmd);
+	if vrc != 0 || !file_exists(raw_out) {
+		let _ = run_command(str("rm -rf ", tmp));
+		print("AMNI_GIF_ERR: wan2.2 vid_gen failed rc=", vrc);
+		exit(4);
+	}
+	var out_esc byte[>..] = []; sh_esc(out_path[..], out_esc);
+	let enc_cmd = if want_mp4 {
+		str("ffmpeg -y -i ", raw_out, " -c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart ", out_esc[..], " >/dev/null 2>&1")
+	} else {
+		str("ffmpeg -y -i ", raw_out, " -vf \"fps=", fps, ",split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=2\" -loop 0 ", out_esc[..], " >/dev/null 2>&1")
+	};
+	let erc = run_command(enc_cmd);
+	let _ = run_command(str("rm -rf ", tmp));
+	if erc != 0 || !file_exists(out_path[..]) {
+		print("AMNI_GIF_ERR: ffmpeg encode failed rc=", erc);
+		exit(5);
+	}
+	print("AMNI_GIF_OK: ", out_path[..], " (", width, "x", height, " ", frames, "f@", fps, "fps)");
+}

@@ -415,7 +415,7 @@ fn compute_turn(query const byte[:], hist const byte[:], user_reqs const byte[:]
 	var voiced byte[>..] = [];
 	var used_llm = false;
 	if !pure_mode {
-		let sys = "You are Amni-ATEX, Anthony's local engineering assistant powered by the unified Amni-Ai runtime: 7-Stage 3D Spherical RGBA ATEX Spine, 8-Layer Recursive S2 Sphere + tmap LUT Spine, 4-Tier Vision LOD Pyramid (dHash -> 9x8 region_diff -> SmolVLM2-500M :8799 -> Qwen3.5-4B :8798), Headless GUI Game Bridge (gamescope + PipeWire + amni-ei), Gold-to-Helium compiler, hc/goldc verifiers, live repo recall, Ternary-Bonsai-2.5-27B, and bonsai9b-swe-full repair. Reply in 1-2 direct, warm, plain sentences with NO markdown code blocks.";
+		let sys = "You are Amni-ATEX, Anthony's local engineering assistant powered by the unified Amni-Ai runtime: 7-Stage 3D Spherical RGBA ATEX Spine, 8-Layer Recursive S2 Sphere + tmap LUT Spine, 4-Tier Vision LOD Pyramid (dHash -> 9x8 region_diff -> Granite Vision 3.3 :8799 -> Adam Qwen4-35B-A3B :8798), Headless GUI Game Bridge (gamescope + PipeWire + amni-ei), Gold-to-Helium compiler, hc/goldc verifiers, live repo recall, Ternary-Bonsai-2.5-27B, and bonsai9b-swe-full repair. Reply in 1-2 direct, warm, plain sentences with NO markdown code blocks.";
 		var prompt byte[>..] = [];
 		format(prompt, "REASONING LOOP STATE: problem_to_solve=", if rs.has_problem { "yes" } else { "no" }, ", intent=", intent_name(rs.intent), ", sphere_goal=", sp_goal, ", relationship=Anthony (creator of Amni-AI/Helium/Gold/ATEX; ", rs.rel_turns, " prior turns, ", rs.rel_verified, " hc-verified builds; prefers direct, concise, verified results over filler)");
 		if rel_topic.len > 0 { format(prompt, ", last_topic=", rel_topic[..]); }

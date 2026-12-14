@@ -756,7 +756,7 @@ fn act(dir const byte[:], app const byte[:], cmd const byte[:], prev_hash byte[>
 		if use_lod0 {
 			if describe_vision(jpg[..], app, desc) {
 				lut_put(dir, nh[..], app, desc[..]);
-				obs.append("[LOD0 Qwen3.5 h=");
+				obs.append("[LOD0 Qwen4-35B-A3B h=");
 				obs.append(nh[..]);
 				format(obs, " hud_d=", hud_d, " view_d=", view_d, "]\n");
 				obs.append(desc[..]);

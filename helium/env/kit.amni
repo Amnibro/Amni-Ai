@@ -419,8 +419,119 @@ fn news_search(q const byte[:], ua const byte[:], out byte[>..]&) {
 	let gn = http_fetch_follow(gurl[..], ua, 7000);
 	if gn.status == 200 && gn.body.len > 0 { out.append("LIVE NEWS HEADLINES:\n"); let _ = parse_rss_items(gn.body, 8, out); }
 }
+fn parse_brave_html(html const byte[:], out byte[>..]&) int {
+	var pos = 0; var cnt = 0;
+	let mk = "class=\"content desktop-default-regular";
+	while pos < html.len && cnt < 5 {
+		let f = at_of(html[pos..], mk);
+		if f < 0 { break; }
+		let s0 = pos + f;
+		let gt = at_of(html[s0..], ">");
+		if gt < 0 { break; }
+		let b0 = s0 + gt + 1;
+		let dv = at_of(html[b0..], "</div>");
+		if dv < 0 { break; }
+		var snip byte[>..] = [];
+		strip_html(html[b0..b0 + dv], snip, 280);
+		let st = trim(snip[..]);
+		if st.len >= 30 {
+			var ttl byte[>..] = [];
+			let lb = if s0 > 1400 { s0 - 1400 } else { 0 };
+			let win = html[lb..s0];
+			let tf = at_of(win, "search-snippet-title");
+			if tf >= 0 {
+				let tgt = at_of(win[tf..], ">");
+				if tgt > 0 {
+					let tb = tf + tgt + 1;
+					let te = at_of(win[tb..], "<");
+					if te > 0 { strip_html(win[tb..tb + te], ttl, 110); }
+				}
+			}
+			cnt++;
+			if trim(ttl[..]).len > 3 { format(out, "[", cnt, "] ", trim(ttl[..]), "\n    ", st, "\n"); }
+			else { format(out, "[", cnt, "] ", st, "\n"); }
+		}
+		pos = b0 + dv + 5;
+	}
+	cnt
+}
+fn wiki_fetch_extract(url const byte[:], max_c int, out byte[>..]&) int {
+	let wua = "User-Agent: Amni-AI-Helium/1.0 (https://amni-scient.com)\r\n";
+	let res = net::http_fetch("GET", url, wua, "", 5000);
+	if res.status != 200 || res.body.len < 20 { return 0; }
+	var d = json::Doc{};
+	let root, err = json::parse(res.body, d);
+	if err.len != 0 || root < 0 { return 0; }
+	let pages = json::member(d, json::member(d, root, "query"), "pages");
+	let n = json::count(d, pages);
+	var got = 0;
+	for i in n {
+		if got >= 2 { break; }
+		let pg = json::element(d, pages, i);
+		let miss, okm = json::as_bool(d, json::member(d, pg, "missing"));
+		if okm && miss { continue; }
+		let ttl, okt = json::as_string(d, json::member(d, pg, "title"));
+		let ext, oke = json::as_string(d, json::member(d, pg, "extract"));
+		let is_disambig = contains_ci(ext, "may refer to:") || contains_ci(ext, "can refer to:") || contains_ci(ext, "may also refer to:") || contains_ci(ext, "commonly refers to:") || contains_ci(ttl, "(disambiguation)");
+		if okt && oke && !is_disambig && trim(ext).len >= 40 {
+			format(out, "[Wikipedia: ", trim(ttl), "] ", cut(trim(ext), max_c), "\n");
+			got++;
+		}
+	}
+	got
+}
+fn wiki_stopword(w const byte[:]) bool {
+	eq_ci(w, "between") || eq_ci(w, "explain") || eq_ci(w, "typical") || eq_ci(w, "version") || eq_ci(w, "history") || eq_ci(w, "summary") || eq_ci(w, "example") || eq_ci(w, "average") || eq_ci(w, "compare") || eq_ci(w, "different") || eq_ci(w, "without") || eq_ci(w, "because") || eq_ci(w, "through") || eq_ci(w, "question") || eq_ci(w, "questions") || eq_ci(w, "written") || eq_ci(w, "picture") || eq_ci(w, "monitor") || eq_ci(w, "against") || eq_ci(w, "another") || eq_ci(w, "country") || eq_ci(w, "company") || eq_ci(w, "million") || eq_ci(w, "billion") || eq_ci(w, "percent") || eq_ci(w, "instead") || eq_ci(w, "general") || eq_ci(w, "current") || eq_ci(w, "details") || eq_ci(w, "meaning") || eq_ci(w, "actually") || eq_ci(w, "working") || eq_ci(w, "running") || eq_ci(w, "looking") || eq_ci(w, "getting") || eq_ci(w, "playing") || eq_ci(w, "finding") || eq_ci(w, "something") || eq_ci(w, "anything") || eq_ci(w, "everything") || eq_ci(w, "difference") || eq_ci(w, "introduced") || eq_ci(w, "consumption") || eq_ci(w, "benchmark") || eq_ci(w, "performance") || eq_ci(w, "eleventh") || eq_ci(w, "twelfth") || eq_ci(w, "thirteenth") || eq_ci(w, "fourteenth") || eq_ci(w, "fifteenth") || eq_ci(w, "seventeenth") || eq_ci(w, "eighteenth") || eq_ci(w, "nineteenth") || eq_ci(w, "twentieth") || eq_ci(w, "commandment") || eq_ci(w, "commandments") || eq_ci(w, "testing") || eq_ci(w, "checking") || eq_ci(w, "following") || eq_ci(w, "previous")
+}
+fn wiki_pick_term(q const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let s = trim(q);
+	for pfx in ["what is a ", "what is an ", "what is ", "what's a ", "what's an ", "what's ", "define ", "explain "] {
+		if s.len > pfx.len + 1 && eq_ci(s[..pfx.len], pfx) {
+			let rest = trim(s[pfx.len..]);
+			var spc = 0; for c in rest { if c == ' ' { spc++; } }
+			if rest.len >= 2 && rest.len <= 28 && spc <= 2 && !contains_ci(rest, "power draw") && !contains_ci(rest, " vs ") {
+				out.append(rest);
+				return true;
+			}
+		}
+	}
+	var best const byte[:] = "";
+	var i = 0;
+	while i < s.len {
+		while i < s.len && !((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) { i++; }
+		let a = i;
+		while i < s.len && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) { i++; }
+		let w = s[a..i];
+		if w.len >= 8 && !wiki_stopword(w) && w.len > best.len { best = w; }
+	}
+	if best.len >= 8 {
+		out.push(if best[0] >= 'a' && best[0] <= 'z' { best[0] - 32 } else { best[0] });
+		out.append(best[1..]);
+		return true;
+	}
+	false
+}
+fn wiki_search(q const byte[:], out byte[>..]&) bool {
+	let sq = trim(q);
+	let rel_q = starts_with(sq, "who ") || starts_with(sq, "Who ") || starts_with(sq, "when ") || starts_with(sq, "When ") || starts_with(sq, "where ") || starts_with(sq, "Where ") || starts_with(sq, "which ") || starts_with(sq, "Which ");
+	var term byte[>..] = [];
+	if !rel_q && wiki_pick_term(sq, term) {
+		var u1 byte[>..] = [];
+		u1.append("https://en.wikipedia.org/w/api.php?action=query&titles=");
+		url_enc(term[..], u1);
+		u1.append("&redirects=1&prop=extracts&exintro=1&explaintext=1&exchars=850&format=json&formatversion=2");
+		if wiki_fetch_extract(u1[..], 850, out) > 0 { return true; }
+	}
+	var u2 byte[>..] = [];
+	u2.append("https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=");
+	url_enc(cut(sq, 95), u2);
+	u2.append("&gsrlimit=3&prop=extracts&exintro=1&explaintext=1&exchars=850&format=json&formatversion=2");
+	wiki_fetch_extract(u2[..], 850, out) > 0
+}
 fn web_search_ddg(q const byte[:], out byte[>..]&) bool {
 	let ua = "User-Agent: Mozilla/5.0 (X11; Linux x86_64) Amni-AI-Helium/1.0\r\n";
+	let bua = "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0\r\n";
 	let tq = trim(q);
 	let want_news = contains_ci(tq, "news") || contains_ci(tq, "headline") || contains_ci(tq, "breaking") || contains_ci(tq, "current event") || contains_ci(tq, "top stories") || contains_ci(tq, "happening today");
 	if want_news {
@@ -440,12 +551,35 @@ fn web_search_ddg(q const byte[:], out byte[>..]&) bool {
 		} else { news_search(tq, ua, out); }
 		if out.len > 80 { return true; }
 	}
+	var web_b byte[>..] = [];
 	var url byte[>..] = [];
 	url.append("https://lite.duckduckgo.com/lite/?q=");
 	let qlim = if q.len > 140 { 140 } else { q.len };
 	url_enc(q[..qlim], url);
 	let res = net::http_fetch("GET", url, ua, "", 10000);
-	if res.status != 200 || res.body.len == 0 || parse_ddg_lite(res.body, out) == 0 { news_search(tq, ua, out); }
+	var got_web = res.status == 200 && res.body.len > 0 && parse_ddg_lite(res.body, web_b) > 0;
+	if !got_web {
+		var burl byte[>..] = [];
+		burl.append("https://search.brave.com/search?q=");
+		url_enc(q[..qlim], burl);
+		burl.append("&source=web");
+		let bres = net::http_fetch("GET", burl, bua, "", 9000);
+		got_web = bres.status == 200 && bres.body.len > 0 && parse_brave_html(bres.body, web_b) > 0;
+	}
+	var wiki_b byte[>..] = [];
+	let exact_wiki = wiki_search(tq, wiki_b);
+	let news_ok = want_news || contains_ci(tq, "202") || contains_ci(tq, "release") || contains_ci(tq, "version") || contains_ci(tq, "edition") || contains_ci(tq, "latest") || contains_ci(tq, "update") || contains_ci(tq, "announced") || contains_ci(tq, "today") || contains_ci(tq, "current") || contains_ci(tq, "price") || contains_ci(tq, "weather");
+	var news_b byte[>..] = [];
+	if !got_web && news_ok { news_search(tq, ua, news_b); }
+	if exact_wiki && wiki_b.len > 0 {
+		out.append(wiki_b[..]);
+		if web_b.len > 0 { out.append(cut(web_b[..], 1300)); }
+		else if news_b.len > 0 { out.append(cut(news_b[..], 1100)); }
+	} else {
+		if web_b.len > 0 { out.append(cut(web_b[..], 1500)); }
+		else if news_b.len > 0 { out.append(cut(news_b[..], 1300)); }
+		if wiki_b.len > 0 { out.append(cut(wiki_b[..], 1100)); }
+	}
 	out.len > 57
 }
 fn clean_fact_query(raw const byte[:], out byte[>..]&) {
@@ -1324,8 +1458,8 @@ fn self_info_lookup(llm_base const byte[:], out byte[>..]&) {
 	let t0_m = if ok_t0 && t0_b > 0 { t0_b / 1048576 } else { 16368 };
 	let u1_m = if ok_u1 { u1_b / 1048576 } else { 0 };
 	let t1_m = if ok_t1 && t1_b > 0 { t1_b / 1048576 } else { 16304 };
-	let pdesc = if contains_ci(mname, "35B") { "35 billion total / 3 billion active MoE (35B-A3B)" } else if contains_ci(mname, "27B") { "27 billion (27B 1.58-bit ternary Q2_0)" } else { "9 billion (9B 1.58-bit ternary Q2_0)" };
-	let fprint = if contains_ci(mname, "35B") { "~19.2 GB GPU VRAM for full GPU weights (~11.5 GB PLE on CPU)" } else if contains_ci(mname, "27B") { "~7.4 GB GGUF weights in 1.58-bit ternary Q2_0 (~8.8 GB total VRAM when pulled on-demand; 0 MB idle on disk)" } else { "~2.4 GB GGUF weights in 1.58-bit ternary Q2_0 (~2.8 GB total VRAM when pulled on-demand; 0 MB idle on disk)" };
+	let pdesc = if contains_ci(mname, "35B") { "35 billion total / 3 billion active MoE (35B-A3B)" } else if contains_ci(mname, "27B") { "27 billion (27B 1.58-bit ternary Q2_0)" } else if contains_ci(mname, "granite") || contains_ci(mname, "8B") { "8.8 billion (Granite 4.2 8B v8 Q5_K_M)" } else { "9 billion (9B 1.58-bit ternary Q2_0)" };
+	let fprint = if contains_ci(mname, "35B") { "~19.2 GB GPU VRAM for full GPU weights (~11.5 GB PLE on CPU)" } else if contains_ci(mname, "27B") { "~7.4 GB GGUF weights in 1.58-bit ternary Q2_0 (~8.8 GB total VRAM when pulled on-demand; 0 MB idle on disk)" } else if contains_ci(mname, "granite") || contains_ci(mname, "8B") { "~5.9 GB standalone GGUF weights in Q5_K_M (~9.9 GB total VRAM with 12K KV cache when pulled on-demand; 0 MB idle on disk)" } else { "~2.4 GB GGUF weights in 1.58-bit ternary Q2_0 (~2.8 GB total VRAM when pulled on-demand; 0 MB idle on disk)" };
 	format(out, "backbone: ", mname, " | total_parameters: ", pdesc, "\n");
 	format(out, "model_vram_footprint: ", fprint, "\n");
 	format(out, "hardware_gpus: Dual AMD Radeon GPUs — AMD Radeon RX 7800 XT (16 GB GDDR6) + AMD Radeon RX 9060 XT (16 GB GDDR6)\n");
@@ -1341,8 +1475,8 @@ fn self_info_lookup(llm_base const byte[:], out byte[>..]&) {
 	out.append("vision_lod_pyramid (4-Tier Edge Vision + Haven Chat Image Vision):\n");
 	out.append("  LOD3 (0 ms, 0 VRAM): 64-bit perceptual dHash LUT (gui_lut.tsv, Hamming <= 5)\n");
 	out.append("  LOD2 (<1 ms, 0 VRAM): pure Helium 9x8 grayscale region_diff (HUD strips vs viewport)\n");
-	format(out, "  LOD1 (~0.18 s, ~0.5 GB VRAM): SmolVLM2-500M Q8_0 on :8799 (status=", if lazy_on { "on-demand disk offload" } else if v1_s == 200 { "ready" } else { "idle-sleep/standby" }, "), auto-escalates on UNSURE/menus\n");
-	format(out, "  LOD0 (~1.1 s, ~3.3 GB VRAM): Qwen3.5-4B Q4_K_M on :8798 (status=", if lazy_on { "on-demand disk offload" } else if v0_s == 200 { "ready" } else { "idle-sleep/standby" }, "), Haven attachment vision + verbatim HUD OCR + 3D scene grounding\n");
+	format(out, "  LOD1 (~1.5 s cold / ~0.2 s warm, ~3.4 GB VRAM): Granite Vision 3.3 Q8_0 on :8799 (status=", if lazy_on { "on-demand disk offload" } else if v1_s == 200 { "ready" } else { "idle-sleep/standby" }, "), fast OCR/document/meme vision, auto-escalates on spatial grounding\n");
+	format(out, "  LOD0 (35B MoE / 3B active + mmproj-F16): Adam Qwen4-35B-A3B Peak UD-Q3_K_XL on :8798 (status=", if lazy_on { "on-demand disk offload" } else if v0_s == 200 { "ready" } else { "idle-sleep/standby" }, "), high-precision 2D bbox grounding (`markup_image`), visual puzzles & scene analysis\n");
 	out.append("gui_bridge: headless Wayland/Vulkan via gamescope --backend headless --expose-wayland + PipeWire ring + native libei input (amni-ei) + learnable per-game gui_binds.tsv\n");
 }
 fn resolve_hc_paths(hc byte[>..]&, hlib byte[>..]&) {
@@ -1704,8 +1838,199 @@ fn exec_common_tool(tool const byte[:], arg const byte[:], llm_base const byte[:
 		return true;
 	}
 	if eq_ci(tool, "list_tools") {
-		out.append("Available Peak Harness v3 tools (native Helium + parallel multi-call batching):\n- eval_expression(expression), count_tally(items), hc_run(code) [multi-file workspace + auto-repair]\n- deep_research(query) [multi-source web + RSS + full-page [1]..[3] cited synthesis], web_search(query), web_fetch(url)\n- knowledge_vault(save:Entity|src\\nNote [[Link]] | get:Entity | links:Entity | search:kw | list) [bidirectional WikiLink graph]\n- skill_playbook(save:slug\\ntriggers: kw\\n# Title... | search:kw | list), task_flow(add:goal | step:id:note | done:id | list)\n- read_file(path[:start-end]), write_file(file\\ncontent), edit_file(file\\n<<<OLD...===...>>>NEW), list_directory(path), search_files(query)\n- delegate_subagent(role|goal [|| role2|goal2]), amni_gen(prompt), amni_kb(product), haven_kb(topic), channel_history(query), tier0_recall(keywords), remember(fact), session_set(k=v), session_get(k), get_time(tz), self_info(), list_tools()");
+		out.append("Available Peak Harness v3 tools (native Helium + parallel multi-call batching):\n- eval_expression(expression), count_tally(items), hc_run(code) [multi-file workspace + auto-repair]\n- markup_image(url_or_latest|target) [Qwen4-35B-A3B 2D bbox grounding + pure-Helium annotated PNG upload], doc_search(url_or_latest|query) [PDF/DOCX/CSV/MD/TXT page-cited passage search + OCR fallback], chat_game(cmd) [interactive Tic-Tac-Toe, Wordle, Hangman, Riddles, 20Q, Chess state]\n- deep_research(query) [multi-source web + RSS + full-page [1]..[3] cited synthesis], web_search(query), web_fetch(url)\n- knowledge_vault(save:Entity|src\\nNote [[Link]] | get:Entity | links:Entity | search:kw | list) [bidirectional WikiLink graph]\n- skill_playbook(save:slug\\ntriggers: kw\\n# Title... | search:kw | list), task_flow(add:goal | step:id:note | done:id | list)\n- read_file(path[:start-end]), write_file(file\\ncontent), edit_file(file\\n<<<OLD...===...>>>NEW), list_directory(path), search_files(query)\n- delegate_subagent(role|goal [|| role2|goal2]), amni_gen(prompt), azno_chart(spec), amni_kb(product), haven_kb(topic), channel_history(query), tier0_recall(keywords), remember(fact), session_set(k=v), session_get(k), get_time(tz), self_info(), list_tools()");
 		return true;
 	}
 	false
+}
+fn is_doc_ext(u const byte[:]) bool {
+	if u.len < 5 { return false; }
+	var q = u.len;
+	for i in u.len { if u[i] == '?' || u[i] == '#' { q = i; break; } }
+	let s = u[..q];
+	for ext in [".pdf", ".txt", ".csv", ".tsv", ".md", ".doc", ".docx", ".json", ".jsonl", ".xml", ".yaml", ".yml", ".toml", ".log", ".rst", ".tex"] {
+		if s.len > ext.len && eq_ci(s[s.len - ext.len..], ext) { return true; }
+	}
+	false
+}
+fn strip_docx_xml(xml const byte[:], out byte[>..]&) {
+	var i = 0;
+	while i < xml.len && out.len < 350000 {
+		if xml[i] == '<' {
+			var j = i + 1;
+			while j < xml.len && xml[j] != '>' { j++; }
+			let tg = xml[i..if j < xml.len { j + 1 } else { xml.len }];
+			if starts_with(tg, "</w:p>") || starts_with(tg, "<w:br") || starts_with(tg, "</w:tr>") { out.push('\n'); }
+			else if starts_with(tg, "<w:tab") || starts_with(tg, "</w:tc>") { out.push('\t'); }
+			i = j + 1;
+			continue;
+		}
+		if xml[i] == '&' {
+			if starts_with(xml[i..], "&amp;") { out.push('&'); i += 5; continue; }
+			if starts_with(xml[i..], "&lt;") { out.push('<'); i += 4; continue; }
+			if starts_with(xml[i..], "&gt;") { out.push('>'); i += 4; continue; }
+			if starts_with(xml[i..], "&quot;") { out.push('"'); i += 5 + 1; continue; }
+			if starts_with(xml[i..], "&apos;") { out.push('\''); i += 5 + 1; continue; }
+		}
+		out.push(xml[i]);
+		i++;
+	}
+}
+fn extract_doc_file_text(fpath const byte[:], ext_src const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var q = ext_src.len;
+	for i in ext_src.len { if ext_src[i] == '?' || ext_src[i] == '#' { q = i; break; } }
+	let s = ext_src[..q];
+	let tag = time_ns();
+	if s.len >= 4 && eq_ci(s[s.len - 4..], ".pdf") {
+		let tf = str("/tmp/amni-doc-", tag, ".txt");
+		let _ = run_command(str("pdftotext -layout '", fpath, "' '", tf, "' >/dev/null 2>&1"));
+		var tb byte[>..] = [];
+		let _ = read_file(tf, tb);
+		delete_file(tf);
+		var non_ws = 0;
+		for c in tb { if c > 32 { non_ws++; if non_ws >= 50 { break; } } }
+		if non_ws >= 45 {
+			out.append(if tb.len > 350000 { tb[..350000] } else { tb[..] });
+			return true;
+		}
+		for pg in 3 {
+			let pnum = pg + 1;
+			let jp = str("/tmp/amni-docp-", tag, "-", pnum, ".jpg");
+			let ot = str("/tmp/amni-doco-", tag, "-", pnum, ".txt");
+			if run_command(str("gs -dNOPAUSE -dBATCH -dQUIET -sDEVICE=jpeg -r150 -dFirstPage=", pnum, " -dLastPage=", pnum, " -sOutputFile='", jp, "' '", fpath, "' >/dev/null 2>&1 && tesseract '", jp, "' stdout >'", ot, "' 2>/dev/null")) == 0 {
+				var ob byte[>..] = [];
+				if read_file(ot, ob) && trim(ob[..]).len > 0 {
+					if out.len > 0 { out.push(12 as byte); }
+					out.append(ob[..]);
+				}
+			}
+			delete_file(jp); delete_file(ot);
+		}
+		return trim(out[..]).len > 0;
+	}
+	if s.len >= 5 && eq_ci(s[s.len - 5..], ".docx") {
+		let xf = str("/tmp/amni-docx-", tag, ".xml");
+		let _ = run_command(str("unzip -p '", fpath, "' word/document.xml >'", xf, "' 2>/dev/null"));
+		var xb byte[>..] = [];
+		let okx = read_file(xf, xb) && xb.len > 0;
+		delete_file(xf);
+		if !okx { return false; }
+		strip_docx_xml(xb[..], out);
+		return trim(out[..]).len > 0;
+	}
+	var rb byte[>..] = [];
+	if !read_file(fpath, rb) || rb.len == 0 { return false; }
+	if (s.len >= 5 && eq_ci(s[s.len - 5..], ".html")) || (s.len >= 4 && eq_ci(s[s.len - 4..], ".htm")) {
+		strip_html(rb[..], out, 85000);
+		return trim(out[..]).len > 0;
+	}
+	out.append(if rb.len > 350000 { rb[..350000] } else { rb[..] });
+	trim(out[..]).len > 0
+}
+fn is_doc_stopword(w const byte[:]) bool {
+	w.len < 2 || eq_ci(w, "the") || eq_ci(w, "and") || eq_ci(w, "for") || eq_ci(w, "with") || eq_ci(w, "from") || eq_ci(w, "that") || eq_ci(w, "this") || eq_ci(w, "what") || eq_ci(w, "where") || eq_ci(w, "when") || eq_ci(w, "which") || eq_ci(w, "does") || eq_ci(w, "about") || eq_ci(w, "search") || eq_ci(w, "find") || eq_ci(w, "look") || eq_ci(w, "document") || eq_ci(w, "pdf") || eq_ci(w, "file") || eq_ci(w, "page") || eq_ci(w, "help") || eq_ci(w, "please") || eq_ci(w, "can") || eq_ci(w, "you") || eq_ci(w, "adam") || eq_ci(w, "ami") || eq_ci(w, "tell") || eq_ci(w, "show") || eq_ci(w, "mention") || eq_ci(w, "mentions") || eq_ci(w, "say") || eq_ci(w, "says")
+}
+fn rank_doc_passages(title const byte[:], body const byte[:], query const byte[:], out byte[>..]&) {
+	var kws byte[>..][>..] = [];
+	var want_pg = 0;
+	var qi = 0;
+	while qi < query.len && kws.len < 12 {
+		while qi < query.len && !((query[qi] >= 'a' && query[qi] <= 'z') || (query[qi] >= 'A' && query[qi] <= 'Z') || (query[qi] >= '0' && query[qi] <= '9') || query[qi] == '_' || query[qi] == '-') { qi++; }
+		let a = qi;
+		while qi < query.len && ((query[qi] >= 'a' && query[qi] <= 'z') || (query[qi] >= 'A' && query[qi] <= 'Z') || (query[qi] >= '0' && query[qi] <= '9') || query[qi] == '_' || query[qi] == '-') { qi++; }
+		let w = query[a..qi];
+		if eq_ci(w, "page") || eq_ci(w, "pg") {
+			var p2 = qi;
+			while p2 < query.len && query[p2] == ' ' { p2++; }
+			var p3 = p2;
+			while p3 < query.len && query[p3] >= '0' && query[p3] <= '9' { p3++; }
+			if p3 > p2 { let pv, okp = parse_int(query[p2..p3], 10); if okp && pv > 0 { want_pg = pv; } }
+		}
+		if !is_doc_stopword(w) {
+			var dup = false;
+			for k in kws.len { if eq_ci(kws[k][..], w) { dup = true; break; } }
+			if !dup { let ks = kws.push([]); ks.append(w); }
+		}
+	}
+	var p_texts byte[>..][>..] = [];
+	var p_pages int[>..] = [];
+	var p_l0 int[>..] = [];
+	var p_l1 int[>..] = [];
+	var cur byte[>..] = [];
+	var pg = 1; var ln_no = 1; var cur_pg = 1; var cur_l0 = 1;
+	var bi = 0;
+	while bi < body.len {
+		if body[bi] == (12 as byte) {
+			if trim(cur[..]).len > 0 {
+				let ps = p_texts.push([]); ps.append(trim(cur[..]));
+				p_pages.push(cur_pg); p_l0.push(cur_l0); p_l1.push(ln_no);
+				cur.clear();
+			}
+			pg++; bi++; cur_pg = pg; cur_l0 = ln_no;
+			continue;
+		}
+		var le = bi;
+		while le < body.len && body[le] != '\n' && body[le] != (12 as byte) { le++; }
+		let line = body[bi..le];
+		if cur.len == 0 { cur_pg = pg; cur_l0 = ln_no; }
+		if trim(line).len > 0 || cur.len > 0 {
+			cur.append(line); cur.push('\n');
+		}
+		if cur.len >= 450 {
+			if trim(cur[..]).len > 0 {
+				let ps = p_texts.push([]); ps.append(trim(cur[..]));
+				p_pages.push(cur_pg); p_l0.push(cur_l0); p_l1.push(ln_no);
+			}
+			cur.clear();
+		}
+		if le < body.len && body[le] == '\n' { ln_no++; bi = le + 1; } else { bi = le; }
+	}
+	if trim(cur[..]).len > 0 {
+		let ps = p_texts.push([]); ps.append(trim(cur[..]));
+		p_pages.push(cur_pg); p_l0.push(cur_l0); p_l1.push(ln_no);
+	}
+	format(out, "DOCUMENT SEARCH (", title, ", pages=", pg, ", lines=", ln_no, ", chars=", body.len, ", query=\"", cut(trim(query), 80), "\"):\n");
+	if p_texts.len == 0 { out.append("(document contained no readable text)\n"); return; }
+	var scores int[>..] = [];
+	var max_sc = 0;
+	for pi in p_texts.len {
+		let pt = p_texts[pi][..];
+		var sc = if want_pg > 0 && p_pages[pi] == want_pg { 200 } else { 0 };
+		var dist = 0;
+		for ki in kws.len {
+			let kw = kws[ki][..];
+			if contains_ci(pt, kw) {
+				dist++;
+				sc += 25 + (if kw.len >= 7 { 8 } else { 0 });
+				if ki + 1 < kws.len && contains_ci(pt, str(kw, " ", kws[ki + 1][..])) { sc += 35; }
+			}
+		}
+		if dist >= 2 { sc += dist * 15; }
+		scores.push(sc);
+		if sc > max_sc { max_sc = sc; }
+	}
+	if max_sc == 0 {
+		if kws.len > 0 { out.append("(No exact keyword match found — showing document opening & key sections so you can orient or try another term):\n"); }
+		let show_n = if p_texts.len < 4 { p_texts.len } else { 4 };
+		for si in show_n {
+			format(out, "--- [Page ", p_pages[si], ", Lines ", p_l0[si], "-", p_l1[si], "] ---\n", cut(p_texts[si][..], 550), "\n");
+		}
+		if p_texts.len > 4 {
+			let li = p_texts.len - 1;
+			format(out, "--- [Page ", p_pages[li], ", Lines ", p_l0[li], "-", p_l1[li], "] ---\n", cut(p_texts[li][..], 500), "\n");
+		}
+		return;
+	}
+	var used bool[>..] = [];
+	for pi in p_texts.len { used.push(false); }
+	for pick in 5 {
+		var best_i = -1; var best_s = 0;
+		for pi in p_texts.len {
+			if !used[pi] && scores[pi] > best_s { best_s = scores[pi]; best_i = pi; }
+		}
+		if best_i < 0 { break; }
+		used[best_i] = true;
+		format(out, "--- [Page ", p_pages[best_i], ", Lines ", p_l0[best_i], "-", p_l1[best_i], "] ---\n", cut(p_texts[best_i][..], 575), "\n");
+	}
 }

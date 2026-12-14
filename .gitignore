@@ -262,8 +262,11 @@ ban-evidence/
 helium/abu_bench
 helium/amni_atex_chat
 helium/amni_chat_server
+helium/amni_gif
 helium/bake_lora_gguf
 helium/bonsai_serve
+helium/fix_lora_alpha
+helium/gpu_yield
 helium/haven_angel
 helium/stress_param
 amni/serve/haven_people.tsv

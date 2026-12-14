@@ -770,6 +770,11 @@ fn settle_ev(dir const byte[:], seg const byte[:], good bool, delta_milli int) i
 fn settle(dir const byte[:], seg const byte[:], good bool) int {
 	return settle_ev(dir, seg, good, 0);
 }
+fn clean_cat(c const byte[:]) const byte[:] {
+	var i = 0;
+	while i < c.len && c[i] >= '0' && c[i] <= '9' { i++; }
+	if i > 0 && i + 1 < c.len && c[i] == '.' { c[i + 1..] } else { c }
+}
 fn chat_recall(dir const byte[:], msg const byte[:], out byte[>..]&) int {
 	var key byte[>..] = [];
 	norm(msg, true, key);
@@ -800,9 +805,9 @@ fn chat_recall(dir const byte[:], msg const byte[:], out byte[>..]&) int {
 	out.append("THOUGHT-MAP LUT RECALL (verified cause -> path -> why from Sphere/ATEX memory):\n");
 	for j in n {
 		let r = rows[hits[idx[j]]];
-		out.append("- [");
-		out.append(pool[r.ca..r.cb]);
-		out.append("] ");
+		out.append("- (topic: ");
+		out.append(clean_cat(pool[r.ca..r.cb]));
+		out.append(") ");
 		out.append(if pool[r.sa..r.sb] == "chat_why" { "why: " } else { "path: " });
 		out.append(pool[r.va..r.vb]);
 		format(out, " (worked ", r.good, ", missed ", r.bad, ")\n");
@@ -855,7 +860,7 @@ fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, o
 		out.append("repo_fetch");
 		return;
 	}
-	if any_ci(msg, "channel history|chat history|search history|search the channel|search messages|earlier messages|previous messages|past messages|last 24 hours|previous 24 hours|past 24 hours|24 hours|24h|48h|72h|before you woke up|before waking up|earlier today|yesterday|last night|days ago|hours ago|last week|past week|last month|past month|past few|last few|scroll up|look back|catch me up|missed today|what did we talk about|what happened in here|what happened earlier") {
+	if any_ci(msg, "channel history|chat history|search history|search the channel|search messages|earlier messages|previous messages|past messages|said above|chat above|posted above|mentioned above|last 24 hours|previous 24 hours|past 24 hours|24 hours|24h|48h|72h|before you woke up|before waking up|earlier today|yesterday|last night|days ago|hours ago|last week|past week|last month|past month|past few|last few|scroll up|look back|catch me up|missed today|what did we talk about|what happened in here|what happened earlier") {
 		out.append("chan_hist");
 		return;
 	}
@@ -871,7 +876,7 @@ fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, o
 		out.append("amni_docs");
 		return;
 	}
-	if any_ci(msg, "draw |paint |sketch |render |generate |create an image|create a pic|make a pic|make me a pic|picture of |illustration of ") && !any_ci(msg, "ascii|svg|mermaid|amni-cad|draw a conclusion|draw conclusions|draw a blank|draw card|draw cards|image gen |workflow|how fast|how long|generate a script|generate script|generate code|generate a program|generate a function|generate a key|generate a token|generate a password|generate primes|generate numbers|generate a list|generate json|generate sql|generate regex") {
+	if any_ci(msg, "draw |paint |sketch |render |generate |create an image|create a pic|make a pic|make me a pic|picture of |illustration of ") && !any_ci(msg, "ascii|svg|mermaid|amni-cad|draw a conclusion|draw conclusions|draw a blank|draw card|draw cards|image gen |workflow|how fast|how long|why did you|what did you|how did you|did you draw|did you render|did you generate|being generated|generated locally|generate locally|make a gif|generate a gif|create a gif|make a video|generate a video|generate a script|generate script|generate code|generate a program|generate a function|generate a key|generate a token|generate a password|generate primes|generate numbers|generate a list|generate json|generate sql|generate regex") {
 		out.append("image_gen");
 		return;
 	}
@@ -887,7 +892,7 @@ fn sphere_goal_seed(bot_name const byte[:], msg const byte[:], game_live bool, o
 		out.append("deep_research");
 		return;
 	}
-	if any_ci(msg, "search the web|web search|search online|look up |lookup |google |weather|forecast|price|stock|score|standings|news|headline|headlines|latest|today|schedule|release date|edition year|what edition|when did |who won|current version|datacenter loans|data center loans|selling loans|at losses|market cap|interest rate|inflation|tariff|tariffs|lawsuit|indicted|acquisition|bankrupt|layoffs|earnings|ceo of|president of|prime minister|in 202|this week|this month|this year") {
+	if any_ci(msg, "search the web|web search|search online|make a search|do a search|run a search|can you search|search for |search what |look up |lookup |google |find the url|find a website|find the website|discord alternative|weather|forecast|price|stock|score|standings|news|headline|headlines|latest|today|schedule|release date|edition year|what edition|when did |who won|current version|datacenter loans|data center loans|selling loans|at losses|market cap|interest rate|inflation|tariff|tariffs|lawsuit|indicted|acquisition|bankrupt|layoffs|earnings|ceo of|president of|prime minister|in 202|this week|this month|this year") {
 		out.append("live_lookup");
 		return;
 	}
@@ -921,7 +926,7 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 	sphere_goal_seed(bot_name, msg, game_live, seed_goal);
 	var lut_goal byte[>..] = [];
 	let gpts = if seed_goal == "self_arch" || seed_goal == "env_act" || seed_goal == "seq_gen" || seed_goal == "exact_calc" || seed_goal == "repo_fetch" || seed_goal == "chan_hist" || seed_goal == "time_check" || seed_goal == "haven_docs" || seed_goal == "amni_docs" || seed_goal == "image_gen" || seed_goal == "vault_op" || seed_goal == "deep_research" || seed_goal == "live_lookup" { -1000 } else { near(dir, "chat_goal", key[..], 0.57, lut_goal) };
-	if gpts >= 1 && lut_goal.len > 0 { goal_out.append(lut_goal[..]); } else { goal_out.append(seed_goal[..]); }
+	if gpts >= 1 && lut_goal.len > 0 && lut_goal != "image_gen" { goal_out.append(lut_goal[..]); } else { goal_out.append(seed_goal[..]); }
 	var pool byte[>..] = [];
 	var rows Row[>..] = [];
 	load(dir, pool, rows);
@@ -990,7 +995,7 @@ fn sphere_think(dir const byte[:], bot_name const byte[:], msg const byte[:], ga
 		else if starts_with(best_path[..], "channel_history") { plan_tool_out.append("channel_history"); }
 	}
 	trace_out.append("SPHERE 8-LAYER THINKING TRACE:\n");
-	format(trace_out, "  [L1 Cause] domain=", cat, " s2_nodes=", n_nodes, " c32=", first_c32, "\n");
+	format(trace_out, "  [L1 Cause] domain=", clean_cat(cat[..]), " s2_nodes=", n_nodes, "\n");
 	format(trace_out, "  [L2 Generation] gf17_tangents=", tan_edges);
 	var lrec byte[>..] = [];
 	let nhits = chat_recall(dir, msg, lrec);

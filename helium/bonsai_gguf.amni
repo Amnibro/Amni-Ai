@@ -13,8 +13,10 @@ struct TensorInfo { name byte[..96] = "", ttype int = 0, ndims int = 0, ne0 int 
 struct GgufFile {
 	fd i32 = -1, base uint = 0, size uint = 0, data_off uint = 0,
 	tensors TensorInfo[>..] = [],
+	arch byte[..32] = "", is_granite bool = false,
 	n_layer int = 0, n_embd int = 0, n_ff int = 0, n_head int = 0, n_kv int = 0, head_dim int = 256,
 	full_attn_iv int = 4, rms_eps f32 = 0.000001, rope_dims int = 64, rope_base f32 = 10000000.0,
+	attn_scale f32 = 0.0, embd_scale f32 = 1.0, res_scale f32 = 1.0, logit_scale f32 = 1.0,
 	ssm_conv_k int = 4, ssm_n_group int = 16, ssm_inner int = 0, ssm_state int = 128, ssm_dt_rank int = 0,
 	nextn_layers int = 0, bos_id int = 248044, eos_id int = 248046, im_start_id int = 248045, im_end_id int = 248046,
 	hdmd_bs int = 0, gdn_v_grouped bool = false, lora_alpha f32 = 0.0,
@@ -65,8 +67,12 @@ fn read_int_val(p uint, o uint&, ty int) int {
 }
 fn type_nbytes(ttype int, nelem uint) uint {
 	if ttype == 0 { return nelem * 4; }
-	if ttype == 1 { return nelem * 2; }
+	if ttype == 1 || ttype == 30 { return nelem * 2; }
 	if ttype == 2 { return (nelem / 32) * 18; }
+	if ttype == 8 { return (nelem / 32) * 34; }
+	if ttype == 12 { return (nelem / 256) * 144; }
+	if ttype == 13 { return (nelem / 256) * 176; }
+	if ttype == 14 { return (nelem / 256) * 210; }
 	if ttype == 36 || ttype == 34 || ttype == 35 || ttype == 37 || ttype == 38 || ttype == 39 || ttype == 40 { return (nelem / 64) * 18; }
 	(nelem / 64) * 18
 }
@@ -199,16 +205,21 @@ fn open_gguf(path const byte[:], g GgufFile&, load_vocab bool = true) bool {
 		let k = r_str(mp, o);
 		let vty = r_u32(mp, o) as int;
 		if k == "general.alignment" { align = read_int_val(mp, o, vty) as uint; }
-		else if k == "qwen35.block_count" { g.n_layer = read_int_val(mp, o, vty); }
-		else if k == "qwen35.embedding_length" { g.n_embd = read_int_val(mp, o, vty); }
-		else if k == "qwen35.feed_forward_length" { g.n_ff = read_int_val(mp, o, vty); }
-		else if k == "qwen35.attention.head_count" { g.n_head = read_int_val(mp, o, vty); }
-		else if k == "qwen35.attention.head_count_kv" { g.n_kv = read_int_val(mp, o, vty); }
-		else if k == "qwen35.attention.key_length" { g.head_dim = read_int_val(mp, o, vty); }
+		else if k == "general.architecture" && vty == 8 { let ar = r_str(mp, o); g.arch.clear(); g.arch.append(ar); g.is_granite = g.arch[..] == "granite"; }
+		else if k == "qwen35.block_count" || k == "granite.block_count" || k == "llama.block_count" { g.n_layer = read_int_val(mp, o, vty); }
+		else if k == "qwen35.embedding_length" || k == "granite.embedding_length" || k == "llama.embedding_length" { g.n_embd = read_int_val(mp, o, vty); }
+		else if k == "qwen35.feed_forward_length" || k == "granite.feed_forward_length" || k == "llama.feed_forward_length" { g.n_ff = read_int_val(mp, o, vty); }
+		else if k == "qwen35.attention.head_count" || k == "granite.attention.head_count" || k == "llama.attention.head_count" { g.n_head = read_int_val(mp, o, vty); }
+		else if k == "qwen35.attention.head_count_kv" || k == "granite.attention.head_count_kv" || k == "llama.attention.head_count_kv" { g.n_kv = read_int_val(mp, o, vty); }
+		else if k == "qwen35.attention.key_length" || k == "granite.attention.key_length" { g.head_dim = read_int_val(mp, o, vty); }
 		else if k == "qwen35.full_attention_interval" { g.full_attn_iv = read_int_val(mp, o, vty); }
-		else if k == "qwen35.attention.layer_norm_rms_epsilon" && vty == 6 { g.rms_eps = r_f32(mp, o); }
-		else if k == "qwen35.rope.dimension_count" { g.rope_dims = read_int_val(mp, o, vty); }
-		else if k == "qwen35.rope.freq_base" && vty == 6 { g.rope_base = r_f32(mp, o); }
+		else if (k == "qwen35.attention.layer_norm_rms_epsilon" || k == "granite.attention.layer_norm_rms_epsilon" || k == "llama.attention.layer_norm_rms_epsilon") && vty == 6 { g.rms_eps = r_f32(mp, o); }
+		else if k == "qwen35.rope.dimension_count" || k == "granite.rope.dimension_count" || k == "llama.rope.dimension_count" { g.rope_dims = read_int_val(mp, o, vty); }
+		else if (k == "qwen35.rope.freq_base" || k == "granite.rope.freq_base" || k == "llama.rope.freq_base") && vty == 6 { g.rope_base = r_f32(mp, o); }
+		else if k == "granite.attention.scale" && vty == 6 { g.attn_scale = r_f32(mp, o); }
+		else if k == "granite.embedding_scale" && vty == 6 { g.embd_scale = r_f32(mp, o); }
+		else if k == "granite.residual_scale" && vty == 6 { g.res_scale = r_f32(mp, o); }
+		else if k == "granite.logit_scale" && vty == 6 { g.logit_scale = r_f32(mp, o); }
 		else if k == "qwen35.ssm.conv_kernel" { g.ssm_conv_k = read_int_val(mp, o, vty); }
 		else if k == "qwen35.ssm.group_count" { g.ssm_n_group = read_int_val(mp, o, vty); }
 		else if k == "qwen35.ssm.inner_size" { g.ssm_inner = read_int_val(mp, o, vty); }
@@ -248,6 +259,12 @@ fn open_gguf(path const byte[:], g GgufFile&, load_vocab bool = true) bool {
 		} else {
 			skip_val(mp, o, vty);
 		}
+	}
+	if g.is_granite {
+		g.full_attn_iv = 1;
+		if g.n_head > 0 { g.head_dim = g.n_embd / g.n_head; }
+		if g.rope_dims <= 0 || g.rope_dims > g.head_dim { g.rope_dims = g.head_dim; }
+		if g.attn_scale <= 0.0 && g.head_dim > 0 { g.attn_scale = 1.0 / (g.head_dim as f32); }
 	}
 	var soff = 0;
 	for w in g.sign_widths { g.sign_offs.push(soff); soff += w; }
@@ -357,30 +374,61 @@ fn encode_regular(g GgufFile&, s const byte[:], out i32[>..]&) {
 			while q < s.len { var c2 = 0; let a2 = utf8_next(s, q, c2); if !is_let_cp(c2) { break; } q += a2; }
 			bpe_piece(g, s[p..q], out); p = q; continue;
 		}
-		if !is_nl(cp) && !is_num_cp(cp) && p + adv < s.len {
-			var cp_next = 0;
-			let adv_next = utf8_next(s, p + adv, cp_next);
-			if is_let_cp(cp_next) {
-				var q = p + adv + adv_next;
-				while q < s.len { var c2 = 0; let a2 = utf8_next(s, q, c2); if !is_let_cp(c2) { break; } q += a2; }
+		if g.is_granite {
+			if cp == ' ' && p + 1 < s.len {
+				var cp2 = 0; let a2 = utf8_next(s, p + 1, cp2);
+				if is_let_cp(cp2) {
+					var q = p + 1 + a2;
+					while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if !is_let_cp(c3) { break; } q += a3; }
+					bpe_piece(g, s[p..q], out); p = q; continue;
+				}
+				if is_num_cp(cp2) {
+					var q = p + 1 + a2;
+					while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if !is_num_cp(c3) { break; } q += a3; }
+					bpe_piece(g, s[p..q], out); p = q; continue;
+				}
+				if !is_ws(cp2) {
+					var q = p + 1 + a2;
+					while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if is_ws(c3) || is_let_cp(c3) || is_num_cp(c3) { break; } q += a3; }
+					bpe_piece(g, s[p..q], out); p = q; continue;
+				}
+			}
+			if is_num_cp(cp) {
+				var q = p + adv;
+				while q < s.len { var c2 = 0; let a2 = utf8_next(s, q, c2); if !is_num_cp(c2) { break; } q += a2; }
 				bpe_piece(g, s[p..q], out); p = q; continue;
 			}
-		}
-		if is_num_cp(cp) { bpe_piece(g, s[p..p + adv], out); p += adv; continue; }
-		if cp == ' ' && p + 1 < s.len {
-			var cp2 = 0; let a2 = utf8_next(s, p + 1, cp2);
-			if !is_ws(cp2) && !is_let_cp(cp2) && !is_num_cp(cp2) {
-				var q = p + 1 + a2;
+			if !is_ws(cp) && !is_let_cp(cp) {
+				var q = p + adv;
+				while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if is_ws(c3) || is_let_cp(c3) || is_num_cp(c3) { break; } q += a3; }
+				bpe_piece(g, s[p..q], out); p = q; continue;
+			}
+		} else {
+			if !is_nl(cp) && !is_num_cp(cp) && p + adv < s.len {
+				var cp_next = 0;
+				let adv_next = utf8_next(s, p + adv, cp_next);
+				if is_let_cp(cp_next) {
+					var q = p + adv + adv_next;
+					while q < s.len { var c2 = 0; let a2 = utf8_next(s, q, c2); if !is_let_cp(c2) { break; } q += a2; }
+					bpe_piece(g, s[p..q], out); p = q; continue;
+				}
+			}
+			if is_num_cp(cp) { bpe_piece(g, s[p..p + adv], out); p += adv; continue; }
+			if cp == ' ' && p + 1 < s.len {
+				var cp2 = 0; let a2 = utf8_next(s, p + 1, cp2);
+				if !is_ws(cp2) && !is_let_cp(cp2) && !is_num_cp(cp2) {
+					var q = p + 1 + a2;
+					while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if is_ws(c3) || is_let_cp(c3) || is_num_cp(c3) { break; } q += a3; }
+					while q < s.len && (s[q] == '\r' || s[q] == '\n') { q++; }
+					bpe_piece(g, s[p..q], out); p = q; continue;
+				}
+			}
+			if !is_ws(cp) && !is_let_cp(cp) && !is_num_cp(cp) {
+				var q = p + adv;
 				while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if is_ws(c3) || is_let_cp(c3) || is_num_cp(c3) { break; } q += a3; }
 				while q < s.len && (s[q] == '\r' || s[q] == '\n') { q++; }
 				bpe_piece(g, s[p..q], out); p = q; continue;
 			}
-		}
-		if !is_ws(cp) && !is_let_cp(cp) && !is_num_cp(cp) {
-			var q = p + adv;
-			while q < s.len { var c3 = 0; let a3 = utf8_next(s, q, c3); if is_ws(c3) || is_let_cp(c3) || is_num_cp(c3) { break; } q += a3; }
-			while q < s.len && (s[q] == '\r' || s[q] == '\n') { q++; }
-			bpe_piece(g, s[p..q], out); p = q; continue;
 		}
 		if is_ws(cp) {
 			var q = p;
@@ -474,7 +522,7 @@ recursive fn emit_json_node(d json::Doc&, n int, out byte[>..]&) {
 		out.push('}');
 	}
 }
-fn render_chat(d json::Doc&, root int, out byte[>..]&) {
+fn render_chat(d json::Doc&, root int, out byte[>..]&, is_granite bool = false) {
 	let msgs = json::member(d, root, "messages");
 	let tools = json::member(d, root, "tools");
 	let kwargs = json::member(d, root, "chat_template_kwargs");
@@ -533,6 +581,14 @@ fn render_chat(d json::Doc&, root int, out byte[>..]&) {
 			out.append("<|im_start|>"); out.append(role); out.push('\n');
 			let cs, okcs = json::as_string(d, cm);
 			if okcs {
+				if is_granite && role == "assistant" {
+					var has_th = false;
+					if cs.len >= 7 {
+						let tlim = cs.len - 7 + 1;
+						for ti in tlim { if cs[ti..ti + 7] == "<think>" { has_th = true; break; } }
+					}
+					if !has_th { out.append("<think></think>"); }
+				}
 				out.append(cs);
 			} else if json::count(d, cm) > 0 {
 				for ci in json::count(d, cm) {
@@ -545,5 +601,5 @@ fn render_chat(d json::Doc&, root int, out byte[>..]&) {
 		}
 	}
 	out.append("<|im_start|>assistant\n");
-	out.append(if no_think { "<think>\n\n</think>\n\n" } else { "<think>\n" });
+	out.append(if no_think { if is_granite { "<think></think>" } else { "<think>\n\n</think>\n\n" } } else { "<think>\n" });
 }

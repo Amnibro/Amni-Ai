@@ -681,6 +681,680 @@ gpu(64) fn k_swiglu_sep(n u32, dim u32, goff u32, uoff u32, yoff u32, buf f32[:]
 	let uv = buf[uoff + n];
 	buf[yoff + n] = (gv / (1.0 + (exp(0.0 - gv) as f32))) * uv;
 }
+fn q8_i8(p u32, b u32) f32 { (((((p >> (b * 8)) & 255) ^ 128) as i32) - 128) as f32 }
+fn q4k_byte(s0 u32, s1 u32, s2 u32, idx u32) u32 {
+	let w = if idx < 4 { s0 } else if idx < 8 { s1 } else { s2 };
+	(w >> ((idx & 3) * 8)) & 255
+}
+fn q4k_sc(s0 u32, s1 u32, s2 u32, j u32) u32 {
+	if j < 4 { q4k_byte(s0, s1, s2, j) & 63 } else { (q4k_byte(s0, s1, s2, j + 4) & 15) | ((q4k_byte(s0, s1, s2, j - 4) >> 6) << 4) }
+}
+fn q4k_mn(s0 u32, s1 u32, s2 u32, j u32) u32 {
+	if j < 4 { q4k_byte(s0, s1, s2, j + 4) & 63 } else { (q4k_byte(s0, s1, s2, j + 4) >> 4) | ((q4k_byte(s0, s1, s2, j) >> 6) << 4) }
+}
+gpu(256) fn k_embd_q8(n u32, dim u32, tok_id u32, woff u32, scale f32, w const u32[:], yoff u32, buf f32[:]) {
+	if n >= dim { return; }
+	let blk = tok_id * (dim >> 5) + (n >> 5);
+	let odd = (blk & 1) != 0;
+	let wi = woff + (blk >> 1) * 17 + (if odd { 8 } else { 0 });
+	let d = if odd { f16_hi(w[wi]) } else { f16_lo(w[wi]) };
+	let in_b = n & 31;
+	let k = in_b >> 2;
+	let pk = if odd { w[wi + 1 + k] } else { (w[wi + k] >> 16) | (w[wi + k + 1] << 16) };
+	buf[yoff + n] = q8_i8(pk, in_b & 3) * d * scale;
+}
+gpu(256) fn k_embd_q4k(n u32, dim u32, tok_id u32, woff u32, scale f32, w const u32[:], yoff u32, buf f32[:]) {
+	if n >= dim { return; }
+	let base = woff + (tok_id * (dim >> 8) + (n >> 8)) * 36;
+	let dm = w[base];
+	let d = f16_lo(dm);
+	let dmin = f16_hi(dm);
+	let in_sb = n & 255;
+	let j = in_sb >> 5;
+	let wi = (in_sb >> 2) & 7;
+	let sc = q4k_sc(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+	let mn = q4k_mn(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+	let sh = (j & 1) * 4 + (in_sb & 3) * 8;
+	let q = ((w[base + 4 + (j >> 1) * 8 + wi] >> sh) & 15) as f32;
+	buf[yoff + n] = (d * sc * q - dmin * mn) * scale;
+}
+gpu(256) fn k_embd_f16(n u32, dim u32, tok_id u32, woff u32, scale f32, w const u32[:], yoff u32, buf f32[:]) {
+	if n >= dim { return; }
+	let idx = tok_id * dim + n;
+	let pk = w[woff + (idx >> 1)];
+	let v = if (idx & 1) == 0 { f16_lo(pk) } else { f16_hi(pk) };
+	buf[yoff + n] = v * scale;
+}
+gpu(64) fn k_q8_mv(n u32, out_rows u32, in_dim u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = g * 4 + rloc;
+	var acc f32 = 0.0;
+	if row < out_rows {
+		let rb = row * (in_dim >> 5);
+		var col u32 = tid * 4;
+		while col < in_dim {
+			let blk = rb + (col >> 5);
+			let odd = (blk & 1) != 0;
+			let wi = woff + (blk >> 1) * 17 + (if odd { 8 } else { 0 });
+			let k = (col >> 2) & 7;
+			let d = if odd { f16_hi(w[wi]) } else { f16_lo(w[wi]) };
+			let pk = if odd { w[wi + 1 + k] } else { (w[wi + k] >> 16) | (w[wi + k + 1] << 16) };
+			let xb = xoff + col;
+			acc += d * (q8_i8(pk, 0) * buf[xb] + q8_i8(pk, 1) * buf[xb + 1] + q8_i8(pk, 2) * buf[xb + 2] + q8_i8(pk, 3) * buf[xb + 3]);
+			col += 64;
+		}
+	}
+	acc += wg_shfl_xor(acc, 8);
+	acc += wg_shfl_xor(acc, 4);
+	acc += wg_shfl_xor(acc, 2);
+	acc += wg_shfl_xor(acc, 1);
+	if tid == 0 && row < out_rows {
+		buf[yoff + row] = if add == 1 { buf[yoff + row] + scale * acc } else { scale * acc };
+	}
+}
+gpu(64) fn k_q8_mm(n u32, out_rows u32, in_dim u32, ntok u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let ntg = (ntok + 7) / 8;
+	let tg = g % ntg;
+	let rg = g / ntg;
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = rg * 4 + rloc;
+	let t0 = tg * 8;
+	var a0 f32 = 0.0; var a1 f32 = 0.0; var a2 f32 = 0.0; var a3 f32 = 0.0;
+	var a4 f32 = 0.0; var a5 f32 = 0.0; var a6 f32 = 0.0; var a7 f32 = 0.0;
+	if row < out_rows {
+		let rb = row * (in_dim >> 5);
+		let full = t0 + 7 < ntok;
+		var col u32 = tid * 4;
+		while col < in_dim {
+			let blk = rb + (col >> 5);
+			let odd = (blk & 1) != 0;
+			let wi = woff + (blk >> 1) * 17 + (if odd { 8 } else { 0 });
+			let k = (col >> 2) & 7;
+			let d = if odd { f16_hi(w[wi]) } else { f16_lo(w[wi]) };
+			let pk = if odd { w[wi + 1 + k] } else { (w[wi + k] >> 16) | (w[wi + k + 1] << 16) };
+			let w0 = d * q8_i8(pk, 0); let w1 = d * q8_i8(pk, 1); let w2 = d * q8_i8(pk, 2); let w3 = d * q8_i8(pk, 3);
+			let x0 = xoff + t0 * in_dim + col;
+			if full {
+				a0 += w0 * buf[x0] + w1 * buf[x0 + 1] + w2 * buf[x0 + 2] + w3 * buf[x0 + 3];
+				let x1 = x0 + in_dim; a1 += w0 * buf[x1] + w1 * buf[x1 + 1] + w2 * buf[x1 + 2] + w3 * buf[x1 + 3];
+				let x2 = x0 + in_dim * 2; a2 += w0 * buf[x2] + w1 * buf[x2 + 1] + w2 * buf[x2 + 2] + w3 * buf[x2 + 3];
+				let x3 = x0 + in_dim * 3; a3 += w0 * buf[x3] + w1 * buf[x3 + 1] + w2 * buf[x3 + 2] + w3 * buf[x3 + 3];
+				let x4 = x0 + in_dim * 4; a4 += w0 * buf[x4] + w1 * buf[x4 + 1] + w2 * buf[x4 + 2] + w3 * buf[x4 + 3];
+				let x5 = x0 + in_dim * 5; a5 += w0 * buf[x5] + w1 * buf[x5 + 1] + w2 * buf[x5 + 2] + w3 * buf[x5 + 3];
+				let x6 = x0 + in_dim * 6; a6 += w0 * buf[x6] + w1 * buf[x6 + 1] + w2 * buf[x6 + 2] + w3 * buf[x6 + 3];
+				let x7 = x0 + in_dim * 7; a7 += w0 * buf[x7] + w1 * buf[x7 + 1] + w2 * buf[x7 + 2] + w3 * buf[x7 + 3];
+			} else {
+				if t0 < ntok { a0 += w0 * buf[x0] + w1 * buf[x0 + 1] + w2 * buf[x0 + 2] + w3 * buf[x0 + 3]; }
+				if t0 + 1 < ntok { let x1 = x0 + in_dim; a1 += w0 * buf[x1] + w1 * buf[x1 + 1] + w2 * buf[x1 + 2] + w3 * buf[x1 + 3]; }
+				if t0 + 2 < ntok { let x2 = x0 + in_dim * 2; a2 += w0 * buf[x2] + w1 * buf[x2 + 1] + w2 * buf[x2 + 2] + w3 * buf[x2 + 3]; }
+				if t0 + 3 < ntok { let x3 = x0 + in_dim * 3; a3 += w0 * buf[x3] + w1 * buf[x3 + 1] + w2 * buf[x3 + 2] + w3 * buf[x3 + 3]; }
+				if t0 + 4 < ntok { let x4 = x0 + in_dim * 4; a4 += w0 * buf[x4] + w1 * buf[x4 + 1] + w2 * buf[x4 + 2] + w3 * buf[x4 + 3]; }
+				if t0 + 5 < ntok { let x5 = x0 + in_dim * 5; a5 += w0 * buf[x5] + w1 * buf[x5 + 1] + w2 * buf[x5 + 2] + w3 * buf[x5 + 3]; }
+				if t0 + 6 < ntok { let x6 = x0 + in_dim * 6; a6 += w0 * buf[x6] + w1 * buf[x6 + 1] + w2 * buf[x6 + 2] + w3 * buf[x6 + 3]; }
+			}
+			col += 64;
+		}
+	}
+	a0 += wg_shfl_xor(a0, 8); a0 += wg_shfl_xor(a0, 4); a0 += wg_shfl_xor(a0, 2); a0 += wg_shfl_xor(a0, 1);
+	a1 += wg_shfl_xor(a1, 8); a1 += wg_shfl_xor(a1, 4); a1 += wg_shfl_xor(a1, 2); a1 += wg_shfl_xor(a1, 1);
+	a2 += wg_shfl_xor(a2, 8); a2 += wg_shfl_xor(a2, 4); a2 += wg_shfl_xor(a2, 2); a2 += wg_shfl_xor(a2, 1);
+	a3 += wg_shfl_xor(a3, 8); a3 += wg_shfl_xor(a3, 4); a3 += wg_shfl_xor(a3, 2); a3 += wg_shfl_xor(a3, 1);
+	a4 += wg_shfl_xor(a4, 8); a4 += wg_shfl_xor(a4, 4); a4 += wg_shfl_xor(a4, 2); a4 += wg_shfl_xor(a4, 1);
+	a5 += wg_shfl_xor(a5, 8); a5 += wg_shfl_xor(a5, 4); a5 += wg_shfl_xor(a5, 2); a5 += wg_shfl_xor(a5, 1);
+	a6 += wg_shfl_xor(a6, 8); a6 += wg_shfl_xor(a6, 4); a6 += wg_shfl_xor(a6, 2); a6 += wg_shfl_xor(a6, 1);
+	a7 += wg_shfl_xor(a7, 8); a7 += wg_shfl_xor(a7, 4); a7 += wg_shfl_xor(a7, 2); a7 += wg_shfl_xor(a7, 1);
+	if tid == 0 && row < out_rows {
+		if t0 < ntok { let yo = yoff + t0 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a0 } else { scale * a0 }; }
+		if t0 + 1 < ntok { let yo = yoff + (t0 + 1) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a1 } else { scale * a1 }; }
+		if t0 + 2 < ntok { let yo = yoff + (t0 + 2) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a2 } else { scale * a2 }; }
+		if t0 + 3 < ntok { let yo = yoff + (t0 + 3) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a3 } else { scale * a3 }; }
+		if t0 + 4 < ntok { let yo = yoff + (t0 + 4) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a4 } else { scale * a4 }; }
+		if t0 + 5 < ntok { let yo = yoff + (t0 + 5) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a5 } else { scale * a5 }; }
+		if t0 + 6 < ntok { let yo = yoff + (t0 + 6) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a6 } else { scale * a6 }; }
+		if t0 + 7 < ntok { let yo = yoff + (t0 + 7) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a7 } else { scale * a7 }; }
+	}
+}
+gpu(64) fn k_q4k_mv(n u32, out_rows u32, in_dim u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = g * 4 + rloc;
+	var acc f32 = 0.0;
+	if row < out_rows {
+		let rsb = row * (in_dim >> 8);
+		var col u32 = tid * 4;
+		while col < in_dim {
+			let base = woff + (rsb + (col >> 8)) * 36;
+			let dm = w[base];
+			let d = f16_lo(dm);
+			let dmin = f16_hi(dm);
+			let in_sb = col & 255;
+			let j = in_sb >> 5;
+			let wi = (in_sb >> 2) & 7;
+			let sc = q4k_sc(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+			let mn = q4k_mn(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+			let sh = (j & 1) * 4;
+			let qw = w[base + 4 + (j >> 1) * 8 + wi];
+			let xb = xoff + col;
+			let x0 = buf[xb]; let x1 = buf[xb + 1]; let x2 = buf[xb + 2]; let x3 = buf[xb + 3];
+			let q0 = ((qw >> sh) & 15) as f32;
+			let q1 = ((qw >> (8 + sh)) & 15) as f32;
+			let q2 = ((qw >> (16 + sh)) & 15) as f32;
+			let q3 = ((qw >> (24 + sh)) & 15) as f32;
+			acc += d * sc * (q0 * x0 + q1 * x1 + q2 * x2 + q3 * x3) - dmin * mn * (x0 + x1 + x2 + x3);
+			col += 64;
+		}
+	}
+	acc += wg_shfl_xor(acc, 8);
+	acc += wg_shfl_xor(acc, 4);
+	acc += wg_shfl_xor(acc, 2);
+	acc += wg_shfl_xor(acc, 1);
+	if tid == 0 && row < out_rows {
+		buf[yoff + row] = if add == 1 { buf[yoff + row] + scale * acc } else { scale * acc };
+	}
+}
+gpu(64) fn k_q4k_mm(n u32, out_rows u32, in_dim u32, ntok u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let ntg = (ntok + 7) / 8;
+	let tg = g % ntg;
+	let rg = g / ntg;
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = rg * 4 + rloc;
+	let t0 = tg * 8;
+	var a0 f32 = 0.0; var a1 f32 = 0.0; var a2 f32 = 0.0; var a3 f32 = 0.0;
+	var a4 f32 = 0.0; var a5 f32 = 0.0; var a6 f32 = 0.0; var a7 f32 = 0.0;
+	if row < out_rows {
+		let rsb = row * (in_dim >> 8);
+		var col u32 = tid * 4;
+		while col < in_dim {
+			let base = woff + (rsb + (col >> 8)) * 36;
+			let dm = w[base];
+			let d = f16_lo(dm);
+			let dmin = f16_hi(dm);
+			let in_sb = col & 255;
+			let j = in_sb >> 5;
+			let wi = (in_sb >> 2) & 7;
+			let sc = d * (q4k_sc(w[base + 1], w[base + 2], w[base + 3], j) as f32);
+			let mn = dmin * (q4k_mn(w[base + 1], w[base + 2], w[base + 3], j) as f32);
+			let sh = (j & 1) * 4;
+			let qw = w[base + 4 + (j >> 1) * 8 + wi];
+			let w0 = sc * (((qw >> sh) & 15) as f32) - mn;
+			let w1 = sc * (((qw >> (8 + sh)) & 15) as f32) - mn;
+			let w2 = sc * (((qw >> (16 + sh)) & 15) as f32) - mn;
+			let w3 = sc * (((qw >> (24 + sh)) & 15) as f32) - mn;
+			let x0 = xoff + t0 * in_dim + col;
+			if t0 < ntok { a0 += w0 * buf[x0] + w1 * buf[x0 + 1] + w2 * buf[x0 + 2] + w3 * buf[x0 + 3]; }
+			if t0 + 1 < ntok { let x1 = x0 + in_dim; a1 += w0 * buf[x1] + w1 * buf[x1 + 1] + w2 * buf[x1 + 2] + w3 * buf[x1 + 3]; }
+			if t0 + 2 < ntok { let x2 = x0 + in_dim * 2; a2 += w0 * buf[x2] + w1 * buf[x2 + 1] + w2 * buf[x2 + 2] + w3 * buf[x2 + 3]; }
+			if t0 + 3 < ntok { let x3 = x0 + in_dim * 3; a3 += w0 * buf[x3] + w1 * buf[x3 + 1] + w2 * buf[x3 + 2] + w3 * buf[x3 + 3]; }
+			if t0 + 4 < ntok { let x4 = x0 + in_dim * 4; a4 += w0 * buf[x4] + w1 * buf[x4 + 1] + w2 * buf[x4 + 2] + w3 * buf[x4 + 3]; }
+			if t0 + 5 < ntok { let x5 = x0 + in_dim * 5; a5 += w0 * buf[x5] + w1 * buf[x5 + 1] + w2 * buf[x5 + 2] + w3 * buf[x5 + 3]; }
+			if t0 + 6 < ntok { let x6 = x0 + in_dim * 6; a6 += w0 * buf[x6] + w1 * buf[x6 + 1] + w2 * buf[x6 + 2] + w3 * buf[x6 + 3]; }
+			if t0 + 7 < ntok { let x7 = x0 + in_dim * 7; a7 += w0 * buf[x7] + w1 * buf[x7 + 1] + w2 * buf[x7 + 2] + w3 * buf[x7 + 3]; }
+			col += 64;
+		}
+	}
+	a0 += wg_shfl_xor(a0, 8); a0 += wg_shfl_xor(a0, 4); a0 += wg_shfl_xor(a0, 2); a0 += wg_shfl_xor(a0, 1);
+	a1 += wg_shfl_xor(a1, 8); a1 += wg_shfl_xor(a1, 4); a1 += wg_shfl_xor(a1, 2); a1 += wg_shfl_xor(a1, 1);
+	a2 += wg_shfl_xor(a2, 8); a2 += wg_shfl_xor(a2, 4); a2 += wg_shfl_xor(a2, 2); a2 += wg_shfl_xor(a2, 1);
+	a3 += wg_shfl_xor(a3, 8); a3 += wg_shfl_xor(a3, 4); a3 += wg_shfl_xor(a3, 2); a3 += wg_shfl_xor(a3, 1);
+	a4 += wg_shfl_xor(a4, 8); a4 += wg_shfl_xor(a4, 4); a4 += wg_shfl_xor(a4, 2); a4 += wg_shfl_xor(a4, 1);
+	a5 += wg_shfl_xor(a5, 8); a5 += wg_shfl_xor(a5, 4); a5 += wg_shfl_xor(a5, 2); a5 += wg_shfl_xor(a5, 1);
+	a6 += wg_shfl_xor(a6, 8); a6 += wg_shfl_xor(a6, 4); a6 += wg_shfl_xor(a6, 2); a6 += wg_shfl_xor(a6, 1);
+	a7 += wg_shfl_xor(a7, 8); a7 += wg_shfl_xor(a7, 4); a7 += wg_shfl_xor(a7, 2); a7 += wg_shfl_xor(a7, 1);
+	if tid == 0 && row < out_rows {
+		if t0 < ntok { let yo = yoff + t0 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a0 } else { scale * a0 }; }
+		if t0 + 1 < ntok { let yo = yoff + (t0 + 1) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a1 } else { scale * a1 }; }
+		if t0 + 2 < ntok { let yo = yoff + (t0 + 2) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a2 } else { scale * a2 }; }
+		if t0 + 3 < ntok { let yo = yoff + (t0 + 3) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a3 } else { scale * a3 }; }
+		if t0 + 4 < ntok { let yo = yoff + (t0 + 4) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a4 } else { scale * a4 }; }
+		if t0 + 5 < ntok { let yo = yoff + (t0 + 5) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a5 } else { scale * a5 }; }
+		if t0 + 6 < ntok { let yo = yoff + (t0 + 6) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a6 } else { scale * a6 }; }
+		if t0 + 7 < ntok { let yo = yoff + (t0 + 7) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a7 } else { scale * a7 }; }
+	}
+}
+gpu(256) fn k_embd_q5k(n u32, dim u32, tok_id u32, woff u32, scale f32, w const u32[:], yoff u32, buf f32[:]) {
+	if n >= dim { return; }
+	let base = woff + (tok_id * (dim >> 8) + (n >> 8)) * 44;
+	let dm = w[base];
+	let d = f16_lo(dm);
+	let dmin = f16_hi(dm);
+	let in_sb = n & 255;
+	let j = in_sb >> 5;
+	let wi = (in_sb >> 2) & 7;
+	let b = in_sb & 3;
+	let sc = q4k_sc(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+	let mn = q4k_mn(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+	let ql = (w[base + 12 + (j >> 1) * 8 + wi] >> ((j & 1) * 4 + b * 8)) & 15;
+	let qh = (w[base + 4 + wi] >> (b * 8 + j)) & 1;
+	let q = (ql | (qh << 4)) as f32;
+	buf[yoff + n] = (d * sc * q - dmin * mn) * scale;
+}
+gpu(256) fn k_embd_q6k(n u32, dim u32, tok_id u32, woff u32, scale f32, w const u32[:], yoff u32, buf f32[:]) {
+	if n >= dim { return; }
+	let blk = tok_id * (dim >> 8) + (n >> 8);
+	let hb = (woff << 1) + blk * 105;
+	let in_sb = n & 255;
+	let half = in_sb >> 7;
+	let in_h = in_sb & 127;
+	let ql_b = half * 64 + (in_h & 63);
+	let hl = hb + (ql_b >> 1);
+	let ql_u = if (hl & 1) == 0 { w[hl >> 1] & 0xFFFF } else { w[hl >> 1] >> 16 };
+	let ql4 = (((ql_u >> ((ql_b & 1) * 8)) & 255) >> ((in_h >> 6) * 4)) & 15;
+	let qh_b = half * 32 + (in_h & 31);
+	let hh = hb + 64 + (qh_b >> 1);
+	let qh_u = if (hh & 1) == 0 { w[hh >> 1] & 0xFFFF } else { w[hh >> 1] >> 16 };
+	let qh2 = (((qh_u >> ((qh_b & 1) * 8)) & 255) >> ((in_h >> 5) * 2)) & 3;
+	let is_i = in_sb >> 4;
+	let hs = hb + 96 + (is_i >> 1);
+	let sc_u = if (hs & 1) == 0 { w[hs >> 1] & 0xFFFF } else { w[hs >> 1] >> 16 };
+	let sc = q8_i8(sc_u, is_i & 1);
+	let hd = hb + 104;
+	let d = if (hd & 1) == 0 { f16_lo(w[hd >> 1]) } else { f16_hi(w[hd >> 1]) };
+	let q = (((ql4 | (qh2 << 4)) as i32) - 32) as f32;
+	buf[yoff + n] = d * sc * q * scale;
+}
+gpu(64) fn k_q5k_mv(n u32, out_rows u32, in_dim u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = g * 4 + rloc;
+	var acc f32 = 0.0;
+	if row < out_rows {
+		let rsb = row * (in_dim >> 8);
+		var col u32 = tid * 4;
+		while col < in_dim {
+			let base = woff + (rsb + (col >> 8)) * 44;
+			let dm = w[base];
+			let d = f16_lo(dm);
+			let dmin = f16_hi(dm);
+			let in_sb = col & 255;
+			let j = in_sb >> 5;
+			let wi = (in_sb >> 2) & 7;
+			let sc = q4k_sc(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+			let mn = q4k_mn(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+			let sh = (j & 1) * 4;
+			let qw = w[base + 12 + (j >> 1) * 8 + wi];
+			let qhw = w[base + 4 + wi];
+			let xb = xoff + col;
+			let x0 = buf[xb]; let x1 = buf[xb + 1]; let x2 = buf[xb + 2]; let x3 = buf[xb + 3];
+			let q0 = (((qw >> sh) & 15) | (((qhw >> j) & 1) << 4)) as f32;
+			let q1 = (((qw >> (8 + sh)) & 15) | (((qhw >> (8 + j)) & 1) << 4)) as f32;
+			let q2 = (((qw >> (16 + sh)) & 15) | (((qhw >> (16 + j)) & 1) << 4)) as f32;
+			let q3 = (((qw >> (24 + sh)) & 15) | (((qhw >> (24 + j)) & 1) << 4)) as f32;
+			acc += d * sc * (q0 * x0 + q1 * x1 + q2 * x2 + q3 * x3) - dmin * mn * (x0 + x1 + x2 + x3);
+			col += 64;
+		}
+	}
+	acc += wg_shfl_xor(acc, 8);
+	acc += wg_shfl_xor(acc, 4);
+	acc += wg_shfl_xor(acc, 2);
+	acc += wg_shfl_xor(acc, 1);
+	if tid == 0 && row < out_rows {
+		buf[yoff + row] = if add == 1 { buf[yoff + row] + scale * acc } else { scale * acc };
+	}
+}
+gpu(64) fn k_q5k_mm(n u32, out_rows u32, in_dim u32, ntok u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let ntg = (ntok + 7) / 8;
+	let tg = g % ntg;
+	let rg = g / ntg;
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = rg * 4 + rloc;
+	let t0 = tg * 8;
+	var a0 f32 = 0.0; var a1 f32 = 0.0; var a2 f32 = 0.0; var a3 f32 = 0.0;
+	var a4 f32 = 0.0; var a5 f32 = 0.0; var a6 f32 = 0.0; var a7 f32 = 0.0;
+	if row < out_rows {
+		let rsb = row * (in_dim >> 8);
+		var col u32 = tid * 4;
+		while col < in_dim {
+			let base = woff + (rsb + (col >> 8)) * 44;
+			let dm = w[base];
+			let d = f16_lo(dm);
+			let dmin = f16_hi(dm);
+			let in_sb = col & 255;
+			let j = in_sb >> 5;
+			let wi = (in_sb >> 2) & 7;
+			let sc = d * (q4k_sc(w[base + 1], w[base + 2], w[base + 3], j) as f32);
+			let mn = dmin * (q4k_mn(w[base + 1], w[base + 2], w[base + 3], j) as f32);
+			let sh = (j & 1) * 4;
+			let qw = w[base + 12 + (j >> 1) * 8 + wi];
+			let qhw = w[base + 4 + wi];
+			let w0 = sc * ((((qw >> sh) & 15) | (((qhw >> j) & 1) << 4)) as f32) - mn;
+			let w1 = sc * ((((qw >> (8 + sh)) & 15) | (((qhw >> (8 + j)) & 1) << 4)) as f32) - mn;
+			let w2 = sc * ((((qw >> (16 + sh)) & 15) | (((qhw >> (16 + j)) & 1) << 4)) as f32) - mn;
+			let w3 = sc * ((((qw >> (24 + sh)) & 15) | (((qhw >> (24 + j)) & 1) << 4)) as f32) - mn;
+			let x0 = xoff + t0 * in_dim + col;
+			if t0 < ntok { a0 += w0 * buf[x0] + w1 * buf[x0 + 1] + w2 * buf[x0 + 2] + w3 * buf[x0 + 3]; }
+			if t0 + 1 < ntok { let x1 = x0 + in_dim; a1 += w0 * buf[x1] + w1 * buf[x1 + 1] + w2 * buf[x1 + 2] + w3 * buf[x1 + 3]; }
+			if t0 + 2 < ntok { let x2 = x0 + in_dim * 2; a2 += w0 * buf[x2] + w1 * buf[x2 + 1] + w2 * buf[x2 + 2] + w3 * buf[x2 + 3]; }
+			if t0 + 3 < ntok { let x3 = x0 + in_dim * 3; a3 += w0 * buf[x3] + w1 * buf[x3 + 1] + w2 * buf[x3 + 2] + w3 * buf[x3 + 3]; }
+			if t0 + 4 < ntok { let x4 = x0 + in_dim * 4; a4 += w0 * buf[x4] + w1 * buf[x4 + 1] + w2 * buf[x4 + 2] + w3 * buf[x4 + 3]; }
+			if t0 + 5 < ntok { let x5 = x0 + in_dim * 5; a5 += w0 * buf[x5] + w1 * buf[x5 + 1] + w2 * buf[x5 + 2] + w3 * buf[x5 + 3]; }
+			if t0 + 6 < ntok { let x6 = x0 + in_dim * 6; a6 += w0 * buf[x6] + w1 * buf[x6 + 1] + w2 * buf[x6 + 2] + w3 * buf[x6 + 3]; }
+			if t0 + 7 < ntok { let x7 = x0 + in_dim * 7; a7 += w0 * buf[x7] + w1 * buf[x7 + 1] + w2 * buf[x7 + 2] + w3 * buf[x7 + 3]; }
+			col += 64;
+		}
+	}
+	a0 += wg_shfl_xor(a0, 8); a0 += wg_shfl_xor(a0, 4); a0 += wg_shfl_xor(a0, 2); a0 += wg_shfl_xor(a0, 1);
+	a1 += wg_shfl_xor(a1, 8); a1 += wg_shfl_xor(a1, 4); a1 += wg_shfl_xor(a1, 2); a1 += wg_shfl_xor(a1, 1);
+	a2 += wg_shfl_xor(a2, 8); a2 += wg_shfl_xor(a2, 4); a2 += wg_shfl_xor(a2, 2); a2 += wg_shfl_xor(a2, 1);
+	a3 += wg_shfl_xor(a3, 8); a3 += wg_shfl_xor(a3, 4); a3 += wg_shfl_xor(a3, 2); a3 += wg_shfl_xor(a3, 1);
+	a4 += wg_shfl_xor(a4, 8); a4 += wg_shfl_xor(a4, 4); a4 += wg_shfl_xor(a4, 2); a4 += wg_shfl_xor(a4, 1);
+	a5 += wg_shfl_xor(a5, 8); a5 += wg_shfl_xor(a5, 4); a5 += wg_shfl_xor(a5, 2); a5 += wg_shfl_xor(a5, 1);
+	a6 += wg_shfl_xor(a6, 8); a6 += wg_shfl_xor(a6, 4); a6 += wg_shfl_xor(a6, 2); a6 += wg_shfl_xor(a6, 1);
+	a7 += wg_shfl_xor(a7, 8); a7 += wg_shfl_xor(a7, 4); a7 += wg_shfl_xor(a7, 2); a7 += wg_shfl_xor(a7, 1);
+	if tid == 0 && row < out_rows {
+		if t0 < ntok { let yo = yoff + t0 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a0 } else { scale * a0 }; }
+		if t0 + 1 < ntok { let yo = yoff + (t0 + 1) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a1 } else { scale * a1 }; }
+		if t0 + 2 < ntok { let yo = yoff + (t0 + 2) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a2 } else { scale * a2 }; }
+		if t0 + 3 < ntok { let yo = yoff + (t0 + 3) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a3 } else { scale * a3 }; }
+		if t0 + 4 < ntok { let yo = yoff + (t0 + 4) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a4 } else { scale * a4 }; }
+		if t0 + 5 < ntok { let yo = yoff + (t0 + 5) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a5 } else { scale * a5 }; }
+		if t0 + 6 < ntok { let yo = yoff + (t0 + 6) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a6 } else { scale * a6 }; }
+		if t0 + 7 < ntok { let yo = yoff + (t0 + 7) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a7 } else { scale * a7 }; }
+	}
+}
+gpu(64) fn k_q6k_mv(n u32, out_rows u32, in_dim u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = g * 4 + rloc;
+	var acc f32 = 0.0;
+	if row < out_rows {
+		let rsb = row * (in_dim >> 8);
+		var col u32 = tid * 4;
+		while col < in_dim {
+			let hb = (woff << 1) + (rsb + (col >> 8)) * 105;
+			let in_sb = col & 255;
+			let half = in_sb >> 7;
+			let in_h = in_sb & 127;
+			let ql_h = hb + ((half * 64 + (in_h & 63)) >> 1);
+			let ql_w = if (ql_h & 1) == 0 { w[ql_h >> 1] } else { (w[ql_h >> 1] >> 16) | (w[(ql_h >> 1) + 1] << 16) };
+			let qh_h = hb + 64 + ((half * 32 + (in_h & 31)) >> 1);
+			let qh_w = if (qh_h & 1) == 0 { w[qh_h >> 1] } else { (w[qh_h >> 1] >> 16) | (w[(qh_h >> 1) + 1] << 16) };
+			let is_i = in_sb >> 4;
+			let hs = hb + 96 + (is_i >> 1);
+			let sc_u = if (hs & 1) == 0 { w[hs >> 1] & 0xFFFF } else { w[hs >> 1] >> 16 };
+			let sc = q8_i8(sc_u, is_i & 1);
+			let hd = hb + 104;
+			let d = if (hd & 1) == 0 { f16_lo(w[hd >> 1]) } else { f16_hi(w[hd >> 1]) };
+			let qls = (in_h >> 6) * 4;
+			let qhs = (in_h >> 5) * 2;
+			let q0 = (((((ql_w >> qls) & 15) | (((qh_w >> qhs) & 3) << 4)) as i32) - 32) as f32;
+			let q1 = (((((ql_w >> (8 + qls)) & 15) | (((qh_w >> (8 + qhs)) & 3) << 4)) as i32) - 32) as f32;
+			let q2 = (((((ql_w >> (16 + qls)) & 15) | (((qh_w >> (16 + qhs)) & 3) << 4)) as i32) - 32) as f32;
+			let q3 = (((((ql_w >> (24 + qls)) & 15) | (((qh_w >> (24 + qhs)) & 3) << 4)) as i32) - 32) as f32;
+			let xb = xoff + col;
+			acc += d * sc * (q0 * buf[xb] + q1 * buf[xb + 1] + q2 * buf[xb + 2] + q3 * buf[xb + 3]);
+			col += 64;
+		}
+	}
+	acc += wg_shfl_xor(acc, 8);
+	acc += wg_shfl_xor(acc, 4);
+	acc += wg_shfl_xor(acc, 2);
+	acc += wg_shfl_xor(acc, 1);
+	if tid == 0 && row < out_rows {
+		buf[yoff + row] = if add == 1 { buf[yoff + row] + scale * acc } else { scale * acc };
+	}
+}
+gpu(64) fn k_q6k_mm(n u32, out_rows u32, in_dim u32, ntok u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let ntg = (ntok + 7) / 8;
+	let tg = g % ntg;
+	let rg = g / ntg;
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = rg * 4 + rloc;
+	let t0 = tg * 8;
+	var a0 f32 = 0.0; var a1 f32 = 0.0; var a2 f32 = 0.0; var a3 f32 = 0.0;
+	var a4 f32 = 0.0; var a5 f32 = 0.0; var a6 f32 = 0.0; var a7 f32 = 0.0;
+	if row < out_rows {
+		let rsb = row * (in_dim >> 8);
+		var col u32 = tid * 4;
+		while col < in_dim {
+			let hb = (woff << 1) + (rsb + (col >> 8)) * 105;
+			let in_sb = col & 255;
+			let half = in_sb >> 7;
+			let in_h = in_sb & 127;
+			let ql_h = hb + ((half * 64 + (in_h & 63)) >> 1);
+			let ql_w = if (ql_h & 1) == 0 { w[ql_h >> 1] } else { (w[ql_h >> 1] >> 16) | (w[(ql_h >> 1) + 1] << 16) };
+			let qh_h = hb + 64 + ((half * 32 + (in_h & 31)) >> 1);
+			let qh_w = if (qh_h & 1) == 0 { w[qh_h >> 1] } else { (w[qh_h >> 1] >> 16) | (w[(qh_h >> 1) + 1] << 16) };
+			let is_i = in_sb >> 4;
+			let hs = hb + 96 + (is_i >> 1);
+			let sc_u = if (hs & 1) == 0 { w[hs >> 1] & 0xFFFF } else { w[hs >> 1] >> 16 };
+			let sc = q8_i8(sc_u, is_i & 1);
+			let hd = hb + 104;
+			let d = if (hd & 1) == 0 { f16_lo(w[hd >> 1]) } else { f16_hi(w[hd >> 1]) };
+			let ds = d * sc;
+			let qls = (in_h >> 6) * 4;
+			let qhs = (in_h >> 5) * 2;
+			let w0 = ds * ((((((ql_w >> qls) & 15) | (((qh_w >> qhs) & 3) << 4)) as i32) - 32) as f32);
+			let w1 = ds * ((((((ql_w >> (8 + qls)) & 15) | (((qh_w >> (8 + qhs)) & 3) << 4)) as i32) - 32) as f32);
+			let w2 = ds * ((((((ql_w >> (16 + qls)) & 15) | (((qh_w >> (16 + qhs)) & 3) << 4)) as i32) - 32) as f32);
+			let w3 = ds * ((((((ql_w >> (24 + qls)) & 15) | (((qh_w >> (24 + qhs)) & 3) << 4)) as i32) - 32) as f32);
+			let x0 = xoff + t0 * in_dim + col;
+			if t0 < ntok { a0 += w0 * buf[x0] + w1 * buf[x0 + 1] + w2 * buf[x0 + 2] + w3 * buf[x0 + 3]; }
+			if t0 + 1 < ntok { let x1 = x0 + in_dim; a1 += w0 * buf[x1] + w1 * buf[x1 + 1] + w2 * buf[x1 + 2] + w3 * buf[x1 + 3]; }
+			if t0 + 2 < ntok { let x2 = x0 + in_dim * 2; a2 += w0 * buf[x2] + w1 * buf[x2 + 1] + w2 * buf[x2 + 2] + w3 * buf[x2 + 3]; }
+			if t0 + 3 < ntok { let x3 = x0 + in_dim * 3; a3 += w0 * buf[x3] + w1 * buf[x3 + 1] + w2 * buf[x3 + 2] + w3 * buf[x3 + 3]; }
+			if t0 + 4 < ntok { let x4 = x0 + in_dim * 4; a4 += w0 * buf[x4] + w1 * buf[x4 + 1] + w2 * buf[x4 + 2] + w3 * buf[x4 + 3]; }
+			if t0 + 5 < ntok { let x5 = x0 + in_dim * 5; a5 += w0 * buf[x5] + w1 * buf[x5 + 1] + w2 * buf[x5 + 2] + w3 * buf[x5 + 3]; }
+			if t0 + 6 < ntok { let x6 = x0 + in_dim * 6; a6 += w0 * buf[x6] + w1 * buf[x6 + 1] + w2 * buf[x6 + 2] + w3 * buf[x6 + 3]; }
+			if t0 + 7 < ntok { let x7 = x0 + in_dim * 7; a7 += w0 * buf[x7] + w1 * buf[x7 + 1] + w2 * buf[x7 + 2] + w3 * buf[x7 + 3]; }
+			col += 64;
+		}
+	}
+	a0 += wg_shfl_xor(a0, 8); a0 += wg_shfl_xor(a0, 4); a0 += wg_shfl_xor(a0, 2); a0 += wg_shfl_xor(a0, 1);
+	a1 += wg_shfl_xor(a1, 8); a1 += wg_shfl_xor(a1, 4); a1 += wg_shfl_xor(a1, 2); a1 += wg_shfl_xor(a1, 1);
+	a2 += wg_shfl_xor(a2, 8); a2 += wg_shfl_xor(a2, 4); a2 += wg_shfl_xor(a2, 2); a2 += wg_shfl_xor(a2, 1);
+	a3 += wg_shfl_xor(a3, 8); a3 += wg_shfl_xor(a3, 4); a3 += wg_shfl_xor(a3, 2); a3 += wg_shfl_xor(a3, 1);
+	a4 += wg_shfl_xor(a4, 8); a4 += wg_shfl_xor(a4, 4); a4 += wg_shfl_xor(a4, 2); a4 += wg_shfl_xor(a4, 1);
+	a5 += wg_shfl_xor(a5, 8); a5 += wg_shfl_xor(a5, 4); a5 += wg_shfl_xor(a5, 2); a5 += wg_shfl_xor(a5, 1);
+	a6 += wg_shfl_xor(a6, 8); a6 += wg_shfl_xor(a6, 4); a6 += wg_shfl_xor(a6, 2); a6 += wg_shfl_xor(a6, 1);
+	a7 += wg_shfl_xor(a7, 8); a7 += wg_shfl_xor(a7, 4); a7 += wg_shfl_xor(a7, 2); a7 += wg_shfl_xor(a7, 1);
+	if tid == 0 && row < out_rows {
+		if t0 < ntok { let yo = yoff + t0 * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a0 } else { scale * a0 }; }
+		if t0 + 1 < ntok { let yo = yoff + (t0 + 1) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a1 } else { scale * a1 }; }
+		if t0 + 2 < ntok { let yo = yoff + (t0 + 2) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a2 } else { scale * a2 }; }
+		if t0 + 3 < ntok { let yo = yoff + (t0 + 3) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a3 } else { scale * a3 }; }
+		if t0 + 4 < ntok { let yo = yoff + (t0 + 4) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a4 } else { scale * a4 }; }
+		if t0 + 5 < ntok { let yo = yoff + (t0 + 5) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a5 } else { scale * a5 }; }
+		if t0 + 6 < ntok { let yo = yoff + (t0 + 6) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a6 } else { scale * a6 }; }
+		if t0 + 7 < ntok { let yo = yoff + (t0 + 7) * out_rows + row; buf[yo] = if add == 1 { buf[yo] + scale * a7 } else { scale * a7 }; }
+	}
+}
+gpu(64) fn k_f16_mv(n u32, out_rows u32, in_pairs u32, ntok u32, woff u32, xoff u32, yoff u32, add u32, scale f32, w const u32[:], buf f32[:]) {
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let rows_wg = (out_rows + 3) / 4;
+	let tb = g / rows_wg;
+	let rg = g % rows_wg;
+	let rloc = l / 16;
+	let tid = l % 16;
+	let row = rg * 4 + rloc;
+	var acc f32 = 0.0;
+	if tb < ntok && row < out_rows {
+		let rbase = woff + row * in_pairs;
+		let xb = xoff + tb * (in_pairs * 2);
+		var p = tid;
+		while p < in_pairs {
+			let pk = w[rbase + p];
+			acc += f16_lo(pk) * buf[xb + p * 2] + f16_hi(pk) * buf[xb + p * 2 + 1];
+			p += 16;
+		}
+	}
+	acc += wg_shfl_xor(acc, 8);
+	acc += wg_shfl_xor(acc, 4);
+	acc += wg_shfl_xor(acc, 2);
+	acc += wg_shfl_xor(acc, 1);
+	if tid == 0 && tb < ntok && row < out_rows {
+		let yo = yoff + tb * out_rows + row;
+		buf[yo] = if add == 1 { buf[yo] + scale * acc } else { scale * acc };
+	}
+}
+gpu(64) fn k_rope_kv_g(n u32, n_head u32, n_kv u32, head_dim u32, pos0 u32, ntok u32, kv_layer_off u32, qoff u32, koff u32, voff u32, rcoff u32, buf f32[:], fw const f32[:], kvu u32[:]) {
+	let half_d = head_dim >> 1;
+	let tot_q = n_head * half_d;
+	let tot_k = n_kv * half_d;
+	if n >= ntok * tot_q { return; }
+	let tb = n / tot_q;
+	let loc = n % tot_q;
+	let pos = pos0 + tb;
+	let hq = loc / half_d;
+	let dq = loc % half_d;
+	let fq = (pos as f32) * fw[rcoff + dq];
+	let cq = cos(fq) as f32;
+	let sq = sin(fq) as f32;
+	let qb = qoff + tb * n_head * head_dim + hq * head_dim + dq * 2;
+	let q0 = buf[qb];
+	let q1 = buf[qb + 1];
+	buf[qb] = q0 * cq - q1 * sq;
+	buf[qb + 1] = q0 * sq + q1 * cq;
+	if loc < tot_k {
+		let kb = koff + tb * n_kv * head_dim + hq * head_dim + dq * 2;
+		let vb = voff + tb * n_kv * head_dim + hq * head_dim + dq * 2;
+		let k0 = buf[kb];
+		let k1 = buf[kb + 1];
+		let kv_base = kv_layer_off + pos * n_kv * head_dim;
+		let ko = kv_base + hq * half_d + dq;
+		kvu[ko] = pack_f16x2(k0 * cq - k1 * sq, k0 * sq + k1 * cq);
+		kvu[kv_base + tot_k + hq * half_d + dq] = pack_f16x2(buf[vb], buf[vb + 1]);
+	}
+}
+gpu(64) fn k_attn_batch_g(n u32, n_head u32, n_kv u32, head_dim u32, attn_scale f32, pos0 u32, kv_layer_off u32, qoff u32, out_off u32, buf f32[:], kvu const u32[:]) {
+	var wg_sh f32[4] = [0.0; 4];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let tb = g / n_head;
+	let h = g % n_head;
+	let hkv = h / (n_head / n_kv);
+	let half_d = head_dim >> 1;
+	let tot_k = n_kv * half_d;
+	let qb = qoff + tb * n_head * head_dim + h * head_dim;
+	let q0 = if l < half_d { buf[qb + l * 2] } else { 0.0 };
+	let q1 = if l < half_d { buf[qb + l * 2 + 1] } else { 0.0 };
+	let sgsz = wg_sum(1.0) as u32;
+	var m f32 = 0.0 - 1000000000.0;
+	var s f32 = 0.0;
+	var acc0 f32 = 0.0;
+	var acc1 f32 = 0.0;
+	let seq_len = pos0 + tb + 1;
+	var t u32 = 0;
+	while t < seq_len {
+		let tbase = kv_layer_off + t * n_kv * head_dim;
+		let kw = if l < half_d { kvu[tbase + hkv * half_d + l] } else { 0 };
+		let vw = if l < half_d { kvu[tbase + tot_k + hkv * half_d + l] } else { 0 };
+		let ws = wg_sum(q0 * f16_lo(kw) + q1 * f16_hi(kw));
+		var dot f32 = ws;
+		if sgsz < 64 {
+			if l % sgsz == 0 { wg_sh[l / sgsz] = ws; }
+			wg_barrier();
+			dot = 0.0;
+			var wi u32 = 0;
+			while wi < 64 / sgsz { dot += wg_sh[wi]; wi += 1; }
+			wg_barrier();
+		}
+		let score = dot * attn_scale;
+		let mn = max(m, score);
+		let sc = exp(m - mn) as f32;
+		let e = exp(score - mn) as f32;
+		s = s * sc + e;
+		acc0 = acc0 * sc + e * f16_lo(vw);
+		acc1 = acc1 * sc + e * f16_hi(vw);
+		m = mn;
+		t += 1;
+	}
+	if l < half_d {
+		let ob = out_off + tb * n_head * head_dim + h * head_dim + l * 2;
+		let inv = 1.0 / s;
+		buf[ob] = acc0 * inv;
+		buf[ob + 1] = acc1 * inv;
+	}
+}
+gpu(64) fn k_attn_part_g(n u32, n_head u32, n_kv u32, head_dim u32, attn_scale f32, seq_len u32, nch u32, kv_layer_off u32, qoff u32, ptoff u32, buf f32[:], kvu const u32[:]) {
+	var wg_sh f32[4] = [0.0; 4];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let c = g % nch;
+	let h = g / nch;
+	let hkv = h / (n_head / n_kv);
+	let half_d = head_dim >> 1;
+	let tot_k = n_kv * half_d;
+	let qb = qoff + h * head_dim;
+	let q0 = if l < half_d { buf[qb + l * 2] } else { 0.0 };
+	let q1 = if l < half_d { buf[qb + l * 2 + 1] } else { 0.0 };
+	let sgsz = wg_sum(1.0) as u32;
+	var m f32 = 0.0 - 1000000000.0;
+	var s f32 = 0.0;
+	var acc0 f32 = 0.0;
+	var acc1 f32 = 0.0;
+	var t = c * 32;
+	let te = min(t + 32, seq_len);
+	while t < te {
+		let tbase = kv_layer_off + t * n_kv * head_dim;
+		let kw = if l < half_d { kvu[tbase + hkv * half_d + l] } else { 0 };
+		let vw = if l < half_d { kvu[tbase + tot_k + hkv * half_d + l] } else { 0 };
+		let ws = wg_sum(q0 * f16_lo(kw) + q1 * f16_hi(kw));
+		var dot f32 = ws;
+		if sgsz < 64 {
+			if l % sgsz == 0 { wg_sh[l / sgsz] = ws; }
+			wg_barrier();
+			dot = 0.0;
+			var wi u32 = 0;
+			while wi < 64 / sgsz { dot += wg_sh[wi]; wi += 1; }
+			wg_barrier();
+		}
+		let score = dot * attn_scale;
+		let mn = max(m, score);
+		let sc = exp(m - mn) as f32;
+		let e = exp(score - mn) as f32;
+		s = s * sc + e;
+		acc0 = acc0 * sc + e * f16_lo(vw);
+		acc1 = acc1 * sc + e * f16_hi(vw);
+		m = mn;
+		t += 1;
+	}
+	let stride = head_dim + 2;
+	let ob = ptoff + g * stride;
+	if l == 0 { buf[ob] = m; buf[ob + 1] = s; }
+	if l < half_d { buf[ob + 2 + l * 2] = acc0; buf[ob + 3 + l * 2] = acc1; }
+}
+gpu(64) fn k_attn_red_g(n u32, total_d u32, head_dim u32, nch u32, ptoff u32, out_off u32, buf f32[:]) {
+	if n >= total_d { return; }
+	let h = n / head_dim;
+	let d = n % head_dim;
+	let stride = head_dim + 2;
+	let b0 = ptoff + h * nch * stride;
+	var mx f32 = 0.0 - 1000000000.0;
+	var c u32 = 0;
+	while c < nch { mx = max(mx, buf[b0 + c * stride]); c += 1; }
+	var s f32 = 0.0;
+	var a f32 = 0.0;
+	c = 0;
+	while c < nch {
+		let w = exp(buf[b0 + c * stride] - mx) as f32;
+		s += buf[b0 + c * stride + 1] * w;
+		a += buf[b0 + c * stride + 2 + d] * w;
+		c += 1;
+	}
+	buf[out_off + n] = a / s;
+}
 struct WeightRef { slab int = -1, woff u32 = 0, ttype int = 0, in_dim int = 0, out_dim int = 0, hdmd bool = false, sign_off u32 = 0, perm_rep int = 1, lora_a u32 = 0, lora_b u32 = 0, lora_rank int = 0 }
 struct LayerWeights {
 	is_recr bool = false, attn_slot int = -1, rec_slot int = -1,
@@ -692,17 +1366,20 @@ struct LayerWeights {
 	ffn_gate WeightRef = WeightRef{}, ffn_up WeightRef = WeightRef{}, ffn_down WeightRef = WeightRef{}
 }
 struct Engine {
+	is_granite bool = false,
 	n_layer int = 0, n_embd int = 0, n_ff int = 0, n_head int = 0, n_kv int = 0, head_dim int = 256,
 	rms_eps f32 = 0.000001, hdmd_bs int = 0, lora_scale f32 = 0.0,
+	attn_scale f32 = 0.0625, embd_scale f32 = 1.0, res_scale f32 = 1.0, logit_scale f32 = 1.0,
 	ssm_nk int = 16, ssm_nv int = 32, ssm_hd int = 128, conv_dim int = 8192,
 	n_vocab int = 248320, max_ctx int = 16384, n_attn_layers int = 0, n_rec_layers int = 0,
 	tok_embd WeightRef = WeightRef{}, out_norm u32 = 0, lm_head WeightRef = WeightRef{}, rope_freqs u32 = 0,
 	layers LayerWeights[>..] = [],
-	slabs u32[>..][6] = [[], [], [], [], [], []],
+	slabs u32[>..][7] = [[], [], [], [], [], [], []],
 	fw f32[>..] = [],
 	lw u32[>..] = [],
 	act f32[>..] = [],
-	kv f32[>..] = [],
+	kv f32[>..][2] = [[], []],
+	kv_u32 u32[>..][2] = [[], []],
 	cstate f32[>..] = [],
 	sstate f32[>..] = [],
 	logits f32[>..] = [],
@@ -750,11 +1427,11 @@ fn add_quant_weight(e Engine&, g bonsai_gguf::GgufFile&, lr bonsai_gguf::GgufFil
 	wr.ttype = ti.ttype;
 	wr.in_dim = ti.ne0;
 	wr.out_dim = ti.ne1;
-	wr.hdmd = bonsai_gguf::is_hdmd_weight(g, name) || name == "token_embd.weight";
+	wr.hdmd = e.hdmd_bs > 0 && (bonsai_gguf::is_hdmd_weight(g, name) || name == "token_embd.weight");
 	if wr.hdmd { wr.sign_off = find_sign_off(g.sign_widths[..], sign_offs_gpu, wr.in_dim); }
 	if g.gdn_v_grouped && name.ends_with(".ssm_out.weight") { wr.perm_rep = e.ssm_nv / e.ssm_nk; }
 	let n_u32 = ((ti.nbytes + 3) / 4) as int;
-	if e.slabs[cur_slab].len + n_u32 + 32 > 440000000 && cur_slab < 5 { cur_slab++; }
+	if e.slabs[cur_slab].len + n_u32 + 32 > 440000000 && cur_slab < 6 { cur_slab++; }
 	while (e.slabs[cur_slab].len % 16) != 0 { e.slabs[cur_slab].push(0); }
 	wr.slab = cur_slab;
 	wr.woff = e.slabs[cur_slab].len as u32;
@@ -790,9 +1467,13 @@ fn add_f32_tensor(e Engine&, g bonsai_gguf::GgufFile&, name const byte[:]) u32 {
 }
 fn init_engine(e Engine&, g bonsai_gguf::GgufFile&, lr bonsai_gguf::GgufFile&, has_lora bool, max_ctx int) bool {
 	let n_trunk = g.n_layer - g.nextn_layers;
+	e.is_granite = g.is_granite;
 	e.n_layer = n_trunk; e.n_embd = g.n_embd; e.n_ff = g.n_ff;
 	e.n_head = g.n_head; e.n_kv = g.n_kv; e.head_dim = g.head_dim;
 	e.rms_eps = g.rms_eps; e.hdmd_bs = g.hdmd_bs;
+	e.attn_scale = if g.attn_scale > 0.0 { g.attn_scale } else { 0.0625 };
+	e.embd_scale = g.embd_scale; e.res_scale = g.res_scale;
+	e.logit_scale = if g.logit_scale > 0.0 { g.logit_scale } else { 1.0 };
 	e.ssm_nk = g.ssm_n_group; e.ssm_nv = g.ssm_dt_rank; e.ssm_hd = g.ssm_state;
 	e.conv_dim = e.ssm_nk * e.ssm_hd * 2 + e.ssm_nv * e.ssm_hd;
 	e.n_vocab = g.vocab_off.len; e.max_ctx = max_ctx;
@@ -806,7 +1487,9 @@ fn init_engine(e Engine&, g bonsai_gguf::GgufFile&, lr bonsai_gguf::GgufFile&, h
 	}
 	while (e.fw.len % 16) != 0 { e.fw.push(0.0); }
 	e.rope_freqs = e.fw.len as u32;
-	for d in 32 { e.fw.push(pow(g.rope_base as real, (-2.0 * (d as real)) / 64.0) as f32); }
+	let half_r = if g.rope_dims > 0 { g.rope_dims / 2 } else { 32 };
+	let rdim_f = (half_r * 2) as real;
+	for d in half_r { e.fw.push(pow(g.rope_base as real, (-2.0 * (d as real)) / rdim_f) as f32); }
 	var cur_slab = 0;
 	e.tok_embd = add_quant_weight(e, g, lr, false, sign_offs_gpu[..], cur_slab, "token_embd.weight");
 	e.out_norm = add_f32_tensor(e, g, "output_norm.weight");
@@ -815,10 +1498,11 @@ fn init_engine(e Engine&, g bonsai_gguf::GgufFile&, lr bonsai_gguf::GgufFile&, h
 	var a_cnt = 0; var r_cnt = 0;
 	for il in n_trunk {
 		var lw = LayerWeights{};
-		lw.is_recr = ((il + 1) % g.full_attn_iv) != 0;
+		lw.is_recr = !e.is_granite && (((il + 1) % g.full_attn_iv) != 0);
 		var pfx byte[>..] = []; format(pfx, "blk.", il, ".");
 		lw.attn_norm = add_f32_tensor(e, g, str(pfx, "attn_norm.weight"));
-		lw.post_norm = add_f32_tensor(e, g, str(pfx, "post_attention_norm.weight"));
+		let pn_nm = str(pfx, "post_attention_norm.weight");
+		lw.post_norm = if bonsai_gguf::find_tensor(g, pn_nm) >= 0 { add_f32_tensor(e, g, pn_nm) } else { add_f32_tensor(e, g, str(pfx, "ffn_norm.weight")) };
 		if lw.is_recr {
 			lw.rec_slot = r_cnt; r_cnt++;
 			lw.wqkv = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_qkv.weight"));
@@ -837,72 +1521,157 @@ fn init_engine(e Engine&, g bonsai_gguf::GgufFile&, lr bonsai_gguf::GgufFile&, h
 			lw.wk = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_k.weight"));
 			lw.wv = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_v.weight"));
 			lw.wo = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "attn_output.weight"));
-			lw.q_norm = add_f32_tensor(e, g, str(pfx, "attn_q_norm.weight"));
-			lw.k_norm = add_f32_tensor(e, g, str(pfx, "attn_k_norm.weight"));
+			if !e.is_granite {
+				lw.q_norm = add_f32_tensor(e, g, str(pfx, "attn_q_norm.weight"));
+				lw.k_norm = add_f32_tensor(e, g, str(pfx, "attn_k_norm.weight"));
+			}
+			if has_lora && lw.wq.lora_rank > 0 && e.lora_scale == 0.0 { e.lora_scale = lr.lora_alpha / (lw.wq.lora_rank as f32); }
 		}
 		lw.ffn_gate = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "ffn_gate.weight"));
 		lw.ffn_up = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "ffn_up.weight"));
 		lw.ffn_down = add_quant_weight(e, g, lr, has_lora, sign_offs_gpu[..], cur_slab, str(pfx, "ffn_down.weight"));
+		if has_lora && lw.ffn_gate.lora_rank > 0 && e.lora_scale == 0.0 { e.lora_scale = lr.lora_alpha / (lw.ffn_gate.lora_rank as f32); }
 		e.layers.push(lw);
 	}
 	e.n_attn_layers = a_cnt; e.n_rec_layers = r_cnt;
 	if e.lw.len == 0 { e.lw.resize(16, 0); }
-	for s in 6 { if e.slabs[s].len == 0 { e.slabs[s].resize(16, 0); } }
-	e.cs_stride = e.n_rec_layers * e.conv_dim * 3;
-	e.ss_stride = e.n_rec_layers * e.ssm_nv * 128 * 128;
-	e.kv_stride = e.n_attn_layers * e.max_ctx * e.n_kv * 512;
+	for s in 7 { if e.slabs[s].len == 0 { e.slabs[s].resize(16, 0); } }
 	e.act.resize((OFF_LOGITS as int) + e.n_vocab + 1024, 0.0);
-	e.kv.resize(2 * e.kv_stride, 0.0);
-	e.cstate.resize(2 * e.cs_stride, 0.0);
-	e.sstate.resize(2 * e.ss_stride, 0.0);
+	if e.is_granite {
+		e.cs_stride = 0; e.ss_stride = 0;
+		e.kv_stride = e.n_attn_layers * e.max_ctx * e.n_kv * e.head_dim;
+		e.kv[0].resize(16, 0.0);
+		e.kv[1].resize(16, 0.0);
+		e.kv_u32[0].resize(e.kv_stride, 0);
+		e.kv_u32[1].resize(e.kv_stride, 0);
+		e.cstate.resize(16, 0.0);
+		e.sstate.resize(16, 0.0);
+	} else {
+		e.cs_stride = e.n_rec_layers * e.conv_dim * 3;
+		e.ss_stride = e.n_rec_layers * e.ssm_nv * 128 * 128;
+		e.kv_stride = e.n_attn_layers * e.max_ctx * e.n_kv * 512;
+		e.kv[0].resize(e.kv_stride, 0.0);
+		e.kv[1].resize(e.kv_stride, 0.0);
+		e.kv_u32[0].resize(16, 0);
+		e.kv_u32[1].resize(16, 0);
+		e.cstate.resize(2 * e.cs_stride, 0.0);
+		e.sstate.resize(2 * e.ss_stride, 0.0);
+	}
 	e.logits.resize(e.n_vocab, 0.0);
-	for s in 6 { if !gpu::keep(bytes_of(e.slabs[s][..])) { return false; } }
+	for s in 7 { if !gpu::keep(bytes_of(e.slabs[s][..])) { return false; } }
 	if !gpu::keep(bytes_of(e.fw[..])) || !gpu::keep(bytes_of(e.lw[..])) { return false; }
-	if !gpu::keep(bytes_of(e.act[..])) || !gpu::keep(bytes_of(e.kv[..])) { return false; }
+	if !gpu::keep(bytes_of(e.act[..])) || !gpu::keep(bytes_of(e.kv[0][..])) || !gpu::keep(bytes_of(e.kv[1][..])) { return false; }
+	if !gpu::keep(bytes_of(e.kv_u32[0][..])) || !gpu::keep(bytes_of(e.kv_u32[1][..])) { return false; }
 	if !gpu::keep(bytes_of(e.cstate[..])) || !gpu::keep(bytes_of(e.sstate[..])) { return false; }
-	for s in 6 { free_host_pages(bytes_of(e.slabs[s][..])); }
+	for s in 7 { free_host_pages(bytes_of(e.slabs[s][..])); }
 	free_host_pages(bytes_of(e.fw[..]));
 	free_host_pages(bytes_of(e.lw[..]));
-	free_host_pages(bytes_of(e.kv[..]));
+	free_host_pages(bytes_of(e.kv[0][..]));
+	free_host_pages(bytes_of(e.kv[1][..]));
+	free_host_pages(bytes_of(e.kv_u32[0][..]));
+	free_host_pages(bytes_of(e.kv_u32[1][..]));
 	bonsai_gguf::close_mmap(g);
 	if has_lora { bonsai_gguf::close_mmap(lr); }
 	true
 }
 fn reset_slot(e Engine&, slot int) {
 	let s = if slot == 1 { 1 } else { 0 };
-	let c0 = s * e.cs_stride;
-	let s0 = s * e.ss_stride;
-	for i in e.cs_stride { e.cstate[c0 + i] = 0.0; }
-	for i in e.ss_stride { e.sstate[s0 + i] = 0.0; }
-	let csl = e.cstate[c0..c0 + e.cs_stride];
-	let ssl = e.sstate[s0..s0 + e.ss_stride];
-	gpu::put(bytes_of(csl));
-	gpu::put(bytes_of(ssl));
+	if e.cs_stride > 0 {
+		let c0 = s * e.cs_stride;
+		for i in e.cs_stride { e.cstate[c0 + i] = 0.0; }
+		let csl = e.cstate[c0..c0 + e.cs_stride];
+		gpu::put(bytes_of(csl));
+	}
+	if e.ss_stride > 0 {
+		let s0 = s * e.ss_stride;
+		for i in e.ss_stride { e.sstate[s0 + i] = 0.0; }
+		let ssl = e.sstate[s0..s0 + e.ss_stride];
+		gpu::put(bytes_of(ssl));
+	}
 	e.cached_ids[s].clear();
 }
 fn reset_state(e Engine&) { reset_slot(e, 0); reset_slot(e, 1); }
-fn dispatch_q2(e Engine&, wr WeightRef&, ntok int, x_used u32, yoff u32, add u32) {
-	let thr = (((wr.out_dim + 3) / 4) * 64) as u32;
-	let nsb = (wr.in_dim / 128) as u32;
-	if ntok == 1 {
-		if wr.slab == 0 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[0][..], e.act[..]); }
-		else if wr.slab == 1 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[1][..], e.act[..]); }
-		else if wr.slab == 2 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[2][..], e.act[..]); }
-		else if wr.slab == 3 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[3][..], e.act[..]); }
-		else if wr.slab == 4 { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[4][..], e.act[..]); }
-		else { k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, e.slabs[5][..], e.act[..]); }
-	} else {
+fn dispatch_quant_slab(wr WeightRef&, ntok int, x_used u32, yoff u32, add u32, scale f32, slab const u32[:], act f32[:]) {
+	if wr.ttype == 8 {
+		if ntok == 1 {
+			let thr = (((wr.out_dim + 3) / 4) * 64) as u32;
+			k_q8_mv_run(thr, wr.out_dim as u32, wr.in_dim as u32, wr.woff, x_used, yoff, add, scale, slab, act);
+		} else {
+			let nt = ntok as u32;
+			let thr_mm = ((((wr.out_dim + 3) / 4) as u32) * ((nt + 7) / 8) * 64);
+			k_q8_mm_run(thr_mm, wr.out_dim as u32, wr.in_dim as u32, nt, wr.woff, x_used, yoff, add, scale, slab, act);
+		}
+	} else if wr.ttype == 12 {
+		if ntok == 1 {
+			let thr = (((wr.out_dim + 3) / 4) * 64) as u32;
+			k_q4k_mv_run(thr, wr.out_dim as u32, wr.in_dim as u32, wr.woff, x_used, yoff, add, scale, slab, act);
+		} else {
+			let nt = ntok as u32;
+			let thr_mm = ((((wr.out_dim + 3) / 4) as u32) * ((nt + 7) / 8) * 64);
+			k_q4k_mm_run(thr_mm, wr.out_dim as u32, wr.in_dim as u32, nt, wr.woff, x_used, yoff, add, scale, slab, act);
+		}
+	} else if wr.ttype == 13 {
+		if ntok == 1 {
+			let thr = (((wr.out_dim + 3) / 4) * 64) as u32;
+			k_q5k_mv_run(thr, wr.out_dim as u32, wr.in_dim as u32, wr.woff, x_used, yoff, add, scale, slab, act);
+		} else {
+			let nt = ntok as u32;
+			let thr_mm = ((((wr.out_dim + 3) / 4) as u32) * ((nt + 7) / 8) * 64);
+			k_q5k_mm_run(thr_mm, wr.out_dim as u32, wr.in_dim as u32, nt, wr.woff, x_used, yoff, add, scale, slab, act);
+		}
+	} else if wr.ttype == 14 {
+		if ntok == 1 {
+			let thr = (((wr.out_dim + 3) / 4) * 64) as u32;
+			k_q6k_mv_run(thr, wr.out_dim as u32, wr.in_dim as u32, wr.woff, x_used, yoff, add, scale, slab, act);
+		} else {
+			let nt = ntok as u32;
+			let thr_mm = ((((wr.out_dim + 3) / 4) as u32) * ((nt + 7) / 8) * 64);
+			k_q6k_mm_run(thr_mm, wr.out_dim as u32, wr.in_dim as u32, nt, wr.woff, x_used, yoff, add, scale, slab, act);
+		}
+	} else if wr.ttype == 1 {
 		let nt = ntok as u32;
-		let thr_mm = (((wr.out_dim + 63) / 64) * 64) as u32;
-		if wr.slab == 0 { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[0][..], e.act[..]); }
-		else if wr.slab == 1 { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[1][..], e.act[..]); }
-		else if wr.slab == 2 { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[2][..], e.act[..]); }
-		else if wr.slab == 3 { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[3][..], e.act[..]); }
-		else if wr.slab == 4 { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[4][..], e.act[..]); }
-		else { k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, nt, wr.woff, x_used, yoff, add, e.slabs[5][..], e.act[..]); }
+		let thr_f = nt * ((((wr.out_dim + 3) / 4) as u32) * 64);
+		k_f16_mv_run(thr_f, wr.out_dim as u32, (wr.in_dim / 2) as u32, nt, wr.woff, x_used, yoff, add, scale, slab, act);
+	} else {
+		let nsb = (wr.in_dim / 128) as u32;
+		if ntok == 1 {
+			let thr = (((wr.out_dim + 3) / 4) * 64) as u32;
+			k_q2_mv_run(thr, wr.out_dim as u32, nsb, wr.woff, x_used, yoff, add, slab, act);
+		} else {
+			let thr_mm = (((wr.out_dim + 63) / 64) * 64) as u32;
+			k_q2_mm16_run(thr_mm, wr.out_dim as u32, nsb, ntok as u32, wr.woff, x_used, yoff, add, slab, act);
+		}
 	}
 }
-fn linear_mm_n(e Engine&, wr WeightRef&, ntok int, x_primal u32, x_rot_ready bool, yoff u32, add u32 = 0) {
+fn dispatch_quant(e Engine&, wr WeightRef&, ntok int, x_used u32, yoff u32, add u32, scale f32) {
+	if wr.slab == 0 { dispatch_quant_slab(wr, ntok, x_used, yoff, add, scale, e.slabs[0][..], e.act[..]); }
+	else if wr.slab == 1 { dispatch_quant_slab(wr, ntok, x_used, yoff, add, scale, e.slabs[1][..], e.act[..]); }
+	else if wr.slab == 2 { dispatch_quant_slab(wr, ntok, x_used, yoff, add, scale, e.slabs[2][..], e.act[..]); }
+	else if wr.slab == 3 { dispatch_quant_slab(wr, ntok, x_used, yoff, add, scale, e.slabs[3][..], e.act[..]); }
+	else if wr.slab == 4 { dispatch_quant_slab(wr, ntok, x_used, yoff, add, scale, e.slabs[4][..], e.act[..]); }
+	else if wr.slab == 5 { dispatch_quant_slab(wr, ntok, x_used, yoff, add, scale, e.slabs[5][..], e.act[..]); }
+	else { dispatch_quant_slab(wr, ntok, x_used, yoff, add, scale, e.slabs[6][..], e.act[..]); }
+}
+fn dispatch_embd_slab(wr WeightRef&, dim u32, tid u32, scale f32, yo u32, slab const u32[:], act f32[:]) {
+	if wr.ttype == 8 { k_embd_q8_run(dim, dim, tid, wr.woff, scale, slab, yo, act); }
+	else if wr.ttype == 12 { k_embd_q4k_run(dim, dim, tid, wr.woff, scale, slab, yo, act); }
+	else if wr.ttype == 13 { k_embd_q5k_run(dim, dim, tid, wr.woff, scale, slab, yo, act); }
+	else if wr.ttype == 14 { k_embd_q6k_run(dim, dim, tid, wr.woff, scale, slab, yo, act); }
+	else if wr.ttype == 1 { k_embd_f16_run(dim, dim, tid, wr.woff, scale, slab, yo, act); }
+	else { k_embd_q2_run(dim, dim, tid, wr.woff, slab, yo, act); }
+}
+fn dispatch_embd(e Engine&, tid u32, yo u32) {
+	let dim = e.n_embd as u32;
+	let es = e.tok_embd.slab;
+	if es == 0 { dispatch_embd_slab(e.tok_embd, dim, tid, e.embd_scale, yo, e.slabs[0][..], e.act[..]); }
+	else if es == 1 { dispatch_embd_slab(e.tok_embd, dim, tid, e.embd_scale, yo, e.slabs[1][..], e.act[..]); }
+	else if es == 2 { dispatch_embd_slab(e.tok_embd, dim, tid, e.embd_scale, yo, e.slabs[2][..], e.act[..]); }
+	else if es == 3 { dispatch_embd_slab(e.tok_embd, dim, tid, e.embd_scale, yo, e.slabs[3][..], e.act[..]); }
+	else if es == 4 { dispatch_embd_slab(e.tok_embd, dim, tid, e.embd_scale, yo, e.slabs[4][..], e.act[..]); }
+	else if es == 5 { dispatch_embd_slab(e.tok_embd, dim, tid, e.embd_scale, yo, e.slabs[5][..], e.act[..]); }
+	else { dispatch_embd_slab(e.tok_embd, dim, tid, e.embd_scale, yo, e.slabs[6][..], e.act[..]); }
+}
+fn linear_mm_n(e Engine&, wr WeightRef&, ntok int, x_primal u32, x_rot_ready bool, yoff u32, add u32 = 0, scale f32 = 1.0) {
 	var x_in = x_primal;
 	let nt = ntok as u32;
 	if wr.hdmd {
@@ -912,19 +1681,20 @@ fn linear_mm_n(e Engine&, wr WeightRef&, ntok int, x_primal u32, x_rot_ready boo
 		}
 		x_in = OFF_ROT;
 	}
-	dispatch_q2(e, wr, ntok, x_in, yoff, add);
+	dispatch_quant(e, wr, ntok, x_in, yoff, add, scale);
 	if wr.lora_rank > 0 && e.lora_scale > 0.0 {
 		let r = wr.lora_rank as u32;
+		let ls = e.lora_scale * scale;
 		if ntok == 1 {
 			k_lora_a_run(r * 256, r, (wr.in_dim / 2) as u32, wr.lora_a, x_primal, OFF_LORA, e.lw[..], e.act[..]);
 			let ob_thr = (((wr.out_dim + 7) / 8) * 64) as u32;
-			k_lora_b_run(ob_thr, wr.out_dim as u32, r / 2, e.lora_scale, wr.lora_b, OFF_LORA, yoff, e.lw[..], e.act[..]);
+			k_lora_b_run(ob_thr, wr.out_dim as u32, r / 2, ls, wr.lora_b, OFF_LORA, yoff, e.lw[..], e.act[..]);
 		} else {
 			let ntg = (nt + 7) / 8;
 			let rwg = (r + 3) / 4;
 			k_lora_a_mm_run(rwg * ntg * 64, r, (wr.in_dim / 2) as u32, nt, wr.lora_a, x_primal, OFF_LORA, e.lw[..], e.act[..]);
 			let ob_thr = (((wr.out_dim + 63) / 64) * 64) as u32;
-			k_lora_b_mm_run(ob_thr, wr.out_dim as u32, r / 2, nt, e.lora_scale, wr.lora_b, OFF_LORA, yoff, e.lw[..], e.act[..]);
+			k_lora_b_mm_run(ob_thr, wr.out_dim as u32, r / 2, nt, ls, wr.lora_b, OFF_LORA, yoff, e.lw[..], e.act[..]);
 		}
 	}
 }
@@ -937,14 +1707,7 @@ fn forward_batch(e Engine&, slot int, ids const i32[:], pos0 int, want_logits bo
 	let kv_sbase = (s * e.kv_stride) as u32;
 	let nt = ntok as u32;
 	gpu::batch(true);
-	let es = e.tok_embd.slab;
-	for b in ntok {
-		let yo = OFF_X + ((b * e.n_embd) as u32);
-		let tid = ids[b] as u32;
-		if es == 0 { k_embd_q2_run(e.n_embd as u32, e.n_embd as u32, tid, e.tok_embd.woff, e.slabs[0][..], yo, e.act[..]); }
-		else if es == 1 { k_embd_q2_run(e.n_embd as u32, e.n_embd as u32, tid, e.tok_embd.woff, e.slabs[1][..], yo, e.act[..]); }
-		else { k_embd_q2_run(e.n_embd as u32, e.n_embd as u32, tid, e.tok_embd.woff, e.slabs[2][..], yo, e.act[..]); }
-	}
+	for b in ntok { dispatch_embd(e, ids[b] as u32, OFF_X + ((b * e.n_embd) as u32)); }
 	if e.tok_embd.hdmd {
 		let nblk = (e.n_embd / e.hdmd_bs) as u32;
 		k_fwht_run(nt * nblk * 256, e.hdmd_bs as u32, nblk, 1, OFF_X, e.tok_embd.sign_off, OFF_X, 128, 1, 1, e.act[..], e.fw[..]);
@@ -969,22 +1732,65 @@ fn forward_batch(e Engine&, slot int, ids const i32[:], pos0 int, want_logits bo
 			k_gdn_step_run(v_dim, e.ssm_nk as u32, e.ssm_nv as u32, e.conv_dim as u32, nt, OFF_CONV, OFF_GATE, OFF_BETA, OFF_AOUT, ssoff, e.act[..], e.sstate[..]);
 			k_rmsnorm_gated_run(nt * v_dim, 128, e.rms_eps, OFF_AOUT, OFF_Z, lw.ssm_norm, OFF_AOUT, e.act[..], e.fw[..]);
 			linear_mm_n(e, lw.wssm_out, ntok, OFF_AOUT, false, OFF_X, 1);
+		} else if e.is_granite {
+			linear_mm_n(e, lw.wq, ntok, OFF_NORM, false, OFF_Q, 0, 1.0);
+			linear_mm_n(e, lw.wk, ntok, OFF_NORM, false, OFF_K, 0, 1.0);
+			linear_mm_n(e, lw.wv, ntok, OFF_NORM, false, OFF_V, 0, 1.0);
+			let kv_loff = (lw.attn_slot * e.max_ctx * e.n_kv * e.head_dim) as u32;
+			let r_thr = nt * ((e.n_head * (e.head_dim / 2)) as u32);
+			if s == 0 {
+				k_rope_kv_g_run(r_thr, e.n_head as u32, e.n_kv as u32, e.head_dim as u32, pos0 as u32, nt, kv_loff, OFF_Q, OFF_K, OFF_V, e.rope_freqs, e.act[..], e.fw[..], e.kv_u32[0][..]);
+				if ntok == 1 && pos0 >= 64 {
+					let seq_len = (pos0 + 1) as u32;
+					let nch = (seq_len + 31) / 32;
+					let q_dim = (e.n_head * e.head_dim) as u32;
+					k_attn_part_g_run((e.n_head as u32) * nch * 64, e.n_head as u32, e.n_kv as u32, e.head_dim as u32, e.attn_scale, seq_len, nch, kv_loff, OFF_Q, OFF_PT, e.act[..], e.kv_u32[0][..]);
+					k_attn_red_g_run(q_dim, q_dim, e.head_dim as u32, nch, OFF_PT, OFF_AOUT, e.act[..]);
+				} else {
+					k_attn_batch_g_run(nt * (e.n_head as u32) * 64, e.n_head as u32, e.n_kv as u32, e.head_dim as u32, e.attn_scale, pos0 as u32, kv_loff, OFF_Q, OFF_AOUT, e.act[..], e.kv_u32[0][..]);
+				}
+			} else {
+				k_rope_kv_g_run(r_thr, e.n_head as u32, e.n_kv as u32, e.head_dim as u32, pos0 as u32, nt, kv_loff, OFF_Q, OFF_K, OFF_V, e.rope_freqs, e.act[..], e.fw[..], e.kv_u32[1][..]);
+				if ntok == 1 && pos0 >= 64 {
+					let seq_len = (pos0 + 1) as u32;
+					let nch = (seq_len + 31) / 32;
+					let q_dim = (e.n_head * e.head_dim) as u32;
+					k_attn_part_g_run((e.n_head as u32) * nch * 64, e.n_head as u32, e.n_kv as u32, e.head_dim as u32, e.attn_scale, seq_len, nch, kv_loff, OFF_Q, OFF_PT, e.act[..], e.kv_u32[1][..]);
+					k_attn_red_g_run(q_dim, q_dim, e.head_dim as u32, nch, OFF_PT, OFF_AOUT, e.act[..]);
+				} else {
+					k_attn_batch_g_run(nt * (e.n_head as u32) * 64, e.n_head as u32, e.n_kv as u32, e.head_dim as u32, e.attn_scale, pos0 as u32, kv_loff, OFF_Q, OFF_AOUT, e.act[..], e.kv_u32[1][..]);
+				}
+			}
+			linear_mm_n(e, lw.wo, ntok, OFF_AOUT, false, OFF_X, 1, e.res_scale);
 		} else {
 			linear_mm_n(e, lw.wq, ntok, OFF_NORM, false, OFF_QFULL, 0);
 			linear_mm_n(e, lw.wk, ntok, OFF_NORM, lw.wq.hdmd, OFF_K, 0);
 			linear_mm_n(e, lw.wv, ntok, OFF_NORM, lw.wq.hdmd, OFF_V, 0);
 			k_rmsnorm_run(nt * (e.n_head as u32) * 256, 256, 512, 256, e.rms_eps, OFF_QFULL, lw.q_norm, OFF_Q, e.act[..], e.fw[..]);
 			k_rmsnorm_run(nt * (e.n_kv as u32) * 256, 256, 256, 256, e.rms_eps, OFF_K, lw.k_norm, OFF_K, e.act[..], e.fw[..]);
-			let kv_loff = kv_sbase + ((lw.attn_slot * e.max_ctx * e.n_kv * 512) as u32);
-			k_rope_kv_run(nt * ((e.n_head * 32) as u32), e.n_head as u32, e.n_kv as u32, pos0 as u32, nt, kv_loff, OFF_Q, OFF_K, OFF_V, e.rope_freqs, e.act[..], e.fw[..], e.kv[..]);
-			if ntok == 1 && pos0 >= 64 {
-				let seq_len = (pos0 + 1) as u32;
-				let nch = (seq_len + 31) / 32;
-				let q_dim = (e.n_head * 256) as u32;
-				k_attn_part_run((e.n_head as u32) * nch * 256, e.n_head as u32, e.n_kv as u32, seq_len, nch, kv_loff, OFF_Q, OFF_PT, e.act[..], e.kv[..]);
-				k_attn_red_run(q_dim, q_dim, nch, OFF_QFULL, OFF_PT, OFF_AOUT, e.act[..]);
+			let kv_loff = (lw.attn_slot * e.max_ctx * e.n_kv * 512) as u32;
+			if s == 0 {
+				k_rope_kv_run(nt * ((e.n_head * 32) as u32), e.n_head as u32, e.n_kv as u32, pos0 as u32, nt, kv_loff, OFF_Q, OFF_K, OFF_V, e.rope_freqs, e.act[..], e.fw[..], e.kv[0][..]);
+				if ntok == 1 && pos0 >= 64 {
+					let seq_len = (pos0 + 1) as u32;
+					let nch = (seq_len + 31) / 32;
+					let q_dim = (e.n_head * 256) as u32;
+					k_attn_part_run((e.n_head as u32) * nch * 256, e.n_head as u32, e.n_kv as u32, seq_len, nch, kv_loff, OFF_Q, OFF_PT, e.act[..], e.kv[0][..]);
+					k_attn_red_run(q_dim, q_dim, nch, OFF_QFULL, OFF_PT, OFF_AOUT, e.act[..]);
+				} else {
+					k_attn_batch_run(nt * (e.n_head as u32) * 256, e.n_head as u32, e.n_kv as u32, pos0 as u32, kv_loff, OFF_Q, OFF_QFULL, OFF_AOUT, e.act[..], e.kv[0][..]);
+				}
 			} else {
-				k_attn_batch_run(nt * (e.n_head as u32) * 256, e.n_head as u32, e.n_kv as u32, pos0 as u32, kv_loff, OFF_Q, OFF_QFULL, OFF_AOUT, e.act[..], e.kv[..]);
+				k_rope_kv_run(nt * ((e.n_head * 32) as u32), e.n_head as u32, e.n_kv as u32, pos0 as u32, nt, kv_loff, OFF_Q, OFF_K, OFF_V, e.rope_freqs, e.act[..], e.fw[..], e.kv[1][..]);
+				if ntok == 1 && pos0 >= 64 {
+					let seq_len = (pos0 + 1) as u32;
+					let nch = (seq_len + 31) / 32;
+					let q_dim = (e.n_head * 256) as u32;
+					k_attn_part_run((e.n_head as u32) * nch * 256, e.n_head as u32, e.n_kv as u32, seq_len, nch, kv_loff, OFF_Q, OFF_PT, e.act[..], e.kv[1][..]);
+					k_attn_red_run(q_dim, q_dim, nch, OFF_QFULL, OFF_PT, OFF_AOUT, e.act[..]);
+				} else {
+					k_attn_batch_run(nt * (e.n_head as u32) * 256, e.n_head as u32, e.n_kv as u32, pos0 as u32, kv_loff, OFF_Q, OFF_QFULL, OFF_AOUT, e.act[..], e.kv[1][..]);
+				}
 			}
 			linear_mm_n(e, lw.wo, ntok, OFF_AOUT, false, OFF_X, 1);
 		}
@@ -993,13 +1799,13 @@ fn forward_batch(e Engine&, slot int, ids const i32[:], pos0 int, want_logits bo
 		linear_mm_n(e, lw.ffn_up, ntok, OFF_NORM, lw.ffn_gate.hdmd, OFF_FUP, 0);
 		let ff_tot = nt * (e.n_ff as u32);
 		k_swiglu_sep_run(ff_tot, ff_tot, OFF_FGATE, OFF_FUP, OFF_FGATE, e.act[..]);
-		linear_mm_n(e, lw.ffn_down, ntok, OFF_FGATE, false, OFF_X, 1);
+		linear_mm_n(e, lw.ffn_down, ntok, OFF_FGATE, false, OFF_X, 1, if e.is_granite { e.res_scale } else { 1.0 });
 		if (il + 1) % flush_iv == 0 { let _ = gpu::flush(); }
 	}
 	if want_logits {
 		let last_x = OFF_X + (((ntok - 1) * e.n_embd) as u32);
 		k_rmsnorm_run(256, e.n_embd as u32, e.n_embd as u32, e.n_embd as u32, e.rms_eps, last_x, e.out_norm, OFF_NORM, e.act[..], e.fw[..]);
-		linear_mm_n(e, e.lm_head, 1, OFF_NORM, false, OFF_LOGITS, 0);
+		linear_mm_n(e, e.lm_head, 1, OFF_NORM, false, OFF_LOGITS, 0, if e.is_granite { 1.0 / e.logit_scale } else { 1.0 });
 		gpu::batch(false);
 		let lo0 = OFF_LOGITS as int;
 		let lslice = e.act[lo0..lo0 + e.n_vocab];
@@ -1016,17 +1822,21 @@ fn forward_token(e Engine&, slot int, tok_id int, pos int, want_logits bool) {
 fn pin_state(e Engine&, slot int) {
 	let s = if slot == 1 { 1 } else { 0 };
 	if e.cached_ids[s].len == 0 { return; }
-	let c0 = s * e.cs_stride;
-	let s0 = s * e.ss_stride;
-	let csl = e.cstate[c0..c0 + e.cs_stride];
-	let ssl = e.sstate[s0..s0 + e.ss_stride];
-	let _ = gpu::fetch(bytes_of(csl));
-	let _ = gpu::fetch(bytes_of(ssl));
 	e.pin_ids[s].clear(); for id in e.cached_ids[s] { e.pin_ids[s].push(id); }
-	e.pin_cstate[s].resize(e.cs_stride, 0.0);
-	e.pin_sstate[s].resize(e.ss_stride, 0.0);
-	c_memcpy(ffi::ptr(bytes_of(e.pin_cstate[s][..])), ffi::ptr(bytes_of(csl)), (e.cs_stride * 4) as uint);
-	c_memcpy(ffi::ptr(bytes_of(e.pin_sstate[s][..])), ffi::ptr(bytes_of(ssl)), (e.ss_stride * 4) as uint);
+	if e.cs_stride > 0 {
+		let c0 = s * e.cs_stride;
+		let csl = e.cstate[c0..c0 + e.cs_stride];
+		let _ = gpu::fetch(bytes_of(csl));
+		e.pin_cstate[s].resize(e.cs_stride, 0.0);
+		c_memcpy(ffi::ptr(bytes_of(e.pin_cstate[s][..])), ffi::ptr(bytes_of(csl)), (e.cs_stride * 4) as uint);
+	}
+	if e.ss_stride > 0 {
+		let s0 = s * e.ss_stride;
+		let ssl = e.sstate[s0..s0 + e.ss_stride];
+		let _ = gpu::fetch(bytes_of(ssl));
+		e.pin_sstate[s].resize(e.ss_stride, 0.0);
+		c_memcpy(ffi::ptr(bytes_of(e.pin_sstate[s][..])), ffi::ptr(bytes_of(ssl)), (e.ss_stride * 4) as uint);
+	}
 }
 fn eval_tokens(e Engine&, slot int, ids const i32[:], use_cache bool, want_logits bool = true) int {
 	if ids.len == 0 { return 0; }
@@ -1034,24 +1844,33 @@ fn eval_tokens(e Engine&, slot int, ids const i32[:], use_cache bool, want_logit
 	var common = 0;
 	if use_cache {
 		let lim_lim = if want_logits { ids.len - 1 } else { ids.len };
-		if e.cached_ids[s].len > 0 && e.cached_ids[s].len <= lim_lim {
-			var ok_ext = true;
-			for k in e.cached_ids[s].len { if e.cached_ids[s][k] != ids[k] { ok_ext = false; break; } }
-			if ok_ext { common = e.cached_ids[s].len; }
-		}
-		if common == 0 && e.pin_ids[s].len > 0 && e.pin_ids[s].len <= lim_lim {
-			var ok_pin = true;
-			for k in e.pin_ids[s].len { if e.pin_ids[s][k] != ids[k] { ok_pin = false; break; } }
-			if ok_pin {
-				let c0 = s * e.cs_stride;
-				let s0 = s * e.ss_stride;
-				let csl = e.cstate[c0..c0 + e.cs_stride];
-				let ssl = e.sstate[s0..s0 + e.ss_stride];
-				c_memcpy(ffi::ptr(bytes_of(csl)), ffi::ptr(bytes_of(e.pin_cstate[s][..])), (e.cs_stride * 4) as uint);
-				c_memcpy(ffi::ptr(bytes_of(ssl)), ffi::ptr(bytes_of(e.pin_sstate[s][..])), (e.ss_stride * 4) as uint);
-				gpu::put(bytes_of(csl));
-				gpu::put(bytes_of(ssl));
-				common = e.pin_ids[s].len;
+		if e.is_granite {
+			let mx = min(e.cached_ids[s].len, lim_lim);
+			while common < mx && e.cached_ids[s][common] == ids[common] { common++; }
+		} else {
+			if e.cached_ids[s].len > 0 && e.cached_ids[s].len <= lim_lim {
+				var ok_ext = true;
+				for k in e.cached_ids[s].len { if e.cached_ids[s][k] != ids[k] { ok_ext = false; break; } }
+				if ok_ext { common = e.cached_ids[s].len; }
+			}
+			if common == 0 && e.pin_ids[s].len > 0 && e.pin_ids[s].len <= lim_lim {
+				var ok_pin = true;
+				for k in e.pin_ids[s].len { if e.pin_ids[s][k] != ids[k] { ok_pin = false; break; } }
+				if ok_pin {
+					if e.cs_stride > 0 {
+						let c0 = s * e.cs_stride;
+						let csl = e.cstate[c0..c0 + e.cs_stride];
+						c_memcpy(ffi::ptr(bytes_of(csl)), ffi::ptr(bytes_of(e.pin_cstate[s][..])), (e.cs_stride * 4) as uint);
+						gpu::put(bytes_of(csl));
+					}
+					if e.ss_stride > 0 {
+						let s0 = s * e.ss_stride;
+						let ssl = e.sstate[s0..s0 + e.ss_stride];
+						c_memcpy(ffi::ptr(bytes_of(ssl)), ffi::ptr(bytes_of(e.pin_sstate[s][..])), (e.ss_stride * 4) as uint);
+						gpu::put(bytes_of(ssl));
+					}
+					common = e.pin_ids[s].len;
+				}
 			}
 		}
 		if common == 0 { reset_slot(e, s); }
@@ -1078,20 +1897,41 @@ fn save_slot_checkpoint(e Engine&, slot int, path const byte[:]) bool {
 	pin_state(e, s);
 	let n_tok = e.cached_ids[s].len;
 	var out byte[>..] = [];
-	out.append("BSLOT1\0\0");
+	out.append(if e.is_granite { "BSLOT2\0\0" } else { "BSLOT1\0\0" });
 	let hdr_n = n_tok as u32;
 	var hb byte[4] = [((hdr_n) & 255) as! byte, ((hdr_n >> 8) & 255) as! byte, ((hdr_n >> 16) & 255) as! byte, ((hdr_n >> 24) & 255) as! byte];
 	out.append(hb[..]);
 	out.append(bytes_of(e.cached_ids[s][..]));
-	out.append(bytes_of(e.pin_cstate[s][..]));
-	out.append(bytes_of(e.pin_sstate[s][..]));
-	let kv_s0 = s * e.kv_stride;
-	for al in e.n_attn_layers {
-		let base = kv_s0 + al * e.max_ctx * e.n_kv * 512;
-		let cnt = n_tok * e.n_kv * 512;
-		let ksl = e.kv[base..base + cnt];
-		let _ = gpu::fetch(bytes_of(ksl));
-		out.append(bytes_of(ksl));
+	if e.cs_stride > 0 { out.append(bytes_of(e.pin_cstate[s][..])); }
+	if e.ss_stride > 0 { out.append(bytes_of(e.pin_sstate[s][..])); }
+	if e.is_granite {
+		for al in e.n_attn_layers {
+			let base = al * e.max_ctx * e.n_kv * e.head_dim;
+			let cnt = n_tok * e.n_kv * e.head_dim;
+			if s == 0 {
+				let ksl = e.kv_u32[0][base..base + cnt];
+				let _ = gpu::fetch(bytes_of(ksl));
+				out.append(bytes_of(ksl));
+			} else {
+				let ksl = e.kv_u32[1][base..base + cnt];
+				let _ = gpu::fetch(bytes_of(ksl));
+				out.append(bytes_of(ksl));
+			}
+		}
+	} else {
+		for al in e.n_attn_layers {
+			let base = al * e.max_ctx * e.n_kv * 512;
+			let cnt = n_tok * e.n_kv * 512;
+			if s == 0 {
+				let ksl = e.kv[0][base..base + cnt];
+				let _ = gpu::fetch(bytes_of(ksl));
+				out.append(bytes_of(ksl));
+			} else {
+				let ksl = e.kv[1][base..base + cnt];
+				let _ = gpu::fetch(bytes_of(ksl));
+				out.append(bytes_of(ksl));
+			}
+		}
 	}
 	write_file(path, out[..])
 }
@@ -1099,39 +1939,66 @@ fn load_slot_checkpoint(e Engine&, slot int, path const byte[:]) bool {
 	let s = if slot == 1 { 1 } else { 0 };
 	var raw byte[>..] = [];
 	if !read_file(path, raw) || raw.len < 16 { return false; }
-	if raw[..6] != "BSLOT1" { return false; }
+	let magic = if e.is_granite { "BSLOT2" } else { "BSLOT1" };
+	if raw[..6] != magic { return false; }
 	let n_tok = (raw[8] as int) | ((raw[9] as int) << 8) | ((raw[10] as int) << 16) | ((raw[11] as int) << 24);
 	if n_tok <= 0 || n_tok >= e.max_ctx { return false; }
 	var off = 12;
 	let ids_bytes = n_tok * 4;
 	let cs_bytes = e.cs_stride * 4;
 	let ss_bytes = e.ss_stride * 4;
-	let kv_layer_bytes = n_tok * e.n_kv * 512 * 4;
+	let kv_layer_bytes = n_tok * e.n_kv * (if e.is_granite { e.head_dim } else { 512 }) * 4;
 	let need = off + ids_bytes + cs_bytes + ss_bytes + e.n_attn_layers * kv_layer_bytes;
 	if raw.len != need { return false; }
 	e.cached_ids[s].resize(n_tok, 0);
 	c_memcpy(ffi::ptr(bytes_of(e.cached_ids[s][..])), ffi::ptr(raw[..]) + (off as uint), ids_bytes as uint); off += ids_bytes;
-	let c0 = s * e.cs_stride;
-	let s0 = s * e.ss_stride;
-	let csl = e.cstate[c0..c0 + e.cs_stride];
-	let ssl = e.sstate[s0..s0 + e.ss_stride];
-	c_memcpy(ffi::ptr(bytes_of(csl)), ffi::ptr(raw[..]) + (off as uint), cs_bytes as uint); off += cs_bytes;
-	c_memcpy(ffi::ptr(bytes_of(ssl)), ffi::ptr(raw[..]) + (off as uint), ss_bytes as uint); off += ss_bytes;
-	gpu::put(bytes_of(csl));
-	gpu::put(bytes_of(ssl));
+	if e.cs_stride > 0 {
+		let c0 = s * e.cs_stride;
+		let csl = e.cstate[c0..c0 + e.cs_stride];
+		c_memcpy(ffi::ptr(bytes_of(csl)), ffi::ptr(raw[..]) + (off as uint), cs_bytes as uint); off += cs_bytes;
+		gpu::put(bytes_of(csl));
+		e.pin_cstate[s].resize(e.cs_stride, 0.0);
+		c_memcpy(ffi::ptr(bytes_of(e.pin_cstate[s][..])), ffi::ptr(bytes_of(csl)), cs_bytes as uint);
+	}
+	if e.ss_stride > 0 {
+		let s0 = s * e.ss_stride;
+		let ssl = e.sstate[s0..s0 + e.ss_stride];
+		c_memcpy(ffi::ptr(bytes_of(ssl)), ffi::ptr(raw[..]) + (off as uint), ss_bytes as uint); off += ss_bytes;
+		gpu::put(bytes_of(ssl));
+		e.pin_sstate[s].resize(e.ss_stride, 0.0);
+		c_memcpy(ffi::ptr(bytes_of(e.pin_sstate[s][..])), ffi::ptr(bytes_of(ssl)), ss_bytes as uint);
+	}
 	e.pin_ids[s].clear(); for id in e.cached_ids[s] { e.pin_ids[s].push(id); }
-	e.pin_cstate[s].resize(e.cs_stride, 0.0);
-	e.pin_sstate[s].resize(e.ss_stride, 0.0);
-	c_memcpy(ffi::ptr(bytes_of(e.pin_cstate[s][..])), ffi::ptr(bytes_of(csl)), cs_bytes as uint);
-	c_memcpy(ffi::ptr(bytes_of(e.pin_sstate[s][..])), ffi::ptr(bytes_of(ssl)), ss_bytes as uint);
-	let kv_s0 = s * e.kv_stride;
-	for al in e.n_attn_layers {
-		let base = kv_s0 + al * e.max_ctx * e.n_kv * 512;
-		let cnt = n_tok * e.n_kv * 512;
-		c_memcpy(ffi::ptr(bytes_of(e.kv[..])) + ((base * 4) as uint), ffi::ptr(raw[..]) + (off as uint), kv_layer_bytes as uint);
-		let ksl = e.kv[base..base + cnt];
-		gpu::put(bytes_of(ksl));
-		off += kv_layer_bytes;
+	if e.is_granite {
+		for al in e.n_attn_layers {
+			let base = al * e.max_ctx * e.n_kv * e.head_dim;
+			let cnt = n_tok * e.n_kv * e.head_dim;
+			if s == 0 {
+				c_memcpy(ffi::ptr(bytes_of(e.kv_u32[0][..])) + ((base * 4) as uint), ffi::ptr(raw[..]) + (off as uint), kv_layer_bytes as uint);
+				let ksl = e.kv_u32[0][base..base + cnt];
+				gpu::put(bytes_of(ksl));
+			} else {
+				c_memcpy(ffi::ptr(bytes_of(e.kv_u32[1][..])) + ((base * 4) as uint), ffi::ptr(raw[..]) + (off as uint), kv_layer_bytes as uint);
+				let ksl = e.kv_u32[1][base..base + cnt];
+				gpu::put(bytes_of(ksl));
+			}
+			off += kv_layer_bytes;
+		}
+	} else {
+		for al in e.n_attn_layers {
+			let base = al * e.max_ctx * e.n_kv * 512;
+			let cnt = n_tok * e.n_kv * 512;
+			if s == 0 {
+				c_memcpy(ffi::ptr(bytes_of(e.kv[0][..])) + ((base * 4) as uint), ffi::ptr(raw[..]) + (off as uint), kv_layer_bytes as uint);
+				let ksl = e.kv[0][base..base + cnt];
+				gpu::put(bytes_of(ksl));
+			} else {
+				c_memcpy(ffi::ptr(bytes_of(e.kv[1][..])) + ((base * 4) as uint), ffi::ptr(raw[..]) + (off as uint), kv_layer_bytes as uint);
+				let ksl = e.kv[1][base..base + cnt];
+				gpu::put(bytes_of(ksl));
+			}
+			off += kv_layer_bytes;
+		}
 	}
 	true
 }
