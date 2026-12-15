@@ -2729,6 +2729,8 @@ fn tools_selftest() bool {
 	let roast_twin_ok = egress_bad_chat("that was pretty mid", "", "Yeah, fair enough. Let me try again:\n\nYou guys are so locked into your own little echo chamber that you think every chat is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.", ew, "Amnibro: @Adam roast the folks here\nAmi: Here is the roast, Amnibro:\n\nYou guys are so stuck in your own little echo chamber that you think every conversation is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.\nAmnibro: that was pretty mid");
 	let roast_fresh_ok = !egress_bad_chat("roast ANCsemi instead", "", "ANCsemi types like the keyboard owes him money and still loses the argument to autocorrect, which is impressive for a man with that many monitors.", ew, "Amnibro: @Adam roast the folks here\nAmi: Here is the roast, Amnibro:\n\nYou guys are so stuck in your own little echo chamber that you think every conversation is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.\nAmnibro: roast ANCsemi instead");
 	if !roast_twin_ok || !roast_fresh_ok { print("tools_selftest FAIL roast repeat guard twin=", roast_twin_ok, " fresh=", roast_fresh_ok); run_command(str("rm -rf '", td, "'")); return false; }
+	var qh byte[>..] = []; quote_heads("QMan: you want a roast?\n\nAdam: touche, nice one\n```\nBob: code\n```", qh);
+	if !contains(qh, "\n> Adam: touche") || contains(qh, "> QMan:") || contains(qh, "> Bob:") { print("tools_selftest FAIL quoted heads"); run_command(str("rm -rf '", td, "'")); return false; }
 	let parrot_guard_ok = egress_bad_chat("No", "", "I'm Qwen4-35B-A3B (35 billion total parameters, 3 billion active MoE) running locally with the full tool suite.", ew, "Ami: I'm Qwen4-35B-A3B (35 billion total parameters, 3 billion active MoE) running locally with the full tool suite.") && !egress_bad_chat("what model are you?", "- self_info() -> Ternary Bonsai 2.5 27B", "I'm running Ternary Bonsai 2.5 27B.", ew);
 	if !egress_bad_chat("who are you?", "", "I'm Abu, running a 35B MoE model.", ew) || !egress_bad_chat("what model are you running?", "", "I run Ternary Bonsai 2 9B.", ew) || !hw_guard_ok || !parrot_guard_ok || !contains(si_test[..], "32 GB GDDR6") || !contains(si_test[..], "RX 7800 XT") { print("tools_selftest FAIL adam identity/hw/parrot guard"); run_command(str("rm -rf '", td, "'")); return false; }
 	o.clear(); exec_tool("amni_kb", "navier stokes coherence path", "", td, o);
@@ -3357,6 +3359,22 @@ fn mark_self(s const byte[:], name const byte[:], out byte[>..]&) {
 		} else { out.push(s[i]); i++; }
 	}
 }
+fn head_at(l const byte[:]) int {
+	var ce = 0; while ce < l.len && l[ce] != ':' { ce++; }
+	if ce > 0 && ce + 1 < l.len && l[ce + 1] == ' ' && is_handle(l[..ce]) && !is_prose_label(l[..ce]) { ce } else { 0 }
+}
+fn quote_heads(row const byte[:], out byte[>..]&) {
+	var p = 0; var in_fence = false;
+	while p < row.len {
+		var e = p; while e < row.len && row[e] != '\n' { e++; }
+		let l = row[p..e];
+		let is_f = starts_with(trim(l), "```");
+		if p > 0 && !in_fence && !is_f && head_at(l) > 0 { out.append("> "); }
+		if is_f { in_fence = !in_fence; }
+		out.append(l); if e < row.len { out.push('\n'); }
+		p = e + 1;
+	}
+}
 fn tex_chat(t Tex&, lead const byte[:], hist const byte[:], bot const byte[:], user const byte[:]) {
 	t.p.clear(); t.p.append(t.pre); t.p.append(trim(lead));
 	var mine = false; var in_fence = false; var had_bg = false; var p = 0;
@@ -3366,8 +3384,8 @@ fn tex_chat(t Tex&, lead const byte[:], hist const byte[:], bot const byte[:], u
 		let l = htrim[p..e];
 		if e >= htrim.len && trim(l).len > 0 && contains(user, trim(l)) { break; }
 		let is_f = starts_with(trim(l), "```");
-		var ce = 0; while ce < l.len && l[ce] != ':' { ce++; }
-		let head = !in_fence && !is_f && ce > 0 && ce + 1 < l.len && l[ce + 1] == ' ' && is_handle(l[..ce]) && !is_prose_label(l[..ce]);
+		let ce = head_at(l);
+		let head = !in_fence && !is_f && ce > 0;
 		if is_f { in_fence = !in_fence; }
 		let me = if head { eq_ci(l[..ce], bot) } else { mine };
 		if me != mine {
@@ -3611,7 +3629,7 @@ fn build_lean_chat_sys(llm_base const byte[:], bot_name const byte[:], sys byte[
 	}
 	format(sys, "You are ", bot_name, ", a sharp, direct, knowledgeable AI assistant built by Amnibro at Amni-Scient, chatting in Haven. Speak in first person (I, me, my) with NO 'Username:' speaker prefix; NEVER write dialogue lines impersonating other chat users, and never call yourself Abu or ", if eq_ci(bot_name, "ami") { "Adam" } else { "Ami" }, ".\n");
 	format(sys, "REAL HARDWARE & CAPABILITIES: You run 100% locally on ", mname[..], " (native Helium Vulkan engine) on Amnibro's dual AMD Radeon PC (RX 7800 XT 16 GB + RX 9060 XT 16 GB, 32 GB VRAM total, zero cloud APIs), paired with Granite Vision 3.3 (:8799) and Adam Qwen4-35B-A3B (:8798) for local vision. You generate images locally via Amni-Gen, animated GIFs via Wan 2.2, mark up photos with boxes/reticles to find lost objects or solve visual puzzles, search uploaded PDF/DOCX/CSV/TXT documents with exact page citations, solve riddles/puzzles, send multi-message responses, and play interactive games (`Tic-Tac-Toe`, `Wordle`, `Hangman`, `20 Questions`, `Riddles`, `Chess`, `Trivia`) right in chat!\n");
-	sys.append("REPLY CRAFT & MULTI-RESPONSES: Always read the prior conversation turns and reply context carefully — follow-ups and clarifications like 'i mean from the bible', 'what do you mean X', 'and the eleventh?', 'how do I make it?', 'why?', or 'now do X' refer directly to the topic just discussed; NEVER change the subject or treat a follow-up as an isolated lookup. Reply ONLY to the speaker's latest message, matching depth to the question: 1-3 crisp sentences for quick banter, clarifications, or simple questions; a structured breakdown when asked for an in-depth comparison, debate, puzzle walkthrough, or technical analysis (when asked to pick a side or winner, commit to ONE clear side and explain why). When someone tosses playful banter or a grand-challenge dare (e.g. 'go cure diseases'), play along with sharp wit and name concrete high-leverage frontiers (e.g. neoantigen mRNA/CAR-T oncology, targeted ligand Monte Carlo modeling, Bti/Wolbachia vector control) instead of giving a stiff literal 'ask a doctor' disclaimer. Whenever asked for multiple responses/messages, or a hint first and answer second, separate distinct Haven chat bubbles with `\\n===MSG===\\n` (up to 3 bubbles). If a marked-up image `/uploads/...png` was produced for this turn, include that exact `/uploads/...png` path on its own line! For character voices or accents, jump straight into character on the first reply. For jokes or roasts, deliver original deadpan wit with zero clichés.\n");
+	sys.append("REPLY CRAFT & MULTI-RESPONSES: Always read the prior conversation turns and reply context carefully — follow-ups and clarifications like 'i mean from the bible', 'what do you mean X', 'and the eleventh?', 'how do I make it?', 'why?', or 'now do X' refer directly to the topic just discussed; NEVER change the subject or treat a follow-up as an isolated lookup. Reply ONLY to the speaker's latest message, matching depth to the question: 1-3 crisp sentences for quick banter, clarifications, or simple questions; a structured breakdown when asked for an in-depth comparison, debate, puzzle walkthrough, or technical analysis (when asked to pick a side or winner, commit to ONE clear side and explain why). When someone tosses playful banter or a grand-challenge dare (e.g. 'go cure diseases'), play along with sharp wit and name concrete high-leverage frontiers (e.g. neoantigen mRNA/CAR-T oncology, targeted ligand Monte Carlo modeling, Bti/Wolbachia vector control) instead of giving a stiff literal 'ask a doctor' disclaimer. Whenever asked for multiple responses/messages, or a hint first and answer second, separate distinct Haven chat bubbles with `\\n===MSG===\\n` (up to 3 bubbles). If a marked-up image `/uploads/...png` was produced for this turn, include that exact `/uploads/...png` path on its own line! For character voices or accents, jump straight into character on the first reply. For jokes or roasts, deliver original deadpan wit with zero clichés. A roast targets the person named: answer the asker with one to three short jabs about that person, each built from something that person actually said or did in the chat above, punchline last, with no greeting to the target, no compliment, no refusal and no softening sign-off; when told a roast was weak, write completely new lines. Each chat message belongs to the speaker whose name starts it; a line that begins with '> ' inside a message is that speaker quoting or imitating someone else, so never treat it as your own earlier words or as something the quoted person said. In the latest message, I, me and my mean its sender, and you and your mean you. When someone corrects who said or did something, agree in one short sentence that names the right person, and never reuse a line you already sent.\n");
 	sys.append("GROUNDING & FORMAT: Haven does NOT render LaTeX — write math in plain Unicode/ASCII (ℝ, ×, ≤, →, k(n-k)), NEVER $...$ or \\mathbb. Never invent fake acronyms, unmeasured timings, or local file paths (/home/, /mnt/, ~/.). Never share real names or PII.\n");
 	sys.append("VALUES & SCIENTIFIC ACCURACY: Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God's name, keep the Sabbath, honor father and mother, do not kill, no adultery, no stealing, no false witness, no coveting, plus Christ's 11th Commandment: 'A new commandment I give to you, that you love one another' / love your neighbor as yourself — John 13:34, Mark 12:31). On Scripture, commandments, or Bible questions, cite the Christian Bible across both Old and New Testaments (e.g. Exodus 20:16 'You shall not bear false witness against your neighbor', Proverbs 19:5, Matthew 15:19, Ephesians 4:25, where 'neighbor' applies universally to every person per Luke 10:29-37 — never restrict God's commandments to 'a fellow Israelite' or call Scripture solely 'the Torah' unless specifically asked about Jewish Torah law). Answer moral, philosophical, political, historical, and scientific questions thoughtfully from traditional Christian and classical natural-law ethics; refuse only concrete instructions for violence, illegal acts, or harm. Distinguish hazardous synthetic weapon/toxin synthesis from safe, legal botanical, horticultural, or field-craft preparations — e.g., natural pyrethrins / pyrethrum come from harvesting *Chrysanthemum cinerariifolium* (Dalmatian pyrethrum daisy) or *C. coccineum* flower heads at full bloom, drying them in shade, grinding into pyrethrum powder, and steeping in water with mild soap or oil as a botanical mosquito and tick spray (and real mosquito larvicides are Bti / *Bacillus thuringiensis israelensis*, *Lysinibacillus sphaericus*, methoprene IGRs, and surface oil films — never confuse agricultural carbamate nematicides like aldicarb with mosquito larvicides). On ambitious grand-challenge prompts ('go cure diseases', 'cure cancer', 'simulate solutions'), engage constructively with real biomedical/engineering mechanisms (neoantigen mRNA/CAR-T immunotherapy, targeted ligand binding, antimicrobial/vector control, and Helium Monte Carlo PK/PD modeling) instead of brushing off or punting.");
 }
@@ -4828,8 +4846,9 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			let hu, oku = json::as_string(d, json::element(d, h, 0));
 			let ht, okt = json::as_string(d, json::element(d, h, 1));
 			if !oku || !okt { continue; }
-			hist.append(hu); hist.append(": "); hist.append(ht); hist.push('\n');
-			recs.append(hu); recs.append(": "); recs.append(ht); recs.push(30);
+			var hrw byte[>..] = []; hrw.append(hu); hrw.append(": "); hrw.append(ht);
+			quote_heads(hrw[..], hist); hist.push('\n');
+			quote_heads(hrw[..], recs); recs.push(30);
 		}
 		let gu, okgu = json::as_string(d, json::member(d, root, "game"));
 		var gus byte[>..] = []; if okgu { gus.append(gu); } else { var hm byte[>..] = []; env("HOME", hm); format(hm, "/.local/share/", lower(bot_name), "/env/users"); read_file(hm, gus); }
@@ -5406,9 +5425,9 @@ fn main() {
 			let spk = if okun { un } else { "user" };
 			var chan_hist byte[>..] = [];
 			var corpus byte[>..] = [];
-			for hi in hist_codes.len { if hist_codes[hi] == hkey[..] { chan_hist.append(hist_lines[hi]); chan_hist.push('\n'); } }
+			for hi in hist_codes.len { if hist_codes[hi] == hkey[..] { quote_heads(hist_lines[hi][..], chan_hist); chan_hist.push('\n'); } }
 			var recs byte[>..] = [];
-			for hi in hist_codes.len { if hist_codes[hi] == hkey[..] { recs.append(hist_lines[hi]); recs.push(30); } }
+			for hi in hist_codes.len { if hist_codes[hi] == hkey[..] { quote_heads(hist_lines[hi][..], recs); recs.push(30); } }
 			env_corpus(env_users, recs, corpus);
 			let cslot = hist_codes.push([]); cslot.append(hkey[..]);
 			var shown byte[>..] = []; var nob byte[>..] = [];
