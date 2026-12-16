@@ -1,0 +1,388 @@
+import os;
+import math;
+import ffi;
+import bonsai_gguf;
+import amem.sphere;
+extern "libc.so.6" {
+	fn c_pread(fd i32, buf uint, count uint, off int) int = "pread";
+	fn c_fadvise(fd i32, off int, len int, adv i32) i32 = "posix_fadvise";
+}
+struct MoeTensor {
+	shard int = 0,
+	layer int = 0,
+	kind int = 0,
+	n_exp int = 1,
+	file_off uint = 0,
+	nbytes uint = 0,
+	exp_bytes uint = 0
+}
+struct ShardCtx {
+	g bonsai_gguf::GgufFile = bonsai_gguf::GgufFile {},
+	ok bool = false
+}
+fn parse_layer_num(name const byte[:]) int {
+	if !starts_with(name, "blk.") { return -1; }
+	var i = 4;
+	var v = 0;
+	var got = false;
+	while i < name.len && name[i] >= '0' && name[i] <= '9' { v = v * 10 + ((name[i] - '0') as int); got = true; i++; }
+	if got { v } else { -1 }
+}
+fn moe_kind(name const byte[:]) int {
+	if contains(name, "ffn_gate_exps.weight") { 0 }
+	else if contains(name, "ffn_up_exps.weight") { 1 }
+	else if contains(name, "ffn_down_exps.weight") { 2 }
+	else if contains(name, "ffn_gate_up_exps.weight") { 3 }
+	else { -1 }
+}
+fn index_shards(dir const byte[:], pfx const byte[:], n_shards int, shards ShardCtx[>..]&, moes MoeTensor[>..]&) uint {
+	shards.clear();
+	moes.clear();
+	var total_moe uint = 0;
+	for si in n_shards {
+		let sc .= shards.push(ShardCtx {});
+		let path = str(dir, "/", pfx, "-0000", si + 1, "-of-00005.gguf");
+		let ok = bonsai_gguf::open_gguf(path, sc.g, false);
+		sc.ok = ok;
+		if !sc.ok { continue; }
+		let nt = sc.g.tensors.len;
+		var offs uint[>..] = [];
+		for ti in nt { offs.push(sc.g.tensors[ti].off); }
+		sort(offs);
+		let data_sz = if sc.g.size > sc.g.data_off { sc.g.size - sc.g.data_off } else { 0 };
+		for ti in nt {
+			let t = sc.g.tensors[ti];
+			let kd = moe_kind(t.name[..]);
+			if kd < 0 { continue; }
+			let ly = parse_layer_num(t.name[..]);
+			if ly < 0 { continue; }
+			var nxt = data_sz;
+			var lo = 0;
+			var hi = offs.len;
+			while lo < hi {
+				let mid = (lo + hi) / 2;
+				if offs[mid] <= t.off { lo = mid + 1; } else { hi = mid; }
+			}
+			if lo < offs.len { nxt = offs[lo]; }
+			let nb = if nxt > t.off { nxt - t.off } else { t.nbytes };
+			let ne = if t.ne2 > 1 { t.ne2 } else if t.ne1 > 1 { t.ne1 } else { 1 };
+			let eb = if ne > 0 { nb / (ne as uint) } else { nb };
+			moes.push(MoeTensor { shard: si, layer: ly, kind: kd, n_exp: ne, file_off: sc.g.data_off + t.off, nbytes: nb, exp_bytes: eb });
+			total_moe += nb;
+		}
+	}
+	total_moe
+}
+fn expert_s2(layer int, eid int, n_exp int, ex f32&, ey f32&, ez f32&) {
+	let idx = (layer * n_exp + eid) as real;
+	let tot = (40 * n_exp) as real;
+	let z = 1.0 - (2.0 * (idx + 0.5)) / tot;
+	let r = sqrt(max(0.0, 1.0 - z * z));
+	let phi = 2.399963229728753 * idx;
+	ex = (r * cos(phi)) as f32;
+	ey = (r * sin(phi)) as f32;
+	ez = z as f32;
+}
+fn prompt_s2(text const byte[:], cx f32&, cy f32&, cz f32&) int {
+	var sx = 0.0; var sy = 0.0; var sz = 0.0; var hits = 0;
+	let has_sp = sphere::load();
+	if has_sp {
+		var w byte[>..] = [];
+		for c in text {
+			let lo = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+			let up = c >= 'A' && c <= 'Z';
+			if lo || up {
+				w.push(if up { c + 32 } else { c });
+			} else if w.len > 0 {
+				let nd = sphere::node_of(w[..]);
+				if nd >= 0 {
+					sx += sphere::px[nd] as real; sy += sphere::py[nd] as real; sz += sphere::pz[nd] as real; hits++;
+				}
+				w.clear();
+			}
+		}
+		if w.len > 0 {
+			let nd = sphere::node_of(w[..]);
+			if nd >= 0 { sx += sphere::px[nd] as real; sy += sphere::py[nd] as real; sz += sphere::pz[nd] as real; hits++; }
+		}
+	}
+	if hits == 0 {
+		var h uint = 88172745473325252;
+		for c in text { h = (h ^ (c as uint)) * 1099511628211; }
+		let u = ((h & 0xFFFFF) as real) / 1048575.0;
+		let v = (((h >> 20) & 0xFFFFF) as real) / 1048575.0;
+		let z = 1.0 - 2.0 * u;
+		let r = sqrt(max(0.0, 1.0 - z * z));
+		let a = TAU * v;
+		sx = r * cos(a); sy = r * sin(a); sz = z;
+	}
+	let nrm = sqrt(sx * sx + sy * sy + sz * sz);
+	let inv = if nrm > 0.000001 { 1.0 / nrm } else { 1.0 };
+	cx = (sx * inv) as f32; cy = (sy * inv) as f32; cz = (sz * inv) as f32;
+	hits
+}
+fn topk_sphere_experts(layer int, n_exp int, cx f32, cy f32, cz f32, k int, out int[>..]&) {
+	out.clear();
+	var scores f32[>..] = [];
+	for e in n_exp {
+		var ex f32 = 0.0; var ey f32 = 0.0; var ez f32 = 0.0;
+		expert_s2(layer, e, n_exp, ex, ey, ez);
+		scores.push(cx * ex + cy * ey + cz * ez);
+	}
+	var used bool[>..] = [];
+	used.resize(n_exp, false);
+	let kk = if k < n_exp { k } else { n_exp };
+	for _ in kk {
+		var bi = -1; var bs f32 = -9.0;
+		for e in n_exp {
+			if !used[e] && scores[e] > bs { bs = scores[e]; bi = e; }
+		}
+		if bi >= 0 { used[bi] = true; out.push(bi); }
+	}
+}
+fn prefetch_prompt(shards ShardCtx[>..]&, moes const MoeTensor[:], text const byte[:], k int, adv_bytes uint&) int {
+	var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
+	let hits = prompt_s2(text, cx, cy, cz);
+	adv_bytes = 0;
+	var cur_ly = -1;
+	var topk int[>..] = [];
+	for mi in moes.len {
+		let m = moes[mi];
+		if !shards[m.shard].ok { continue; }
+		if m.layer != cur_ly {
+			cur_ly = m.layer;
+			topk_sphere_experts(m.layer, m.n_exp, cx, cy, cz, k, topk);
+		}
+		let fd = shards[m.shard].g.fd;
+		for ei in topk {
+			let off = m.file_off + (ei as uint) * m.exp_bytes;
+			let _ = c_fadvise(fd, off as int, m.exp_bytes as int, 3);
+			adv_bytes += m.exp_bytes;
+		}
+	}
+	hits
+}
+fn drop_shards_cache(shards ShardCtx[>..]&, moes const MoeTensor[:]) {
+	for mi in moes.len {
+		let m = moes[mi];
+		if shards[m.shard].ok { let _ = c_fadvise(shards[m.shard].g.fd, m.file_off as int, m.nbytes as int, 4); }
+	}
+}
+fn sim_cache_compare(moes const MoeTensor[:], vram_mb int, k int) {
+	if moes.len == 0 { return; }
+	let avg_exp_bytes = moes[0].exp_bytes * 3;
+	let cap_slots = ((vram_mb as uint) * 1048576) / (if avg_exp_bytes > 0 { avg_exp_bytes } else { 1048576 });
+	let n_exp = moes[0].n_exp;
+	let prompts = [
+		"write a helium vulkan compute shader for matrix multiply and benchmark throughput",
+		"optimize helium vulkan spirv shader shared memory bank conflicts",
+		"debug helium compiler borrow checker slice lifetime error",
+		"prove convergence of gompertz tumor kinetics ordinary differential equation",
+		"monte carlo hill receptor occupancy ligand binding affinity dissociation constant",
+		"extract botanical pyrethrins from dried chrysanthemum cinerariifolium daisy flowers",
+		"write a helium vulkan compute shader for radix sort prefix sum",
+		"optimize helium vulkan compute pipeline barrier synchronization",
+		"write a helium vulkan compute shader for matrix multiply and benchmark throughput",
+		"debug helium compiler borrow checker slice lifetime error",
+		"optimize helium vulkan spirv shader shared memory bank conflicts",
+		"write a helium vulkan compute shader for radix sort prefix sum"
+	];
+	var lru_k int[>..] = []; var lru_t int[>..] = [];
+	var geo_k int[>..] = []; var geo_x f32[>..] = []; var geo_y f32[>..] = []; var geo_z f32[>..] = [];
+	var lru_hits = 0; var geo_hits = 0; var tot_req = 0; var tick = 0;
+	let sim_layers = 40;
+	for pi in prompts.len {
+		var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
+		let _ = prompt_s2(prompts[pi], cx, cy, cz);
+		var topk int[>..] = [];
+		for ly in sim_layers {
+			topk_sphere_experts(ly, n_exp, cx, cy, cz, k, topk);
+			for ei in topk {
+				let key = ly * 4097 + ei;
+				tot_req++; tick++;
+				var lf = -1;
+				for i in lru_k.len { if lru_k[i] == key { lf = i; break; } }
+				if lf >= 0 { lru_hits++; lru_t[lf] = tick; }
+				else if (lru_k.len as uint) < cap_slots { lru_k.push(key); lru_t.push(tick); }
+				else {
+					var oi = 0; var ot = lru_t[0];
+					for i in lru_k.len { if lru_t[i] < ot { ot = lru_t[i]; oi = i; } }
+					lru_k[oi] = key; lru_t[oi] = tick;
+				}
+				var gf = -1;
+				for i in geo_k.len { if geo_k[i] == key { gf = i; break; } }
+				if gf >= 0 { geo_hits++; }
+				else {
+					var ex f32 = 0.0; var ey f32 = 0.0; var ez f32 = 0.0;
+					expert_s2(ly, ei, n_exp, ex, ey, ez);
+					if (geo_k.len as uint) < cap_slots {
+						geo_k.push(key); geo_x.push(ex); geo_y.push(ey); geo_z.push(ez);
+					} else {
+						var wi = 0; var wd f32 = 9.0;
+						for i in geo_k.len {
+							let d = cx * geo_x[i] + cy * geo_y[i] + cz * geo_z[i];
+							if d < wd { wd = d; wi = i; }
+						}
+						geo_k[wi] = key; geo_x[wi] = ex; geo_y[wi] = ey; geo_z[wi] = ez;
+					}
+				}
+			}
+		}
+	}
+	let lru_pct = (lru_hits as real) * 100.0 / (tot_req as real);
+	let geo_pct = (geo_hits as real) * 100.0 / (tot_req as real);
+	print("CACHE_SIM budget_mib=", vram_mb, " slots=", cap_slots, " reqs=", tot_req, " lru_hit_pct=", lru_pct, " sphere_geo_hit_pct=", geo_pct);
+}
+struct IoJob { fd i32 = -1, off int = 0, len int = 0 }
+thread_fn io_worker() {
+	var lb byte[>..] = [];
+	while true {
+		let j = qget<IoJob>();
+		if j.fd < 0 { break; }
+		if lb.len < j.len { lb.resize(j.len, 0); }
+		let n = c_pread(j.fd, ffi::ptr(lb[..]), j.len as uint, j.off);
+		qput(if n > 0 { n } else { 0 });
+	}
+}
+fn run_nvme_bench(shards ShardCtx[>..]&, moes const MoeTensor[:], k int, n_toks int) {
+	var max_eb uint = 0;
+	for m in moes { if m.exp_bytes > max_eb { max_eb = m.exp_bytes; } }
+	let burst_sz = max_eb * (k as uint);
+	var buf byte[>..] = [];
+	buf.resize(burst_sz as int, 0);
+	let bp = ffi::ptr(buf[..]);
+	let lim = if moes.len > 24 { 24 } else { moes.len };
+	drop_shards_cache(shards, moes);
+	var seed uint = 88172745473325252;
+	var rand_bytes uint = 0;
+	let t0 = clock();
+	for _ in n_toks {
+		for mi in lim {
+			let m = moes[mi];
+			let fd = shards[m.shard].g.fd;
+			for _ in k {
+				seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+				let ei = (seed % (m.n_exp as uint)) as uint;
+				let off = m.file_off + ei * m.exp_bytes;
+				let n = c_pread(fd, bp, m.exp_bytes, off as int);
+				if n > 0 { rand_bytes += n as uint; }
+			}
+		}
+	}
+	let dt_rand = clock() - t0;
+	drop_shards_cache(shards, moes);
+	var seq_bytes uint = 0;
+	let t1 = clock();
+	for ti in n_toks {
+		for mi in lim {
+			let m = moes[mi];
+			let fd = shards[m.shard].g.fd;
+			let base_e = ((ti * k) % (if m.n_exp > k { m.n_exp - k } else { 1 })) as uint;
+			let rlen = m.exp_bytes * (k as uint);
+			let off = m.file_off + base_e * m.exp_bytes;
+			let n = c_pread(fd, bp, rlen, off as int);
+			if n > 0 { seq_bytes += n as uint; }
+		}
+	}
+	let dt_seq = clock() - t1;
+	drop_shards_cache(shards, moes);
+	var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
+	let _ = prompt_s2("write a helium vulkan compute shader for matrix multiply", cx, cy, cz);
+	var adv_bytes uint = 0;
+	let t2 = clock();
+	var topk int[>..] = [];
+	for mi in lim {
+		let m = moes[mi];
+		if mi + 4 < lim {
+			let mf = moes[mi + 4];
+			topk_sphere_experts(mf.layer, mf.n_exp, cx, cy, cz, k, topk);
+			for ei in topk {
+				let foff = mf.file_off + (ei as uint) * mf.exp_bytes;
+				let _ = c_fadvise(shards[mf.shard].g.fd, foff as int, mf.exp_bytes as int, 3);
+			}
+		}
+		topk_sphere_experts(m.layer, m.n_exp, cx, cy, cz, k, topk);
+		let fd = shards[m.shard].g.fd;
+		for ei in topk {
+			let off = m.file_off + (ei as uint) * m.exp_bytes;
+			let n = c_pread(fd, bp, m.exp_bytes, off as int);
+			if n > 0 { adv_bytes += n as uint; }
+		}
+	}
+	let dt_adv = clock() - t2;
+	drop_shards_cache(shards, moes);
+	var tids int[>..] = [];
+	for _ in 8 { tids.push(thread_spawn(io_worker)); }
+	var par_bytes uint = 0;
+	let t3 = clock();
+	var jobs = 0;
+	for ti in n_toks {
+		for mi in lim {
+			let m = moes[mi];
+			let fd = shards[m.shard].g.fd;
+			let base_e = ((ti * k) % (if m.n_exp > k { m.n_exp - k } else { 1 })) as uint;
+			let rlen = m.exp_bytes * (k as uint);
+			let off = m.file_off + base_e * m.exp_bytes;
+			qput(IoJob { fd: fd, off: off as int, len: rlen as int });
+			jobs++;
+		}
+	}
+	for _ in jobs { par_bytes += qget<int>() as uint; }
+	for _ in 8 { qput(IoJob { fd: -1, off: 0, len: 0 }); }
+	for tid in tids { thread_wait(tid); }
+	let dt_par = clock() - t3;
+	let gb_rand = (rand_bytes as real) / 1000000000.0;
+	let gb_seq = (seq_bytes as real) / 1000000000.0;
+	let gb_adv = (adv_bytes as real) / 1000000000.0;
+	let gb_par = (par_bytes as real) / 1000000000.0;
+	print("NVME_BENCH_RANDOM bytes_gb=", gb_rand, " secs=", dt_rand, " bw_gb_s=", gb_rand / max(dt_rand, 0.0001));
+	print("NVME_BENCH_S2_BURST bytes_gb=", gb_seq, " secs=", dt_seq, " bw_gb_s=", gb_seq / max(dt_seq, 0.0001), " speedup_x=", (gb_seq / max(dt_seq, 0.0001)) / max(gb_rand / max(dt_rand, 0.0001), 0.0001));
+	print("NVME_BENCH_S2_LOOKAHEAD bytes_gb=", gb_adv, " secs=", dt_adv, " bw_gb_s=", gb_adv / max(dt_adv, 0.0001), " speedup_x=", (gb_adv / max(dt_adv, 0.0001)) / max(gb_rand / max(dt_rand, 0.0001), 0.0001));
+	print("NVME_BENCH_S2_PAR_QD8 bytes_gb=", gb_par, " secs=", dt_par, " bw_gb_s=", gb_par / max(dt_par, 0.0001), " speedup_x=", (gb_par / max(dt_par, 0.0001)) / max(gb_rand / max(dt_rand, 0.0001), 0.0001));
+}
+fn main() {
+	let av = args();
+	var mode byte[>..] = [];
+	var prompt byte[>..] = [];
+	var dir byte[>..] = [];
+	var hm byte[>..] = [];
+	let _ = env("HOME", hm);
+	format(dir, hm[..], "/ai/models/deepseek-v41-flash");
+	for x, i in av {
+		if i == 1 { mode.append(x); }
+		else if i == 2 { prompt.append(x); }
+	}
+	if mode.len == 0 { mode.append("--bench"); }
+	if mode[..] == "--selftest" {
+		var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
+		let h = prompt_s2("vulkan compute shader helium", cx, cy, cz);
+		var tk int[>..] = [];
+		topk_sphere_experts(0, 128, cx, cy, cz, 8, tk);
+		let ok = tk.len == 8 && parse_layer_num("blk.17.ffn_gate_exps.weight") == 17 && moe_kind("blk.17.ffn_down_exps.weight") == 2;
+		print("sphere_moe_prefetch selftest: ok=", ok, " sphere_hits=", h, " topk=", tk.len);
+		if !ok { exit(1); }
+		return;
+	}
+	var shards ShardCtx[>..] = [];
+	var moes MoeTensor[>..] = [];
+	let t_idx = clock();
+	let tot = index_shards(dir[..], "DeepSeek-V4.1-Flash-1214-UD-IQ1_S", 4, shards, moes);
+	let dt_idx = (clock() - t_idx) * 1000.0;
+	var max_ly = 0;
+	for m in moes { if m.layer > max_ly { max_ly = m.layer; } }
+	print("INDEXED shards=4 moe_tensors=", moes.len, " layers=", max_ly + 1, " total_moe_gb=", (tot as real) / 1000000000.0, " ms=", dt_idx);
+	if moes.len > 0 {
+		print("SAMPLE_TENSOR shard=", moes[0].shard + 1, " layer=", moes[0].layer, " kind=", moes[0].kind, " n_exp=", moes[0].n_exp, " tensor_mib=", (moes[0].nbytes as real) / 1048576.0, " exp_kib=", (moes[0].exp_bytes as real) / 1024.0);
+	}
+	if mode[..] == "--inspect" { return; }
+	if mode[..] == "--prefetch" {
+		let p = if prompt.len > 0 { prompt[..] } else { "write a helium vulkan compute shader" };
+		var ab uint = 0;
+		let t_p = clock();
+		let hits = prefetch_prompt(shards, moes[..], p, 8, ab);
+		print("PREFETCH sphere_hits=", hits, " advised_mib=", (ab as real) / 1048576.0, " ms=", (clock() - t_p) * 1000.0);
+		return;
+	}
+	sim_cache_compare(moes[..], 5500, 8);
+	run_nvme_bench(shards, moes[..], 8, 3);
+}
