@@ -1,24 +1,12 @@
 # Adam
 
-**Texture-native, GF(17)-lossless, self-improving local AI assistant.** Runs in 4 GB VRAM. Drop-in Ollama + OpenAI replacement. Fully offline — no API keys, no telemetry.
+Run Adam on your own GPU and connect it to an Ollama or OpenAI client. The local setup uses 4 GB of VRAM.
 
 <p align="center">
   <img src="docs/architecture.svg" alt="Adam vs Traditional LLM architecture comparison" width="100%">
 </p>
 
-| | Traditional LLM | Adam |
-|---|---|---|
-| Weights | `.safetensors` float16 | `.ptex` GF(17) RGBA pixel atlas |
-| Compression | INT8/FP8 lossy | GF(17) lossless (cosine=1.0 roundtrip) |
-| Memory | Full VRAM load (7B = 14 GB) | Progressive tier-stream from NVMe (4 GB) |
-| Compute | GEMM (matmul) | TMU lookups (GPU texture hardware) |
-| Safety | Keyword filter | 5 immutable laws + semantic intent screen + write-protected source |
-| Code output | One-shot generation | CoT → exec → self-test → perturb → promote |
-| Corrections | Forgotten next turn | Closed-loop: verified, suppressed forever, recalled instantly — **never wrong twice** |
-| Cross-query memory | None | Permanent PTEX lesson bank (instant tier0 recall on repeat) |
-| Self-improvement | Frozen at training cut-off | 24/7 learning loop crawls + self-verifies + teaches through the same spine |
-
----
+Adam stores model weights in a `.ptex` atlas and streams them from NVMe. It keeps a local record of corrections and tested solutions.
 
 ## Quick start
 
@@ -51,6 +39,9 @@ AMNI_BUDGET_MB=11000 python scripts/amni_serve.py --bake <palette_bake_dir> --po
 
 ---
 
+<details>
+<summary>Model files and distillation tests</summary>
+
 ## What's in this repo
 
 The complete source for a working Adam install (CC BY-NC 4.0).
@@ -67,7 +58,7 @@ The complete source for a working Adam install (CC BY-NC 4.0).
 - **`scripts/amni_serve.py`** — server entry point with `--seed --cors --port` flags
 - **`scripts/lane_a_fpa_distill_v0.py`** — Lane A one-Linear distill proof (Qwen3.5-4B L15 `up_proj`)
 
-### Lane A FPA distill v0 (not Done)
+### Lane A distillation test
 
 One-Linear proof only. Teacher stays dense (GDN / `linear_attn` untouched). Student replaces **only** `model.language_model.layers.15.mlp.up_proj` with `FpaLinear` from the one-tensor probe bake. Forward is `U@(Vᵀx)+pq+sparse` — never a dense `W`. After 5k steps, KL must beat freeze-init by more than ±5% noise or the run is **FAIL**.
 
@@ -89,6 +80,8 @@ Writes `kl_curve.jsonl`, `kl_curve.csv`, `summary.json` under `--out`. Trainable
 
 ---
 
+</details>
+
 ## Use it as an Ollama / OpenAI drop-in
 
 If you already use **Open WebUI**, **Continue.dev**, **Cursor**, **Cline**, **Aider**, or any client that speaks Ollama's or OpenAI's API, Adam slots in unchanged:
@@ -101,19 +94,13 @@ Point your client at `http://127.0.0.1:11434`. Adam exposes Ollama-shape `/api/*
 
 ---
 
-## What makes Adam different
+## How Adam handles a request
 
-**1. Closed-loop memory — never wrong twice.** When you correct Adam, the correction is *structural*, not a hint. The MemoryBus verifies every fact before storing it (verify-after-write), adds a corrected-away answer to a permanent anti-pattern set so it can never be returned again on any recall tier, and grounds future replies in the right answer — even when you ask a reworded question. A mistake fixed once is suppressed forever, locally and across the federation boundary.
-
-**2. Sandbox-validated, self-improving code.** Adam doesn't just write Python — it runs the code in a subprocess sandbox, runs your test asserts, and if any fail it kicks into a trial-and-error loop (SMALL → MEDIUM → LARGE perturbations) until tests pass. Verified solutions get promoted into the lesson bank, so the next ask returns instantly. Code that ships has been *proven* to run.
-
-**3. Verify before answering.** Beyond code, math questions answer by self-consistency (sample-and-vote majority) rather than a single greedy guess — the verify→correct loop is the default for verifiable tasks, the one lever proven to lift correctness without a bigger model.
-
-**4. Self-improving lesson bank.** Every test-passing answer persists into a PTEX semantic LUT + exact-recall ATEX tier. Ask the same thing again and Adam returns the cached answer instantly (tier0, ~0 tokens). A 24/7 learning daemon crawls, self-verifies, and teaches Adam through the same disciplined spine — it gets better the more it (and you) use it.
-
-**5. Multi-layer safety, structural not bolted-on.** Three stacked screens run before any LLM call (lexical regex, GF(17) hash patterns, semantic embedding screening). The 5 immutable Asimov laws are baked into the weights; the law + security-core source files are **write-protected** at the skill layer with sha256 tamper-detection; loaded lesson banks are audited for PII/injection/dangerous-code before they can seed the live store. See [`docs/SECURITY.md`](docs/SECURITY.md).
-
-**6. Local. Always.** No API keys. No telemetry. No data leaves your machine. Your conversations live in `experiences/conversations/` on your disk. Delete them anytime. `.env` and secret files are deny-listed from every file skill.
+- **Corrections.** MemoryBus checks each write and stores the corrected answer for future searches.
+- **Code.** Adam runs your tests in a separate process and retries failed cases. Passing solutions go into the lesson bank.
+- **Math.** Adam samples several answers and compares them.
+- **Storage.** Conversations live in `experiences/conversations/`. You can delete them there.
+- **Checks.** Adam screens requests and reviews imported lesson banks. See [security controls](docs/SECURITY.md).
 
 ---
 
