@@ -1,6 +1,8 @@
 import os;
 import math;
 import ffi;
+import net.sock;
+import net.http;
 import bonsai_gguf;
 import amem.sphere;
 extern "libc.so.6" {
@@ -340,10 +342,98 @@ fn run_nvme_bench(shards ShardCtx[>..]&, moes const MoeTensor[:], k int, n_toks 
 	print("NVME_BENCH_S2_LOOKAHEAD bytes_gb=", gb_adv, " secs=", dt_adv, " bw_gb_s=", gb_adv / max(dt_adv, 0.0001), " speedup_x=", (gb_adv / max(dt_adv, 0.0001)) / max(gb_rand / max(dt_rand, 0.0001), 0.0001));
 	print("NVME_BENCH_S2_PAR_QD8 bytes_gb=", gb_par, " secs=", dt_par, " bw_gb_s=", gb_par / max(dt_par, 0.0001), " speedup_x=", (gb_par / max(dt_par, 0.0001)) / max(gb_rand / max(dt_rand, 0.0001), 0.0001));
 }
+fn find_sub_at(hay const byte[:], needle const byte[:]) int {
+	if needle.len == 0 || needle.len > hay.len { return -1; }
+	for i in (hay.len - needle.len + 1) {
+		if hay[i..i + needle.len] == needle { return i; }
+	}
+	-1
+}
+fn parse_clen_hdr(hdr const byte[:]) int {
+	var p = 0;
+	while p < hdr.len {
+		var e = p;
+		while e < hdr.len && hdr[e] != '\n' { e++; }
+		let ln = trim(hdr[p..e]);
+		if ln.len > 15 {
+			var low byte[>..] = []; low.append(ln[..15]); to_lower(low);
+			if starts_with(low[..], "content-length:") {
+				let v, ok = parse_int(trim(ln[15..]));
+				if ok && v >= 0 { return v; }
+			}
+		}
+		p = e + 1;
+	}
+	0
+}
+fn send_all_fd(cfd i32, data const byte[:]) {
+	var sent = 0;
+	while sent < data.len {
+		let n = net::k_send(cfd, ffi::ptr(data[sent..]), (data.len - sent) as uint, 0 as i32);
+		if n <= 0 { break; }
+		sent += n as int;
+	}
+}
+fn serve_proxy(shards ShardCtx[>..]&, moes const MoeTensor[:], lport int, uport int) {
+	let sfd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
+	if sfd < 0 { print("sphere_proxy: socket failed"); exit(1); }
+	var one byte[>..] = [1, 0, 0, 0];
+	net::k_setsockopt(sfd, 1 as i32, 2 as i32, ffi::ptr(one[..]), 4 as u32);
+	var sa byte[>..] = []; sa.resize(16, 0);
+	sa[0] = 2; sa[1] = 0; sa[2] = ((lport >> 8) & 255) as! byte; sa[3] = (lport & 255) as! byte;
+	sa[4] = 127; sa[5] = 0; sa[6] = 0; sa[7] = 1;
+	if net::k_bind(sfd, ffi::ptr(sa[..]), 16 as u32) < 0 { print("sphere_proxy: bind failed on ", lport); exit(1); }
+	if net::k_listen(sfd, 32 as i32) < 0 { print("sphere_proxy: listen failed"); exit(1); }
+	print("sphere_proxy ready on 127.0.0.1:", lport, " -> 127.0.0.1:", uport, " (moes=", moes.len, ")");
+	flush_stdout();
+	var rx byte[>..] = []; rx.resize(16384, 0);
+	while true {
+		let cfd = net::k_accept4(sfd, 0 as uint, 0 as uint, 0 as i32);
+		if cfd < 0 { continue; }
+		var req byte[>..] = [];
+		var hdr_end = -1;
+		var need = 0;
+		while true {
+			let n = net::k_recv(cfd, ffi::ptr(rx[..]), 16384 as uint, 0 as i32);
+			if n <= 0 { break; }
+			req.append(rx[..n]);
+			if hdr_end < 0 {
+				hdr_end = find_sub_at(req[..], "\r\n\r\n");
+				if hdr_end >= 0 { need = parse_clen_hdr(req[..hdr_end]); }
+			}
+			if hdr_end >= 0 && req.len >= hdr_end + 4 + need { break; }
+		}
+		if hdr_end < 0 { net::k_close(cfd); continue; }
+		let rline_e = find_sub_at(req[..hdr_end], "\r\n");
+		let rline = if rline_e >= 0 { req[..rline_e] } else { req[..hdr_end] };
+		let sp1 = find_sub_at(rline, " ");
+		let sp2 = if sp1 > 0 { find_sub_at(rline[sp1 + 1..], " ") } else { -1 };
+		let method = if sp1 > 0 { rline[..sp1] } else { "GET" };
+		let path = if sp1 > 0 && sp2 > 0 { rline[sp1 + 1..sp1 + 1 + sp2] } else { "/health" };
+		let body = if req.len > hdr_end + 4 { req[hdr_end + 4..] } else { "" };
+		if method == "POST" && body.len > 0 && (starts_with(path, "/v1/chat/completions") || starts_with(path, "/completion")) {
+			var ab uint = 0;
+			let tp = clock();
+			let hits = prefetch_prompt(shards, moes, body, 8, ab);
+			print("sphere_proxy prefetch path=", path, " hits=", hits, " mib=", (ab as real) / 1048576.0, " ms=", (clock() - tp) * 1000.0);
+			flush_stdout();
+		}
+		let url = str("http://127.0.0.1:", uport, path);
+		let res = net::http_fetch(method, url, if body.len > 0 { "Content-Type: application/json\r\n" } else { "" }, body, 590000);
+		let code = if res.status > 0 { res.status } else { 502 };
+		let rbody = if res.status > 0 { res.body[..] } else { "{\"error\":\"upstream unavailable\"}" };
+		var resp byte[>..] = [];
+		format(resp, "HTTP/1.1 ", code, " OK\r\nContent-Type: application/json\r\nContent-Length: ", rbody.len, "\r\nConnection: close\r\n\r\n");
+		resp.append(rbody);
+		send_all_fd(cfd, resp[..]);
+		net::k_close(cfd);
+	}
+}
 fn main() {
 	let av = args();
 	var mode byte[>..] = [];
 	var prompt byte[>..] = [];
+	var arg3 byte[>..] = [];
 	var dir byte[>..] = [];
 	var hm byte[>..] = [];
 	let _ = env("HOME", hm);
@@ -351,6 +441,7 @@ fn main() {
 	for x, i in av {
 		if i == 1 { mode.append(x); }
 		else if i == 2 { prompt.append(x); }
+		else if i == 3 { arg3.append(x); }
 	}
 	if mode.len == 0 { mode.append("--bench"); }
 	if mode[..] == "--selftest" {
@@ -358,7 +449,7 @@ fn main() {
 		let h = prompt_s2("vulkan compute shader helium", cx, cy, cz);
 		var tk int[>..] = [];
 		topk_sphere_experts(0, 128, cx, cy, cz, 8, tk);
-		let ok = tk.len == 8 && parse_layer_num("blk.17.ffn_gate_exps.weight") == 17 && moe_kind("blk.17.ffn_down_exps.weight") == 2;
+		let ok = tk.len == 8 && parse_layer_num("blk.17.ffn_gate_exps.weight") == 17 && moe_kind("blk.17.ffn_down_exps.weight") == 2 && parse_clen_hdr("POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 42\r\n") == 42;
 		print("sphere_moe_prefetch selftest: ok=", ok, " sphere_hits=", h, " topk=", tk.len);
 		if !ok { exit(1); }
 		return;
@@ -375,6 +466,12 @@ fn main() {
 		print("SAMPLE_TENSOR shard=", moes[0].shard + 1, " layer=", moes[0].layer, " kind=", moes[0].kind, " n_exp=", moes[0].n_exp, " tensor_mib=", (moes[0].nbytes as real) / 1048576.0, " exp_kib=", (moes[0].exp_bytes as real) / 1024.0);
 	}
 	if mode[..] == "--inspect" { return; }
+	if mode[..] == "--serve" {
+		let lp, okl = parse_int(prompt[..]);
+		let up, oku = parse_int(arg3[..]);
+		serve_proxy(shards, moes[..], if okl && lp > 0 { lp } else { 18817 }, if oku && up > 0 { up } else { 18818 });
+		return;
+	}
 	if mode[..] == "--prefetch" {
 		let p = if prompt.len > 0 { prompt[..] } else { "write a helium vulkan compute shader" };
 		var ab uint = 0;
