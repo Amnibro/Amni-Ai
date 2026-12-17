@@ -9,6 +9,7 @@ extern "libc.so.6" {
 	fn c_pread(fd i32, buf uint, count uint, off int) int = "pread";
 	fn c_fadvise(fd i32, off int, len int, adv i32) i32 = "posix_fadvise";
 }
+let SKETCH_D = 128;
 struct MoeTensor {
 	shard int = 0,
 	layer int = 0,
@@ -18,9 +19,33 @@ struct MoeTensor {
 	nbytes uint = 0,
 	exp_bytes uint = 0
 }
+struct RouterTensor {
+	shard int = 0,
+	layer int = 0,
+	n_embd int = 0,
+	n_exp int = 0,
+	file_off uint = 0
+}
+struct EmbdTensor {
+	shard int = -1,
+	ttype int = 0,
+	n_embd int = 0,
+	n_vocab int = 0,
+	file_off uint = 0
+}
 struct ShardCtx {
 	g bonsai_gguf::GgufFile = bonsai_gguf::GgufFile {},
 	ok bool = false
+}
+struct CalibTable {
+	n_layers int = 0,
+	n_exp int = 0,
+	n_embd int = 0,
+	ready bool = false,
+	s2x f32[>..] = [],
+	s2y f32[>..] = [],
+	s2z f32[>..] = [],
+	sk f32[>..] = []
 }
 fn parse_layer_num(name const byte[:]) int {
 	if !starts_with(name, "blk.") { return -1; }
@@ -37,14 +62,65 @@ fn moe_kind(name const byte[:]) int {
 	else if contains(name, "ffn_gate_up_exps.weight") { 3 }
 	else { -1 }
 }
-fn index_shards(dir const byte[:], pfx const byte[:], n_shards int, shards ShardCtx[>..]&, moes MoeTensor[>..]&) uint {
+fn f16_to_f32(h int) f32 {
+	let s = (h >> 15) & 1;
+	let e = (h >> 10) & 31;
+	let m = h & 1023;
+	var v = 0.0;
+	if e == 0 {
+		v = (m as real) * powi(2.0, -24);
+	} else if e == 31 {
+		v = 0.0;
+	} else {
+		v = (1.0 + (m as real) / 1024.0) * powi(2.0, e - 15);
+	}
+	(if s != 0 { -v } else { v }) as f32
+}
+fn dequant_q6k_row(base uint, row_off uint, n_embd int, out f32[>..]&) {
+	out.clear();
+	out.resize(n_embd, 0.0);
+	let nb = n_embd / 256;
+	for bi in nb {
+		let blk = ffi::bytes(base + row_off + (bi as uint) * 210, 210);
+		let dh = (blk[208] as int) | ((blk[209] as int) << 8);
+		let d = f16_to_f32(dh);
+		let out_base = bi * 256;
+		for half in 2 {
+			let n = half * 128;
+			let qlo = half * 64;
+			let qho = 128 + half * 32;
+			let sco = 192 + half * 8;
+			for l in 32 {
+				let is = l / 16;
+				let ql0 = blk[qlo + l] as int;
+				let ql1 = blk[qlo + l + 32] as int;
+				let qh = blk[qho + l] as int;
+				let q1 = ((ql0 & 15) | ((qh & 3) << 4)) - 32;
+				let q2 = ((ql1 & 15) | (((qh >> 2) & 3) << 4)) - 32;
+				let q3 = ((ql0 >> 4) | (((qh >> 4) & 3) << 4)) - 32;
+				let q4 = ((ql1 >> 4) | (((qh >> 6) & 3) << 4)) - 32;
+				let s0 = (blk[sco + is] as! i8) as f32;
+				let s2 = (blk[sco + is + 2] as! i8) as f32;
+				let s4 = (blk[sco + is + 4] as! i8) as f32;
+				let s6 = (blk[sco + is + 6] as! i8) as f32;
+				out[out_base + n + l] = d * s0 * (q1 as f32);
+				out[out_base + n + l + 32] = d * s2 * (q2 as f32);
+				out[out_base + n + l + 64] = d * s4 * (q3 as f32);
+				out[out_base + n + l + 96] = d * s6 * (q4 as f32);
+			}
+		}
+	}
+}
+fn index_shards(dir const byte[:], pfx const byte[:], n_shards int, shards ShardCtx[>..]&, moes MoeTensor[>..]&, routers RouterTensor[>..]&, embd EmbdTensor&) uint {
 	shards.clear();
 	moes.clear();
+	routers.clear();
+	embd = EmbdTensor {};
 	var total_moe uint = 0;
 	for si in n_shards {
 		let sc .= shards.push(ShardCtx {});
 		let path = str(dir, "/", pfx, "-0000", si + 1, "-of-00005.gguf");
-		let ok = bonsai_gguf::open_gguf(path, sc.g, false);
+		let ok = bonsai_gguf::open_gguf(path, sc.g, si == 0);
 		sc.ok = ok;
 		if !sc.ok { continue; }
 		let nt = sc.g.tensors.len;
@@ -54,6 +130,15 @@ fn index_shards(dir const byte[:], pfx const byte[:], n_shards int, shards Shard
 		let data_sz = if sc.g.size > sc.g.data_off { sc.g.size - sc.g.data_off } else { 0 };
 		for ti in nt {
 			let t = sc.g.tensors[ti];
+			if t.name[..] == "token_embd.weight" {
+				embd = EmbdTensor { shard: si, ttype: t.ttype, n_embd: t.ne0, n_vocab: t.ne1, file_off: sc.g.data_off + t.off };
+				continue;
+			}
+			if contains(t.name[..], "ffn_gate_inp.weight") && t.ttype == 0 {
+				let rly = parse_layer_num(t.name[..]);
+				if rly >= 0 { routers.push(RouterTensor { shard: si, layer: rly, n_embd: t.ne0, n_exp: t.ne1, file_off: sc.g.data_off + t.off }); }
+				continue;
+			}
 			let kd = moe_kind(t.name[..]);
 			if kd < 0 { continue; }
 			let ly = parse_layer_num(t.name[..]);
@@ -75,7 +160,124 @@ fn index_shards(dir const byte[:], pfx const byte[:], n_shards int, shards Shard
 	}
 	total_moe
 }
-fn expert_s2(layer int, eid int, n_exp int, ex f32&, ey f32&, ez f32&) {
+fn sketch_sign(d int, j int) f32 {
+	var h uint = ((d as uint) * 2654435761) ^ ((j as uint) * 2246822519) ^ 88172745473325252;
+	h ^= h >> 30; h *= 0xBF58476D1CE4E5B9; h ^= h >> 27;
+	if (h & 1) == 0 { 1.0 } else { -1.0 }
+}
+fn project_vec_s2_sketch(v const f32[:], signs const f32[:], sk_out f32[>..]&, ox f32&, oy f32&, oz f32&) {
+	sk_out.clear();
+	sk_out.resize(SKETCH_D, 0.0);
+	let n = v.len;
+	let blk = if n >= SKETCH_D { n / SKETCH_D } else { 1 };
+	for d in SKETCH_D {
+		var acc = 0.0;
+		let a = d * blk;
+		let b = if d + 1 == SKETCH_D { n } else { a + blk };
+		for j in a..b { acc += (v[j] as real) * (signs[j] as real); }
+		sk_out[d] = acc as f32;
+	}
+	var norm2 = 0.0;
+	for d in SKETCH_D { norm2 += (sk_out[d] as real) * (sk_out[d] as real); }
+	let inv = if norm2 > 0.00000001 { 1.0 / sqrt(norm2) } else { 1.0 };
+	for d in SKETCH_D { sk_out[d] = ((sk_out[d] as real) * inv) as f32; }
+	var sx = 0.0; var sy = 0.0; var sz = 0.0;
+	for d in 42 { sx += sk_out[d] as real; }
+	for d in 42..85 { sy += sk_out[d] as real; }
+	for d in 85..SKETCH_D { sz += sk_out[d] as real; }
+	let sn = sqrt(sx * sx + sy * sy + sz * sz);
+	let si = if sn > 0.00000001 { 1.0 / sn } else { 1.0 };
+	ox = (sx * si) as f32; oy = (sy * si) as f32; oz = (sz * si) as f32;
+}
+fn build_signs(n int, out f32[>..]&) {
+	out.clear();
+	for j in n { out.push(sketch_sign(j / 40, j)); }
+}
+fn calibrate_routers(shards ShardCtx[>..]&, routers const RouterTensor[:], signs const f32[:], cal CalibTable&) bool {
+	if routers.len == 0 { return false; }
+	var max_ly = 0; var ne = 0; var nd = 0;
+	for r in routers {
+		if r.layer > max_ly { max_ly = r.layer; }
+		if r.n_exp > ne { ne = r.n_exp; }
+		if r.n_embd > nd { nd = r.n_embd; }
+	}
+	let nl = max_ly + 1;
+	cal.n_layers = nl; cal.n_exp = ne; cal.n_embd = nd;
+	cal.s2x.clear(); cal.s2x.resize(nl * ne, 0.0);
+	cal.s2y.clear(); cal.s2y.resize(nl * ne, 0.0);
+	cal.s2z.clear(); cal.s2z.resize(nl * ne, 0.0);
+	cal.sk.clear(); cal.sk.resize(nl * ne * SKETCH_D, 0.0);
+	var row f32[>..] = []; row.resize(nd, 0.0);
+	var sk f32[>..] = [];
+	let row_bytes = (nd as uint) * 4;
+	for r in routers {
+		if !shards[r.shard].ok { continue; }
+		let base = shards[r.shard].g.base;
+		for e in r.n_exp {
+			let src = ffi::bytes(base + r.file_off + (e as uint) * row_bytes, row_bytes as int);
+			ffi::write(ffi::ptr(bytes_of(row[..])), src);
+			var ox f32 = 0.0; var oy f32 = 0.0; var oz f32 = 0.0;
+			project_vec_s2_sketch(row[..], signs, sk, ox, oy, oz);
+			let idx = r.layer * ne + e;
+			cal.s2x[idx] = ox; cal.s2y[idx] = oy; cal.s2z[idx] = oz;
+			let sb = idx * SKETCH_D;
+			for d in SKETCH_D { cal.sk[sb + d] = sk[d]; }
+		}
+	}
+	cal.ready = true;
+	true
+}
+fn prompt_hidden_vec(shards ShardCtx[>..]&, embd const EmbdTensor&, text const byte[:], h_out f32[>..]&) int {
+	if embd.shard < 0 || !shards[embd.shard].ok || !shards[0].ok || embd.ttype != 14 { return 0; }
+	let nd = embd.n_embd;
+	h_out.clear(); h_out.resize(nd, 0.0);
+	var row f32[>..] = [];
+	let row_bytes = ((nd / 256) as uint) * 210;
+	let base = shards[embd.shard].g.base;
+	var hits = 0;
+	var w byte[>..] = [];
+	for c in text {
+		let okc = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+		if okc {
+			w.push(c);
+		} else if w.len > 0 {
+			var tid = bonsai_gguf::tok_lookup(shards[0].g, w[..]);
+			if tid < 0 {
+				var spw byte[>..] = []; spw.push(0xC4 as byte); spw.push(0xA0 as byte); spw.append(w[..]);
+				tid = bonsai_gguf::tok_lookup(shards[0].g, spw[..]);
+			}
+			if tid >= 0 && tid < embd.n_vocab {
+				dequant_q6k_row(base, embd.file_off + (tid as uint) * row_bytes, nd, row);
+				for j in nd { h_out[j] += row[j]; }
+				hits++;
+			}
+			w.clear();
+		}
+	}
+	if w.len > 0 {
+		var tid = bonsai_gguf::tok_lookup(shards[0].g, w[..]);
+		if tid < 0 {
+			var spw byte[>..] = []; spw.push(0xC4 as byte); spw.push(0xA0 as byte); spw.append(w[..]);
+			tid = bonsai_gguf::tok_lookup(shards[0].g, spw[..]);
+		}
+		if tid >= 0 && tid < embd.n_vocab {
+			dequant_q6k_row(base, embd.file_off + (tid as uint) * row_bytes, nd, row);
+			for j in nd { h_out[j] += row[j]; }
+			hits++;
+		}
+	}
+	if hits > 0 {
+		let inv = 1.0 / (hits as real);
+		for j in nd { h_out[j] = ((h_out[j] as real) * inv) as f32; }
+	}
+	hits
+}
+fn expert_s2(cal const CalibTable&, layer int, eid int, n_exp int, ex f32&, ey f32&, ez f32&) {
+	if cal.ready && layer < cal.n_layers && eid < cal.n_exp {
+		let idx = layer * cal.n_exp + eid;
+		ex = cal.s2x[idx]; ey = cal.s2y[idx]; ez = cal.s2z[idx];
+		return;
+	}
 	let idx = (layer * n_exp + eid) as real;
 	let tot = (40 * n_exp) as real;
 	let z = 1.0 - (2.0 * (idx + 0.5)) / tot;
@@ -123,28 +325,105 @@ fn prompt_s2(text const byte[:], cx f32&, cy f32&, cz f32&) int {
 	cx = (sx * inv) as f32; cy = (sy * inv) as f32; cz = (sz * inv) as f32;
 	hits
 }
-fn topk_sphere_experts(layer int, n_exp int, cx f32, cy f32, cz f32, k int, out int[>..]&) {
+fn topk_calibrated(cal const CalibTable&, layer int, n_exp int, qsk const f32[:], cx f32, cy f32, cz f32, k int, out int[>..]&) {
 	out.clear();
 	var scores f32[>..] = [];
+	let use_sk = cal.ready && layer < cal.n_layers && qsk.len == SKETCH_D;
 	for e in n_exp {
-		var ex f32 = 0.0; var ey f32 = 0.0; var ez f32 = 0.0;
-		expert_s2(layer, e, n_exp, ex, ey, ez);
-		scores.push(cx * ex + cy * ey + cz * ez);
+		if use_sk {
+			let sb = (layer * cal.n_exp + e) * SKETCH_D;
+			var dot = 0.0;
+			for d in SKETCH_D { dot += (qsk[d] as real) * (cal.sk[sb + d] as real); }
+			scores.push(dot as f32);
+		} else {
+			var ex f32 = 0.0; var ey f32 = 0.0; var ez f32 = 0.0;
+			expert_s2(cal, layer, e, n_exp, ex, ey, ez);
+			scores.push(cx * ex + cy * ey + cz * ez);
+		}
 	}
 	var used bool[>..] = [];
 	used.resize(n_exp, false);
 	let kk = if k < n_exp { k } else { n_exp };
 	for _ in kk {
-		var bi = -1; var bs f32 = -9.0;
+		var bi = -1; var bs f32 = -9999.0;
 		for e in n_exp {
 			if !used[e] && scores[e] > bs { bs = scores[e]; bi = e; }
 		}
 		if bi >= 0 { used[bi] = true; out.push(bi); }
 	}
 }
-fn prefetch_prompt(shards ShardCtx[>..]&, moes const MoeTensor[:], text const byte[:], k int, adv_bytes uint&) int {
+fn verify_router_recall(shards ShardCtx[>..]&, routers const RouterTensor[:], embd const EmbdTensor&, signs const f32[:], cal const CalibTable&, text const byte[:], k int) {
+	var h f32[>..] = [];
+	let thits = prompt_hidden_vec(shards, embd, text, h);
+	if thits == 0 || !cal.ready || routers.len == 0 { print("ROUTER_RECALL skipped thits=", thits); return; }
+	var qsk f32[>..] = []; var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
+	project_vec_s2_sketch(h[..], signs, qsk, cx, cy, cz);
+	var exact_hits = 0; var rand_hits = 0; var tot = 0;
+	let test_n = if routers.len > 8 { 8 } else { routers.len };
+	var row f32[>..] = []; row.resize(embd.n_embd, 0.0);
+	let row_bytes = (embd.n_embd as uint) * 4;
+	for ri in test_n {
+		let r = routers[ri];
+		if !shards[r.shard].ok { continue; }
+		let base = shards[r.shard].g.base;
+		var true_sc f32[>..] = [];
+		for e in r.n_exp {
+			let src = ffi::bytes(base + r.file_off + (e as uint) * row_bytes, row_bytes as int);
+			ffi::write(ffi::ptr(bytes_of(row[..])), src);
+			var dot = 0.0;
+			for j in r.n_embd { dot += (h[j] as real) * (row[j] as real); }
+			true_sc.push(dot as f32);
+		}
+		var true_tk int[>..] = [];
+		var used bool[>..] = []; used.resize(r.n_exp, false);
+		for _ in k {
+			var bi = -1; var bs f32 = -999999.0;
+			for e in r.n_exp { if !used[e] && true_sc[e] > bs { bs = true_sc[e]; bi = e; } }
+			if bi >= 0 { used[bi] = true; true_tk.push(bi); }
+		}
+		var pred_tk int[>..] = [];
+		topk_calibrated(cal, r.layer, r.n_exp, qsk[..], cx, cy, cz, k * 2, pred_tk);
+		for te in true_tk {
+			tot++;
+			for pe in pred_tk { if pe == te { exact_hits++; break; } }
+			if te < k * 2 { rand_hits++; }
+		}
+	}
+	print("ROUTER_RECALL tok_hits=", thits, " sketch_d=", SKETCH_D, " layers_checked=", test_n, " k=", k, " top2k_recall_pct=", (exact_hits as real) * 100.0 / max(tot as real, 1.0), " uncalib_baseline_pct=", (rand_hits as real) * 100.0 / max(tot as real, 1.0));
+}
+fn exact_router_topk(shards ShardCtx[>..]&, r const RouterTensor&, h const f32[:], k int, out int[>..]&) {
+	out.clear();
+	if !shards[r.shard].ok || h.len < r.n_embd { return; }
+	let base = shards[r.shard].g.base;
+	let row_bytes = (r.n_embd as uint) * 4;
+	var row f32[>..] = []; row.resize(r.n_embd, 0.0);
+	var sc f32[>..] = [];
+	for e in r.n_exp {
+		let src = ffi::bytes(base + r.file_off + (e as uint) * row_bytes, row_bytes as int);
+		ffi::write(ffi::ptr(bytes_of(row[..])), src);
+		var dot = 0.0;
+		for j in r.n_embd { dot += (h[j] as real) * (row[j] as real); }
+		sc.push(dot as f32);
+	}
+	var used bool[>..] = []; used.resize(r.n_exp, false);
+	let kk = if k < r.n_exp { k } else { r.n_exp };
+	for _ in kk {
+		var bi = -1; var bs f32 = -999999.0;
+		for e in r.n_exp { if !used[e] && sc[e] > bs { bs = sc[e]; bi = e; } }
+		if bi >= 0 { used[bi] = true; out.push(bi); }
+	}
+}
+fn prefetch_prompt(shards ShardCtx[>..]&, moes const MoeTensor[:], routers const RouterTensor[:], embd const EmbdTensor&, signs const f32[:], cal const CalibTable&, text const byte[:], k int, adv_bytes uint&) int {
+	var h f32[>..] = [];
+	var qsk f32[>..] = [];
 	var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
-	let hits = prompt_s2(text, cx, cy, cz);
+	let thits = prompt_hidden_vec(shards, embd, text, h);
+	var hits = thits;
+	if thits > 0 && cal.ready {
+		project_vec_s2_sketch(h[..], signs, qsk, cx, cy, cz);
+	} else {
+		hits = prompt_s2(text, cx, cy, cz);
+	}
 	adv_bytes = 0;
 	var cur_ly = -1;
 	var topk int[>..] = [];
@@ -153,7 +432,10 @@ fn prefetch_prompt(shards ShardCtx[>..]&, moes const MoeTensor[:], text const by
 		if !shards[m.shard].ok { continue; }
 		if m.layer != cur_ly {
 			cur_ly = m.layer;
-			topk_sphere_experts(m.layer, m.n_exp, cx, cy, cz, k, topk);
+			var r_idx = -1;
+			if thits > 0 { for ri in routers.len { if routers[ri].layer == m.layer { r_idx = ri; break; } } }
+			if r_idx >= 0 { exact_router_topk(shards, routers[r_idx], h[..], k, topk); }
+			else { topk_calibrated(cal, m.layer, m.n_exp, qsk[..], cx, cy, cz, k, topk); }
 		}
 		let fd = shards[m.shard].g.fd;
 		for ei in topk {
@@ -163,184 +445,6 @@ fn prefetch_prompt(shards ShardCtx[>..]&, moes const MoeTensor[:], text const by
 		}
 	}
 	hits
-}
-fn drop_shards_cache(shards ShardCtx[>..]&, moes const MoeTensor[:]) {
-	for mi in moes.len {
-		let m = moes[mi];
-		if shards[m.shard].ok { let _ = c_fadvise(shards[m.shard].g.fd, m.file_off as int, m.nbytes as int, 4); }
-	}
-}
-fn sim_cache_compare(moes const MoeTensor[:], vram_mb int, k int) {
-	if moes.len == 0 { return; }
-	let avg_exp_bytes = moes[0].exp_bytes * 3;
-	let cap_slots = ((vram_mb as uint) * 1048576) / (if avg_exp_bytes > 0 { avg_exp_bytes } else { 1048576 });
-	let n_exp = moes[0].n_exp;
-	let prompts = [
-		"write a helium vulkan compute shader for matrix multiply and benchmark throughput",
-		"optimize helium vulkan spirv shader shared memory bank conflicts",
-		"debug helium compiler borrow checker slice lifetime error",
-		"prove convergence of gompertz tumor kinetics ordinary differential equation",
-		"monte carlo hill receptor occupancy ligand binding affinity dissociation constant",
-		"extract botanical pyrethrins from dried chrysanthemum cinerariifolium daisy flowers",
-		"write a helium vulkan compute shader for radix sort prefix sum",
-		"optimize helium vulkan compute pipeline barrier synchronization",
-		"write a helium vulkan compute shader for matrix multiply and benchmark throughput",
-		"debug helium compiler borrow checker slice lifetime error",
-		"optimize helium vulkan spirv shader shared memory bank conflicts",
-		"write a helium vulkan compute shader for radix sort prefix sum"
-	];
-	var lru_k int[>..] = []; var lru_t int[>..] = [];
-	var geo_k int[>..] = []; var geo_x f32[>..] = []; var geo_y f32[>..] = []; var geo_z f32[>..] = [];
-	var lru_hits = 0; var geo_hits = 0; var tot_req = 0; var tick = 0;
-	let sim_layers = 40;
-	for pi in prompts.len {
-		var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
-		let _ = prompt_s2(prompts[pi], cx, cy, cz);
-		var topk int[>..] = [];
-		for ly in sim_layers {
-			topk_sphere_experts(ly, n_exp, cx, cy, cz, k, topk);
-			for ei in topk {
-				let key = ly * 4097 + ei;
-				tot_req++; tick++;
-				var lf = -1;
-				for i in lru_k.len { if lru_k[i] == key { lf = i; break; } }
-				if lf >= 0 { lru_hits++; lru_t[lf] = tick; }
-				else if (lru_k.len as uint) < cap_slots { lru_k.push(key); lru_t.push(tick); }
-				else {
-					var oi = 0; var ot = lru_t[0];
-					for i in lru_k.len { if lru_t[i] < ot { ot = lru_t[i]; oi = i; } }
-					lru_k[oi] = key; lru_t[oi] = tick;
-				}
-				var gf = -1;
-				for i in geo_k.len { if geo_k[i] == key { gf = i; break; } }
-				if gf >= 0 { geo_hits++; }
-				else {
-					var ex f32 = 0.0; var ey f32 = 0.0; var ez f32 = 0.0;
-					expert_s2(ly, ei, n_exp, ex, ey, ez);
-					if (geo_k.len as uint) < cap_slots {
-						geo_k.push(key); geo_x.push(ex); geo_y.push(ey); geo_z.push(ez);
-					} else {
-						var wi = 0; var wd f32 = 9.0;
-						for i in geo_k.len {
-							let d = cx * geo_x[i] + cy * geo_y[i] + cz * geo_z[i];
-							if d < wd { wd = d; wi = i; }
-						}
-						geo_k[wi] = key; geo_x[wi] = ex; geo_y[wi] = ey; geo_z[wi] = ez;
-					}
-				}
-			}
-		}
-	}
-	let lru_pct = (lru_hits as real) * 100.0 / (tot_req as real);
-	let geo_pct = (geo_hits as real) * 100.0 / (tot_req as real);
-	print("CACHE_SIM budget_mib=", vram_mb, " slots=", cap_slots, " reqs=", tot_req, " lru_hit_pct=", lru_pct, " sphere_geo_hit_pct=", geo_pct);
-}
-struct IoJob { fd i32 = -1, off int = 0, len int = 0 }
-thread_fn io_worker() {
-	var lb byte[>..] = [];
-	while true {
-		let j = qget<IoJob>();
-		if j.fd < 0 { break; }
-		if lb.len < j.len { lb.resize(j.len, 0); }
-		let n = c_pread(j.fd, ffi::ptr(lb[..]), j.len as uint, j.off);
-		qput(if n > 0 { n } else { 0 });
-	}
-}
-fn run_nvme_bench(shards ShardCtx[>..]&, moes const MoeTensor[:], k int, n_toks int) {
-	var max_eb uint = 0;
-	for m in moes { if m.exp_bytes > max_eb { max_eb = m.exp_bytes; } }
-	let burst_sz = max_eb * (k as uint);
-	var buf byte[>..] = [];
-	buf.resize(burst_sz as int, 0);
-	let bp = ffi::ptr(buf[..]);
-	let lim = if moes.len > 24 { 24 } else { moes.len };
-	drop_shards_cache(shards, moes);
-	var seed uint = 88172745473325252;
-	var rand_bytes uint = 0;
-	let t0 = clock();
-	for _ in n_toks {
-		for mi in lim {
-			let m = moes[mi];
-			let fd = shards[m.shard].g.fd;
-			for _ in k {
-				seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
-				let ei = (seed % (m.n_exp as uint)) as uint;
-				let off = m.file_off + ei * m.exp_bytes;
-				let n = c_pread(fd, bp, m.exp_bytes, off as int);
-				if n > 0 { rand_bytes += n as uint; }
-			}
-		}
-	}
-	let dt_rand = clock() - t0;
-	drop_shards_cache(shards, moes);
-	var seq_bytes uint = 0;
-	let t1 = clock();
-	for ti in n_toks {
-		for mi in lim {
-			let m = moes[mi];
-			let fd = shards[m.shard].g.fd;
-			let base_e = ((ti * k) % (if m.n_exp > k { m.n_exp - k } else { 1 })) as uint;
-			let rlen = m.exp_bytes * (k as uint);
-			let off = m.file_off + base_e * m.exp_bytes;
-			let n = c_pread(fd, bp, rlen, off as int);
-			if n > 0 { seq_bytes += n as uint; }
-		}
-	}
-	let dt_seq = clock() - t1;
-	drop_shards_cache(shards, moes);
-	var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
-	let _ = prompt_s2("write a helium vulkan compute shader for matrix multiply", cx, cy, cz);
-	var adv_bytes uint = 0;
-	let t2 = clock();
-	var topk int[>..] = [];
-	for mi in lim {
-		let m = moes[mi];
-		if mi + 4 < lim {
-			let mf = moes[mi + 4];
-			topk_sphere_experts(mf.layer, mf.n_exp, cx, cy, cz, k, topk);
-			for ei in topk {
-				let foff = mf.file_off + (ei as uint) * mf.exp_bytes;
-				let _ = c_fadvise(shards[mf.shard].g.fd, foff as int, mf.exp_bytes as int, 3);
-			}
-		}
-		topk_sphere_experts(m.layer, m.n_exp, cx, cy, cz, k, topk);
-		let fd = shards[m.shard].g.fd;
-		for ei in topk {
-			let off = m.file_off + (ei as uint) * m.exp_bytes;
-			let n = c_pread(fd, bp, m.exp_bytes, off as int);
-			if n > 0 { adv_bytes += n as uint; }
-		}
-	}
-	let dt_adv = clock() - t2;
-	drop_shards_cache(shards, moes);
-	var tids int[>..] = [];
-	for _ in 8 { tids.push(thread_spawn(io_worker)); }
-	var par_bytes uint = 0;
-	let t3 = clock();
-	var jobs = 0;
-	for ti in n_toks {
-		for mi in lim {
-			let m = moes[mi];
-			let fd = shards[m.shard].g.fd;
-			let base_e = ((ti * k) % (if m.n_exp > k { m.n_exp - k } else { 1 })) as uint;
-			let rlen = m.exp_bytes * (k as uint);
-			let off = m.file_off + base_e * m.exp_bytes;
-			qput(IoJob { fd: fd, off: off as int, len: rlen as int });
-			jobs++;
-		}
-	}
-	for _ in jobs { par_bytes += qget<int>() as uint; }
-	for _ in 8 { qput(IoJob { fd: -1, off: 0, len: 0 }); }
-	for tid in tids { thread_wait(tid); }
-	let dt_par = clock() - t3;
-	let gb_rand = (rand_bytes as real) / 1000000000.0;
-	let gb_seq = (seq_bytes as real) / 1000000000.0;
-	let gb_adv = (adv_bytes as real) / 1000000000.0;
-	let gb_par = (par_bytes as real) / 1000000000.0;
-	print("NVME_BENCH_RANDOM bytes_gb=", gb_rand, " secs=", dt_rand, " bw_gb_s=", gb_rand / max(dt_rand, 0.0001));
-	print("NVME_BENCH_S2_BURST bytes_gb=", gb_seq, " secs=", dt_seq, " bw_gb_s=", gb_seq / max(dt_seq, 0.0001), " speedup_x=", (gb_seq / max(dt_seq, 0.0001)) / max(gb_rand / max(dt_rand, 0.0001), 0.0001));
-	print("NVME_BENCH_S2_LOOKAHEAD bytes_gb=", gb_adv, " secs=", dt_adv, " bw_gb_s=", gb_adv / max(dt_adv, 0.0001), " speedup_x=", (gb_adv / max(dt_adv, 0.0001)) / max(gb_rand / max(dt_rand, 0.0001), 0.0001));
-	print("NVME_BENCH_S2_PAR_QD8 bytes_gb=", gb_par, " secs=", dt_par, " bw_gb_s=", gb_par / max(dt_par, 0.0001), " speedup_x=", (gb_par / max(dt_par, 0.0001)) / max(gb_rand / max(dt_rand, 0.0001), 0.0001));
 }
 fn find_sub_at(hay const byte[:], needle const byte[:]) int {
 	if needle.len == 0 || needle.len > hay.len { return -1; }
@@ -374,7 +478,7 @@ fn send_all_fd(cfd i32, data const byte[:]) {
 		sent += n as int;
 	}
 }
-fn serve_proxy(shards ShardCtx[>..]&, moes const MoeTensor[:], lport int, uport int) {
+fn serve_proxy(shards ShardCtx[>..]&, moes const MoeTensor[:], routers const RouterTensor[:], embd const EmbdTensor&, signs const f32[:], cal const CalibTable&, lport int, uport int) {
 	let sfd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
 	if sfd < 0 { print("sphere_proxy: socket failed"); exit(1); }
 	var one byte[>..] = [1, 0, 0, 0];
@@ -384,7 +488,7 @@ fn serve_proxy(shards ShardCtx[>..]&, moes const MoeTensor[:], lport int, uport 
 	sa[4] = 127; sa[5] = 0; sa[6] = 0; sa[7] = 1;
 	if net::k_bind(sfd, ffi::ptr(sa[..]), 16 as u32) < 0 { print("sphere_proxy: bind failed on ", lport); exit(1); }
 	if net::k_listen(sfd, 32 as i32) < 0 { print("sphere_proxy: listen failed"); exit(1); }
-	print("sphere_proxy ready on 127.0.0.1:", lport, " -> 127.0.0.1:", uport, " (moes=", moes.len, ")");
+	print("sphere_proxy ready on 127.0.0.1:", lport, " -> 127.0.0.1:", uport, " (moes=", moes.len, " calibrated=", cal.ready, ")");
 	flush_stdout();
 	var rx byte[>..] = []; rx.resize(16384, 0);
 	while true {
@@ -414,8 +518,8 @@ fn serve_proxy(shards ShardCtx[>..]&, moes const MoeTensor[:], lport int, uport 
 		if method == "POST" && body.len > 0 && (starts_with(path, "/v1/chat/completions") || starts_with(path, "/completion")) {
 			var ab uint = 0;
 			let tp = clock();
-			let hits = prefetch_prompt(shards, moes, body, 8, ab);
-			print("sphere_proxy prefetch path=", path, " hits=", hits, " mib=", (ab as real) / 1048576.0, " ms=", (clock() - tp) * 1000.0);
+			let hits = prefetch_prompt(shards, moes, routers, embd, signs, cal, body, 8, ab);
+			print("sphere_proxy prefetch path=", path, " cal=", cal.ready, " tok_hits=", hits, " mib=", (ab as real) / 1048576.0, " ms=", (clock() - tp) * 1000.0);
 			flush_stdout();
 		}
 		let url = str("http://127.0.0.1:", uport, path);
@@ -447,39 +551,43 @@ fn main() {
 	if mode[..] == "--selftest" {
 		var cx f32 = 0.0; var cy f32 = 0.0; var cz f32 = 0.0;
 		let h = prompt_s2("vulkan compute shader helium", cx, cy, cz);
+		var cal = CalibTable {};
+		var qsk f32[>..] = [];
 		var tk int[>..] = [];
-		topk_sphere_experts(0, 128, cx, cy, cz, 8, tk);
-		let ok = tk.len == 8 && parse_layer_num("blk.17.ffn_gate_exps.weight") == 17 && moe_kind("blk.17.ffn_down_exps.weight") == 2 && parse_clen_hdr("POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 42\r\n") == 42;
+		topk_calibrated(cal, 0, 128, qsk[..], cx, cy, cz, 8, tk);
+		let ok = tk.len == 8 && parse_layer_num("blk.17.ffn_gate_inp.weight") == 17 && moe_kind("blk.17.ffn_down_exps.weight") == 2 && parse_clen_hdr("POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 42\r\n") == 42 && abs(f16_to_f32(0x3C00) - 1.0) < 0.001;
 		print("sphere_moe_prefetch selftest: ok=", ok, " sphere_hits=", h, " topk=", tk.len);
 		if !ok { exit(1); }
 		return;
 	}
 	var shards ShardCtx[>..] = [];
 	var moes MoeTensor[>..] = [];
+	var routers RouterTensor[>..] = [];
+	var embd = EmbdTensor {};
 	let t_idx = clock();
-	let tot = index_shards(dir[..], "DeepSeek-V4.1-Flash-1214-UD-IQ1_S", 4, shards, moes);
+	let tot = index_shards(dir[..], "DeepSeek-V4.1-Flash-1214-UD-IQ1_S", 4, shards, moes, routers, embd);
 	let dt_idx = (clock() - t_idx) * 1000.0;
-	var max_ly = 0;
-	for m in moes { if m.layer > max_ly { max_ly = m.layer; } }
-	print("INDEXED shards=4 moe_tensors=", moes.len, " layers=", max_ly + 1, " total_moe_gb=", (tot as real) / 1000000000.0, " ms=", dt_idx);
-	if moes.len > 0 {
-		print("SAMPLE_TENSOR shard=", moes[0].shard + 1, " layer=", moes[0].layer, " kind=", moes[0].kind, " n_exp=", moes[0].n_exp, " tensor_mib=", (moes[0].nbytes as real) / 1048576.0, " exp_kib=", (moes[0].exp_bytes as real) / 1024.0);
-	}
+	var signs f32[>..] = [];
+	build_signs(if embd.n_embd > 0 { embd.n_embd } else { 5120 }, signs);
+	var cal = CalibTable {};
+	let t_cal = clock();
+	let cal_ok = calibrate_routers(shards, routers[..], signs[..], cal);
+	let dt_cal = (clock() - t_cal) * 1000.0;
+	print("INDEXED shards=4 moe_tensors=", moes.len, " routers=", routers.len, " embd_vocab=", embd.n_vocab, " total_moe_gb=", (tot as real) / 1000000000.0, " idx_ms=", dt_idx, " cal_ok=", cal_ok, " cal_ms=", dt_cal);
 	if mode[..] == "--inspect" { return; }
 	if mode[..] == "--serve" {
 		let lp, okl = parse_int(prompt[..]);
 		let up, oku = parse_int(arg3[..]);
-		serve_proxy(shards, moes[..], if okl && lp > 0 { lp } else { 18817 }, if oku && up > 0 { up } else { 18818 });
+		serve_proxy(shards, moes[..], routers[..], embd, signs[..], cal, if okl && lp > 0 { lp } else { 18817 }, if oku && up > 0 { up } else { 18818 });
 		return;
 	}
 	if mode[..] == "--prefetch" {
 		let p = if prompt.len > 0 { prompt[..] } else { "write a helium vulkan compute shader" };
 		var ab uint = 0;
 		let t_p = clock();
-		let hits = prefetch_prompt(shards, moes[..], p, 8, ab);
-		print("PREFETCH sphere_hits=", hits, " advised_mib=", (ab as real) / 1048576.0, " ms=", (clock() - t_p) * 1000.0);
+		let hits = prefetch_prompt(shards, moes[..], routers[..], embd, signs[..], cal, p, 8, ab);
+		print("PREFETCH cal=", cal_ok, " tok_hits=", hits, " advised_mib=", (ab as real) / 1048576.0, " ms=", (clock() - t_p) * 1000.0);
 		return;
 	}
-	sim_cache_compare(moes[..], 5500, 8);
-	run_nvme_bench(shards, moes[..], 8, 3);
+	verify_router_recall(shards, routers[..], embd, signs[..], cal, "write a helium vulkan compute shader for matrix multiply and benchmark throughput", 8);
 }
