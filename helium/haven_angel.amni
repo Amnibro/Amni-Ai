@@ -64,6 +64,9 @@ var g_last_img_url byte[>..] = [];
 var g_last_doc_url byte[>..] = [];
 var g_cur_chan byte[>..] = [];
 var g_cur_spk byte[>..] = [];
+var g_cur_code byte[>..] = [];
+var g_cur_mid = 0;
+var g_cur_tid = 0;
 var g_azno_up byte[>..] = [];
 var g_azno_facts byte[>..] = [];
 var g_azno_lbl byte[>..] = [];
@@ -683,13 +686,15 @@ fn haven_upload(fpath const byte[:], mime const byte[:], up const byte[:], uurl 
 	uurl.clear();
 	var hbase byte[>..] = [];
 	if g_haven_url.len > 0 { hbase.append(g_haven_url); } else { hbase.append("https://haven.moviethingy.xyz"); }
-	if run_command(str("curl -sf --max-time 15 -H 'Authorization: Bearer ", g_haven_token, "' -F 'image=@", fpath, ";type=", mime, "' '", hbase, "/api/upload' >'", up, "' 2>/dev/null")) != 0 { return 1; }
+	let vid = starts_with(mime, "video/");
+	if run_command(str("curl -sf --max-time ", if vid { "77" } else { "15" }, " -H 'Authorization: Bearer ", g_haven_token, "' -F '", if vid { "file" } else { "image" }, "=@", fpath, ";type=", mime, if vid { ";filename=video.mp4" } else { "" }, "' '", hbase, if vid { "/api/upload-file" } else { "/api/upload" }, "' >'", up, "' 2>/dev/null")) != 0 { return 1; }
 	var ubuf byte[>..] = []; read_file(up, ubuf);
 	var ud = json::Doc{};
 	let ur, ue = json::parse(ubuf[..], ud);
 	let u, oku = json::as_string(ud, json::member(ud, ur, "url"));
 	if ue.len != 0 || ur < 0 || !oku || u.len == 0 { return 2; }
-	uurl.append(u);
+	let on, okn = json::as_string(ud, json::member(ud, ur, "originalName")); let fs, okf = json::as_i64(ud, json::member(ud, ur, "fileSize"));
+	if vid { format(uurl, "[file:", if okn && on.len > 0 { on } else { "video.mp4" }, "](", u, "|", if !okf { str("video") } else if fs < 1048576 { str(fs * 10 / 1024 / 10, ".", fs * 10 / 1024 % 10, " KB") } else { str(fs * 10 / 1048576 / 10, ".", fs * 10 / 1048576 % 10, " MB") }, ")"); } else { uurl.append(u); }
 	0
 }
 fn azno_kv(sb const byte[:], key const byte[:]) const byte[:] {
@@ -1309,8 +1314,9 @@ fn doc_search_haven(spec const byte[:], msg_fb const byte[:], reply_ctx const by
 	if ws.len > 0 && !contains_ci(ws[..], "(no matches)") { out.append(cut(ws[..], 1100)); out.push('\n'); }
 	true
 }
+fn bot_home(bot_name const byte[:]) byte[>..] { var hm byte[>..] = []; if !env("AMI_HOME", hm) || hm.len == 0 { hm.clear(); let _ = env("HOME", hm); format(hm, "/.local/share/", lower(if bot_name.len > 0 { bot_name } else { "adam" })); } hm }
 fn chat_game_path(bot_name const byte[:], chan const byte[:], spk const byte[:], out byte[>..]&) {
-	var hm byte[>..] = []; if !env("AMI_HOME", hm) || hm.len == 0 { hm.clear(); let _ = env("HOME", hm); format(hm, "/.local/share/", lower(if bot_name.len > 0 { bot_name } else { "adam" })); }
+	let hm = bot_home(bot_name);
 	make_dir(hm[..]);
 	let gdir = str(hm[..], "/games");
 	make_dir(gdir);
@@ -3696,6 +3702,33 @@ fn wants_video_gen(msg const byte[:]) bool {
 	for k in ["what is a gif", "what is a video", "saw a ", "seen a ", "saw the ", "seen the ", "watched", "watching", "youtube", "link to", "find a ", "find me a ", "search", "how do ", "how does ", "how did ", "how long", "how fast", "did you see", "have you seen", "the video of", "the gif of", "that video", "that gif", "make videos", "make gifs", "make clips", "make animations", "generate videos", "create videos", "do videos", "do gifs", "videos?", "gifs?"] { if contains_ci(msg, k) { not_req = true; } }
 	media && ask && !not_req
 }
+fn video_bin() byte[>..] { var b byte[>..] = []; if !env("AMNI_VIDEO_BIN", b) || b.len == 0 { b.clear(); env("HOME", b); b.append("/.local/lib/amni-ai-desktop/amni-video"); } b }
+fn vid_status(pre const byte[:]) byte[>..] {
+	let _ = run_command(str("'", video_bin(), "' --status '", pre, ".prog' > '", pre, ".st' 2>/dev/null"));
+	var st byte[>..] = []; read_file(str(pre, ".st"), st); let t = trim(st[..]);
+	if t.len > 0 && starts_with(t, "Step ") { str(t) } else { str("Working on it.") }
+}
+fn video_job(bot const byte[:]) byte[>..] { let d = str(bot_home(bot), "/video"); for i in 1..d.len + 1 { if i == d.len || d[i] == '/' { make_dir(d[..i]); } } str(d, "/job") }
+fn video_reply(rc int, url const byte[:]) byte[>..] { if rc == 0 { if starts_with(url, "[file:") { str(url) } else { str("Here you go!\n", url) } } else { str(if rc == 1 { "I made it, but the upload to Haven failed. Ask me again in a minute!" } else if rc == 2 { "My video machine is short on memory right now. Give it a few minutes and ask again!" } else if rc == 3 { "That render ran too long, so I stopped it. Try a shorter clip!" } else { "The video render hit a snag. Try asking me again in a minute!" }) } }
+fn video_wait(a, sid int, head const byte[:], pre const byte[:], ext const byte[:], scope const byte[:], job const byte[:], url byte[>..]&) int {
+	let rcf = str(pre, ".rc"); let t0 = clock(); var late byte[>..] = []; var who byte[>..] = []; var last byte[>..] = []; var te = clock();
+	while !file_exists(rcf) && clock() - t0 < 960.0 {
+		env_idle(a, late, who); sleep(0.5);
+		if clock() - te >= 7.0 {
+			te = clock(); let st = vid_status(pre);
+			if st != last { last.clear(); last.append(st); let _ = env_edit(a, sid, str(head, "\n", st)); }
+			if scope.len > 1 && run_command(str("systemctl --user is-active --quiet '", scope, "'")) != 0 && !file_exists(rcf) { break; }
+		}
+	}
+	var rb byte[>..] = []; read_file(rcf, rb); let rc, okr = parse_int(trim(rb[..]), 10);
+	var lg byte[>..] = []; read_file(str(pre, ".log"), lg);
+	let out = str(pre, ".", ext); let made = okr && rc == 0 && file_exists(out);
+	let up_ok = made && haven_upload(out, if ext == "mp4" { "video/mp4" } else { "image/gif" }, str(pre, ".up.json"), url) == 0 && url.len > 0;
+	let _ = run_command(str("rm -f '", pre, "'.* '", job, "'"));
+	let r = if up_ok { 0 } else if made { 1 } else if contains_ci(lg[..], "not enough free memory") { 2 } else if okr && rc == 124 { 3 } else { 4 };
+	let _ = env_edit(a, sid, str(head, "\n", if r == 0 { "Done! Your video is in my next message." } else { "Something went wrong. Details in my next message." }));
+	r
+}
 fn video_secs(msg const byte[:]) int {
 	var i = 0;
 	while i < msg.len {
@@ -3931,43 +3964,28 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		let is_mp4 = !vid_word(msg, "gif") && (vid_word(msg, "video") || vid_word(msg, "mp4") || vid_word(msg, "clip") || contains_ci(msg, "sound") || contains_ci(msg, "audio"));
 		var gp_gif byte[>..] = []; video_subject(msg, bot_name, gp_gif);
 		if gp_gif.len < 3 && g_img_url.len == 0 { out.clear(); out.append("Sure! What should it show? Tell me the subject and how it moves, like: make a video of a fox running through fresh snow. To bring a picture to life, reply to the photo with: animate this."); return true; }
-		if gp_gif.len < 3 { gp_gif.clear(); gp_gif.append("The scene comes to life with natural, gentle motion while the camera slowly pushes in, with soft ambient sound."); }
+		let g_own = gp_gif.len >= 3;
+		if !g_own { gp_gif.clear(); gp_gif.append("The scene comes to life with natural, gentle motion while the camera slowly pushes in, with soft ambient sound."); }
 		let nsfw_g = contains_ci(gp_gif, "nude") || contains_ci(gp_gif, "naked") || contains_ci(gp_gif, "nsfw") || contains_ci(gp_gif, "porn") || contains_ci(gp_gif, "hentai") || contains_ci(gp_gif, "explicit") || contains_ci(gp_gif, "sex");
 		if nsfw_g { out.clear(); out.append("I can only generate safe-for-work GIFs and videos with Amni-Gen."); return true; }
 		print(bot_name, " [step=0 zero-llm-wake amni_video (LTX-2.5): ", cut(gp_gif[..], 90), "]"); flush_stdout();
 		status_set(bot_name, "amni_gif", gp_gif[..], "running");
-		let gts = time_ns();
-		let gext = if is_mp4 { "mp4" } else { "gif" };
-		let gmime = if is_mp4 { "video/mp4" } else { "image/gif" };
-		let gout = str("/tmp/amni_haven_", gts, ".", gext);
-		let gup = str("/tmp/amni_haven_up_", gts, ".json");
-		var gref byte[>..] = [];
+		let gts = time_ns(); let gext = if is_mp4 { "mp4" } else { "gif" }; let gjob = video_job(bot_name); let gpre = str(bot_home(bot_name), "/video/r", gts);
+		var gp_clean byte[>..] = []; for c in gp_gif { if c != '\'' && c != '"' && c >= 32 { gp_clean.push(c); } }
+		let gsec = video_secs(msg); let gs = if gsec > 0 { gsec } else { 4 };
+		let ghead = str("On it! I'm making a ", gs, "-second ", if is_mp4 { "video with sound" } else { "GIF" }, if g_own { str(" of: ", cut(gp_clean[..], 160)) } else { str(" from your picture") }, ".");
+		let gsid = env_say(a, g_cur_mid, g_cur_tid, str(ghead, "\n", vid_status(gpre[..])));
 		var gimg_arg byte[>..] = [];
-		if g_img_url.len > 0 {
-			gref.append(str("/tmp/amni_haven_ref_", gts, ".img"));
-			if run_command(str("curl -sfL --max-time 15 -H 'Authorization: Bearer ", g_haven_token, "' '", g_img_url[..], "' -o '", gref[..], "' 2>/dev/null")) == 0 && file_exists(gref[..]) {
-				format(gimg_arg, " --img '", gref[..], "'");
-			}
-		}
-		var gp_clean byte[>..] = [];
-		for c in gp_gif { if c != '\'' && c != '"' && c >= 32 { gp_clean.push(c); } }
-		var gbin byte[>..] = []; if !env("AMNI_VIDEO_BIN", gbin) || gbin.len == 0 { gbin.clear(); env("HOME", gbin); gbin.append("/.local/lib/amni-ai-desktop/amni-video"); }
-		let gsec = video_secs(msg);
-		let glog = str("/tmp/amni_haven_", gts, ".log"); let grcf = str("/tmp/amni_haven_", gts, ".rc");
-		let _ = run_command(str("(timeout 900 '", gbin[..], "' --prompt '", gp_clean[..], "'", gimg_arg[..], if is_mp4 { " --mp4" } else { "" }, " --frames ", (if gsec > 0 { gsec } else { 4 }) * 24 + 1, " --out '", gout, "' > '", glog, "' 2>&1; echo $? > '", grcf, "') &"));
-		let gt0 = clock(); var glate byte[>..] = []; var gwho byte[>..] = [];
-		while !file_exists(grcf) && clock() - gt0 < 960.0 { env_idle(a, glate, gwho); sleep(0.5); }
-		var grb byte[>..] = []; read_file(grcf, grb); let grc, okg = parse_int(trim(grb[..]), 10);
-		var gtx byte[>..] = []; read_file(glog, gtx);
-		status_set(bot_name, "amni_gif", gp_gif[..], "done");
-		if gref.len > 0 { let _ = run_command(str("rm -f '", gref[..], "'")); }
+		if g_img_url.len > 0 && run_command(str("curl -sfL --max-time 15 -H 'Authorization: Bearer ", g_haven_token, "' '", g_img_url[..], "' -o '", gpre, ".ref' 2>/dev/null")) == 0 && file_exists(str(gpre, ".ref")) { format(gimg_arg, " --img '", gpre, ".ref'"); }
+		write_file(str(gpre, ".sh"), str("AMNI_VIDEO_WORK='", bot_home(bot_name), "/video' AMNI_VIDEO_PROGRESS='", gpre, ".prog' timeout 900 '", video_bin(), "' --prompt '", gp_clean[..], "'", gimg_arg[..], if is_mp4 { " --mp4" } else { "" }, " --frames ", gs * 24 + 1, " --out '", gpre, ".", gext, "' > '", gpre, ".log' 2>&1\necho $? > '", gpre, ".rc'\n"));
+		let gscope = if run_command("systemd-run --user --scope --quiet --collect true > /dev/null 2>&1") == 0 { str("amni-video-", gts, ".scope") } else { str("") };
+		let _ = run_command(str("(", if gscope.len > 0 { str("systemd-run --user --scope --quiet --collect --unit=", gscope, " -p MemoryMax=32G ") } else { str("") }, "sh '", gpre, ".sh' > /dev/null 2>&1) &"));
+		if g_cur_mid > 0 { write_file(gjob[..], str(g_cur_code, "\n", g_cur_mid, "\n", g_cur_tid, "\n", gsid, "\n", gpre, "\n", gext, "\n", if gscope.len > 0 { gscope[..] } else { "-" }, "\n", ghead, "\n")); }
 		var guurl byte[>..] = [];
-		let made = okg && grc == 0 && file_exists(gout);
-		let up_ok = made && haven_upload(gout, gmime, gup, guurl) == 0 && guurl.len > 0;
-		let _ = run_command(str("rm -f '", gout, "' '", gup, "' '", glog, "' '", grcf, "'"));
-		tmap::sphere_settle(ctdir[..], msg, "image_gen", "amni_video", "", up_ok, 700);
-		if up_ok { out.clear(); format(out, "Here you go!\n", guurl[..]); return true; }
-		out.clear(); out.append(if made { "I made it, but the upload to Haven failed. Ask me again in a minute!" } else if contains_ci(gtx[..], "not enough free memory") { "My video machine is short on memory right now. Give it a few minutes and ask again!" } else if okg && grc == 124 { "That render ran too long, so I stopped it. Try a shorter clip!" } else { "The video render hit a snag. Try asking me again in a minute!" });
+		let grc = video_wait(a, gsid, ghead[..], gpre[..], gext, gscope[..], if g_cur_mid > 0 { gjob[..] } else { "" }, guurl);
+		status_set(bot_name, "amni_gif", gp_gif[..], "done");
+		tmap::sphere_settle(ctdir[..], msg, "image_gen", "amni_video", "", grc == 0, 700);
+		out.clear(); out.append(video_reply(grc, guurl[..]));
 		return true;
 	}
 	let puzzle_mode = !game && is_puzzle_req(msg);
@@ -5412,6 +5430,14 @@ fn main() {
 					print(bot_name, " resent a reply after reconnect"); flush_stdout();
 				}
 				pend.clear();
+				let rjob = video_job(bot_name); var rjb byte[>..] = []; read_file(rjob[..], rjb); let rl = split(rjb[..], '\n');
+				if rl.len >= 8 {
+					let rmid, okm = parse_int(rl[1][..], 10); let rtid, okt = parse_int(rl[2][..], 10); let rsid, oks = parse_int(rl[3][..], 10);
+					print(bot_name, " resuming the video render for message ", rl[1][..]); flush_stdout();
+					var rch = Chat { s: s, code: "", me: my_id, sent: [], watch: [], users: "", btn: [], mid: -1, typ: 0.0, oth: -1 }; rch.code.append(cut(rl[0][..], 63));
+					var ru byte[>..] = []; let rr = video_wait(rch, if oks { rsid } else { -1 }, rl[7][..], rl[4][..], rl[5][..], rl[6][..], rjob[..], ru);
+					send_haven_reply(s, pend, rl[0][..], if okm { rmid } else { 0 }, video_reply(rr, ru[..])[..], my_is_bot, bot_name, "", if okt { rtid } else { 0 });
+				}
 				hb_chans.clear(); hb_max.clear(); hb_synced.clear();
 				for ci in nc {
 					let ch = json::element(d, p0, ci);
@@ -5609,7 +5635,7 @@ fn main() {
 			print(bot_name, " game session: ", game); flush_stdout();
 			if uid == owner_id { mem_verify(bot_name, str("user:", spk), eff_msg[..]); }
 			var hsel byte[>..] = []; var qsel byte[>..] = []; resolve_q(eff_msg[..], reply_ctx, qsel); if game { game_hist(bot_name, recs, hsel); } else { pick_hist(recs, spk, qsel, bot_name, hsel, env_users); }
-			g_cur_chan.clear(); g_cur_chan.append(hkey[..]);
+			g_cur_chan.clear(); g_cur_chan.append(hkey[..]); g_cur_code.clear(); g_cur_code.append(code); g_cur_mid = mid; g_cur_tid = tid;
 			let got = llm_reply(chat, llm_url, env_url, llm_base, bot_name, facts, spk, eff_msg[..], reply_ctx, hsel, corpus, uid == owner_id, game, pdir, reply);
 			for x in chat.sent { act_ids.push(x); }
 			while act_ids.len > 400 { remove_at(act_ids, 0); }

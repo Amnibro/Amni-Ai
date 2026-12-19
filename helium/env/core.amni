@@ -718,6 +718,24 @@ fn env_idle(a Chat&, late byte[>..]&, who byte[>..]&) bool {
 	if clock() - a.typ > 3.7 { a.typ = clock(); var p byte[>..] = []; p.append("{\"code\":\""); esc_json(a.code, p); p.append("\"}"); net::sio_emit(a.s, "typing", p); }
 	true
 }
+fn env_say(a Chat&, umid int, tid int, txt const byte[:]) int {
+	var p byte[>..] = []; if tid > 0 { format(p, "{\"parentId\":", tid, ",\"content\":\""); } else { p.append("{\"code\":\""); esc_json(a.code, p); p.append("\",\"content\":\""); }
+	esc_json(txt, p); if umid > 0 { format(p, "\",\"replyTo\":", umid, "}"); } else { p.append("\"}"); }
+	let m0 = a.mid; let n0 = a.sent.len; a.mid = -1;
+	if !net::sio_emit(a.s, if tid > 0 { "send-thread-message" } else { "send-message" }, p) { a.mid = m0; return -1; }
+	var late byte[>..] = []; var who byte[>..] = []; let t0 = clock();
+	while a.mid < 0 && tid <= 0 && clock() - t0 < 4.0 { let st = net::sio_pump(a.s); if st == net::SIO_ERR || st == net::SIO_CLOSED { break; } env_drain(a, true, late, who); sleep(0.1); }
+	let id = a.mid; a.mid = m0; while a.sent.len > n0 { a.sent.pop(); } id
+}
+fn env_edit(a Chat&, id int, txt const byte[:]) bool {
+	if id <= 0 { return false; }
+	var p byte[>..] = []; format(p, "{\"messageId\":", id, ",\"channelCode\":\""); esc_json(a.code, p); p.append("\",\"content\":\""); esc_json(txt, p); p.append("\"}");
+	net::sio_emit(a.s, "edit-message", p)
+}
+fn env_say(a Replay&, umid int, tid int, txt const byte[:]) int { print("  say: ", txt); flush_stdout(); 1 }
+fn env_edit(a Replay&, id int, txt const byte[:]) bool { print("  edit: ", txt); flush_stdout(); true }
+fn env_say(a Screen&, umid int, tid int, txt const byte[:]) int { -1 }
+fn env_edit(a Screen&, id int, txt const byte[:]) bool { false }
 fn env_idle(a Replay&, late byte[>..]&, who byte[>..]&) bool { true }
 fn env_allow(a Chat&, t const byte[:]) { }
 fn env_allow(a Replay&, t const byte[:]) { if a.corpus.len + t.len + 1 < 60000 { a.corpus.push(30); a.corpus.append(t); } }
