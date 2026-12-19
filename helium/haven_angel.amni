@@ -687,8 +687,10 @@ fn haven_upload(fpath const byte[:], mime const byte[:], up const byte[:], uurl 
 	var hbase byte[>..] = [];
 	if g_haven_url.len > 0 { hbase.append(g_haven_url); } else { hbase.append("https://haven.moviethingy.xyz"); }
 	let vid = starts_with(mime, "video/");
-	if run_command(str("curl -sf --max-time ", if vid { "77" } else { "15" }, " -H 'Authorization: Bearer ", g_haven_token, "' -F '", if vid { "file" } else { "image" }, "=@", fpath, ";type=", mime, if vid { ";filename=video.mp4" } else { "" }, "' '", hbase, if vid { "/api/upload-file" } else { "/api/upload" }, "' >'", up, "' 2>/dev/null")) != 0 { return 1; }
+	let crc = run_command(str("curl -s --max-time ", if vid { "77" } else { "15" }, " -H 'Authorization: Bearer ", g_haven_token, "' -F '", if vid { "file" } else { "image" }, "=@", fpath, ";type=", mime, if vid { ";filename=video.mp4" } else { "" }, "' -o '", up, "' -w '%{http_code}' '", hbase, if vid { "/api/upload-file" } else { "/api/upload" }, "' >'", up, ".code' 2>/dev/null"));
+	var hcode byte[>..] = []; read_file(str(up, ".code"), hcode); let _ = run_command(str("rm -f '", up, ".code'"));
 	var ubuf byte[>..] = []; read_file(up, ubuf);
+	if crc != 0 || trim(hcode[..]) != "200" { print("haven upload of ", mime, " failed: curl ", crc, ", HTTP ", trim(hcode[..]), ", ", cut(ubuf[..], 160)); flush_stdout(); return 1; }
 	var ud = json::Doc{};
 	let ur, ue = json::parse(ubuf[..], ud);
 	let u, oku = json::as_string(ud, json::member(ud, ur, "url"));
@@ -3706,13 +3708,13 @@ fn video_bin() byte[>..] { var b byte[>..] = []; if !env("AMNI_VIDEO_BIN", b) ||
 fn vid_status(pre const byte[:]) byte[>..] {
 	let _ = run_command(str("'", video_bin(), "' --status '", pre, ".prog' > '", pre, ".st' 2>/dev/null"));
 	var st byte[>..] = []; read_file(str(pre, ".st"), st); let t = trim(st[..]);
-	if t.len > 0 && starts_with(t, "Step ") { str(t) } else { str("Working on it.") }
+	if t.len > 0 && !starts_with(t, "usage") { str(t) } else { str("Working on it.") }
 }
 fn video_job(bot const byte[:]) byte[>..] { let d = str(bot_home(bot), "/video"); for i in 1..d.len + 1 { if i == d.len || d[i] == '/' { make_dir(d[..i]); } } str(d, "/job") }
 fn video_reply(rc int, url const byte[:]) byte[>..] { if rc == 0 { if starts_with(url, "[file:") { str(url) } else { str("Here you go!\n", url) } } else { str(if rc == 1 { "I made it, but the upload to Haven failed. Ask me again in a minute!" } else if rc == 2 { "My video machine is short on memory right now. Give it a few minutes and ask again!" } else if rc == 3 { "That render ran too long, so I stopped it. Try a shorter clip!" } else { "The video render hit a snag. Try asking me again in a minute!" }) } }
 fn video_wait(a, sid int, head const byte[:], pre const byte[:], ext const byte[:], scope const byte[:], job const byte[:], url byte[>..]&) int {
 	let rcf = str(pre, ".rc"); let t0 = clock(); var late byte[>..] = []; var who byte[>..] = []; var last byte[>..] = []; var te = clock();
-	while !file_exists(rcf) && clock() - t0 < 960.0 {
+	while !file_exists(rcf) && clock() - t0 < 1900.0 {
 		env_idle(a, late, who); sleep(0.5);
 		if clock() - te >= 7.0 {
 			te = clock(); let st = vid_status(pre);
@@ -3977,7 +3979,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		let gsid = env_say(a, g_cur_mid, g_cur_tid, str(ghead, "\n", vid_status(gpre[..])));
 		var gimg_arg byte[>..] = [];
 		if g_img_url.len > 0 && run_command(str("curl -sfL --max-time 15 -H 'Authorization: Bearer ", g_haven_token, "' '", g_img_url[..], "' -o '", gpre, ".ref' 2>/dev/null")) == 0 && file_exists(str(gpre, ".ref")) { format(gimg_arg, " --img '", gpre, ".ref'"); }
-		write_file(str(gpre, ".sh"), str("AMNI_VIDEO_WORK='", bot_home(bot_name), "/video' AMNI_VIDEO_PROGRESS='", gpre, ".prog' timeout 900 '", video_bin(), "' --prompt '", gp_clean[..], "'", gimg_arg[..], if is_mp4 { " --mp4" } else { "" }, " --frames ", gs * 24 + 1, " --out '", gpre, ".", gext, "' > '", gpre, ".log' 2>&1\necho $? > '", gpre, ".rc'\n"));
+		write_file(str(gpre, ".sh"), str("echo '[amni-video] queued' > '", gpre, ".prog'\nAMNI_VIDEO_WORK='", bot_home(bot_name), "/video' AMNI_VIDEO_PROGRESS='", gpre, ".prog' flock -w 900 /dev/shm/amni-video.lock timeout 900 '", video_bin(), "' --prompt '", gp_clean[..], "'", gimg_arg[..], if is_mp4 { " --mp4" } else { "" }, " --frames ", gs * 24 + 1, " --out '", gpre, ".", gext, "' > '", gpre, ".log' 2>&1\necho $? > '", gpre, ".rc'\n"));
 		let gscope = if run_command("systemd-run --user --scope --quiet --collect true > /dev/null 2>&1") == 0 { str("amni-video-", gts, ".scope") } else { str("") };
 		let _ = run_command(str("(", if gscope.len > 0 { str("systemd-run --user --scope --quiet --collect --unit=", gscope, " -p MemoryMax=32G ") } else { str("") }, "sh '", gpre, ".sh' > /dev/null 2>&1) &"));
 		if g_cur_mid > 0 { write_file(gjob[..], str(g_cur_code, "\n", g_cur_mid, "\n", g_cur_tid, "\n", gsid, "\n", gpre, "\n", gext, "\n", if gscope.len > 0 { gscope[..] } else { "-" }, "\n", ghead, "\n")); }
@@ -5328,6 +5330,7 @@ fn main() {
 		if !haven_login(haven_url, hu, hp, tok) { print(bot_name, " Haven login failed"); return; }
 	}
 	g_haven_token.clear(); g_haven_token.append(tok);
+	for x, i in av { if i == 1 && x == "--upload-check" { for y, j in av { if j == 2 { var cu byte[>..] = []; let cr = haven_upload(y, if ends_with(y, ".mp4") { "video/mp4" } else { "image/png" }, str(y, ".up.json"), cu); print(bot_name, " upload check: rc=", cr, " ", cu); let _ = run_command(str("rm -f '", y, ".up.json'")); exit(if cr == 0 { 0 } else { 1 }); } } return; } }
 	var auth_json byte[>..] = [];
 	auth_json.append("{\"token\":\""); esc_json(tok, auth_json); auth_json.append("\"}");
 	var hdrs byte[>..] = [];
