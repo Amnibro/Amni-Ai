@@ -608,6 +608,9 @@ fn test_video() {
 	check("video tool saves an mp4", tool_run(ms, "video_make", "{\"prompt\":\"waves\",\"mp4\":true,\"frames\":17}", o) && ends_with(o, ".mp4"));
 	check("video tool needs a prompt", !tool_run(ms, "video_make", "{}", o) && contains(o, "prompt is required"));
 	check("video tool reports a missing image", !tool_run(ms, "video_make", "{\"prompt\":\"x\",\"image\":\"/nonexistent.png\"}", o) && contains(o, "image not found"));
+	check("video tool reads free memory", mem_free_mb("MemTotal:       61000000 kB\nMemAvailable:    2048000 kB\nSwapFree: 1 kB\n") == 2000 && mem_free_mb("nothing") == -1);
+	check("video tool reports the generator error", video_fail("\r  |####| 3/7\rAMNI_GIF_ERR: wan2.2 vid_gen failed rc=143\n") == "video generation failed: wan2.2 vid_gen failed rc=143. The Wan2.2 run stopped before finishing. Low free memory is the usual cause.");
+	check("video tool strips progress noise", video_fail("a\rb\n") == "video generation failed: a b\n");
 }
 fn test_node() {
 	check("node default wake word", node_wake()[..] == "hey amni");

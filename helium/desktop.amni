@@ -16,14 +16,14 @@ extern "libc.so.6" {
 	fn d_execv(p uint, a uint) i32 = "execv";
 }
 struct Line { t byte[>..] = [], m bool = false, b bool = false }
-struct Block { kind int = 0, text byte[>..] = [], tool byte[>..] = [], args byte[>..] = [], res byte[>..] = [], id byte[>..] = [], tok byte[>..] = [], skill byte[>..] = [], st int = 0, open bool = false, lines Line[>..] = [], lw f32 = 0.0, h f32 = 0.0, before int = 0, after int = 0, ckpt int = 0, folded int = 0, win int = 0, rev int = 0, mi int = 0 }
+struct Block { kind int = 0, text byte[>..] = [], tool byte[>..] = [], args byte[>..] = [], res byte[>..] = [], id byte[>..] = [], tok byte[>..] = [], skill byte[>..] = [], st int = 0, open bool = false, lines Line[>..] = [], lw f32 = 0.0, h f32 = 0.0, before int = 0, after int = 0, ckpt int = 0, folded int = 0, win int = 0, rev int = 0, mi int = 0, vid int = -1 }
 struct Sess { id byte[>..] = [], title byte[>..] = [], mt int = 0 }
 struct Ctl { x f32 = 0.0, y f32 = 0.0, w f32 = 0.0, h f32 = 0.0, g int = 0, name byte[>..] = [] }
 let C_BG = 0x08090B; let C_BG2 = 0x0D0F12; let C_PANEL = 0x111418; let C_PANEL2 = 0x161A20; let C_BORDER = 0x20242B; let C_BORDER2 = 0x2E343D;
 let C_TEXT = 0xEDEFF2; let C_SOFT = 0xA7ADB6; let C_DIM = 0x6D747D; let C_ACCENT = 0xC89B4E; let C_ASOFT = 0xE2BC7C; let C_GOLD = 0xE8B04B; let C_INK = 0x120C03; let C_ERR = 0xFF6B6B;
 var W = 1280; var H = 800; var FRAME = 0; var SHOT = false; var PX f32 = 0.0; var PY f32 = 0.0;
 var F_BODY = ui::Font{0}; var F_SEMI = ui::Font{0}; var F_SMALL = ui::Font{0}; var F_MONO = ui::Font{0};
-var LOGO = ui::Image{}; var HAS_LOGO = false;
+var LOGO = ui::Image{}; var HAS_LOGO = false; var VP byte[>..][>..] = []; var VT int[>..] = []; var VA f32[>..] = [];
 var BL Block[>..] = []; var LOFF = 0; var SID byte[>..] = []; var RSID byte[>..] = [];
 var SS Sess[>..] = []; var SS_T = -10.0; var TC_ID byte[>..][>..] = []; var TC_T byte[>..][>..] = [];
 var PT byte[>..][>..] = []; var PC byte[>..][>..] = []; var PS byte[>..][>..] = []; var PEND_T = -10.0;
@@ -273,7 +273,13 @@ fn poll_probe() {
 }
 fn clean(s const byte[:]) byte[>..] { var t = str(s); if starts_with(t, "[untrusted") { let n = find(t, "\n", 0); if n > 0 { t = str(t[n + 1..]); } } let z = find(t, "\n[/untrusted", 0); if z >= 0 { t = str(t[..z]); } t }
 fn after(s const byte[:], key const byte[:], stop byte) byte[>..] { let q = find(s, key, 0); if q < 0 { return str(""); } var e = q + key.len; while e < s.len && s[e] != stop && s[e] != '\n' { e++; } str(s[q + key.len..e]) }
-fn set_res(b Block&, ct const byte[:]) { b.res = clean(ct); b.st = if contains(b.res, "needs approval") { 3 } else if starts_with(b.res, "error") || starts_with(b.res, "refused") || contains(b.res, "\n[exit ") { 2 } else { 1 }; b.tok = after(b.res, "term confirm ", ' '); b.skill = after(b.res, "skills approve ", ' '); b.lw = 0.0; }
+fn vid_slot(p const byte[:]) int {
+	for k in 0..VP.len { if VP[k] == p { return k; } }
+	var t byte[>..] = []; let pp = str(p, ".png"); var id = 0; var a f32 = 0.0;
+	if read_file(pp, t) && t.len > 24 { let lt = gfx::load_texture(pp, 0); let pw = (t[18] as int) << 8 | (t[19] as int); let ph = (t[22] as int) << 8 | (t[23] as int); if lt.id != 0 && pw > 0 && ph > 0 { id = lt.id as int; a = ph as f32 / pw as f32; } }
+	VP.push(str(p)); VT.push(id); VA.push(a); VP.len - 1
+}
+fn set_res(b Block&, ct const byte[:]) { b.res = clean(ct); b.vid = if b.tool == "video_make" && starts_with(b.res, "saved ") { vid_slot(after(b.res, "saved ", '\n')) } else { -1 }; b.st = if contains(b.res, "needs approval") { 3 } else if starts_with(b.res, "error") || starts_with(b.res, "refused") || contains(b.res, "\n[exit ") || (b.tool == "video_make" && !starts_with(b.res, "saved ")) { 2 } else { 1 }; b.tok = after(b.res, "term confirm ", ' '); b.skill = after(b.res, "skills approve ", ' '); b.lw = 0.0; }
 fn push_block(kind int, text const byte[:]) { var b = Block{}; b.kind = kind; b.text.append(text); BL.push(copy(b)); }
 fn add_line(ln const byte[:]) {
 	var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 { return; }
@@ -580,10 +586,17 @@ fn draw_lines(c ui::Context, ls Line[>..]&, x f32, y f32, w f32, fg int, f ui::F
 	var yy = y;
 	for l in ls { let h = lh(l); if l.m { ui::fill_rect(c, ui::rect(x, yy, w, h), 0.0, col(C_PANEL)); txt(c, x + 12.0, yy, w - 24.0, h, l.t, F_MONO, C_SOFT); } else if l.t.len > 0 { txt(c, x, yy, w, h, l.t, if l.b { F_SEMI } else { f }, fg); } yy += h; }
 }
-fn card_h(b Block&) f32 { if b.st != 3 || !((b.tok.len > 0 && pend_cmd(b.tok) >= 0) || (b.skill.len > 0 && has_skill(b.skill))) { 0.0 } else { 12.0 + 22.0 + 8.0 + 20.0 + 12.0 + 44.0 + 12.0 + 16.0 } }
+fn card_h(b Block&) f32 { if b.vid >= 0 { 12.0 + (if VA[b.vid] > 0.0 { min(280.0, 280.0 * VA[b.vid]) + 12.0 } else { 0.0 }) + 44.0 + 12.0 + 16.0 } else if b.st != 3 || !((b.tok.len > 0 && pend_cmd(b.tok) >= 0) || (b.skill.len > 0 && has_skill(b.skill))) { 0.0 } else { 12.0 + 22.0 + 8.0 + 20.0 + 12.0 + 44.0 + 12.0 + 16.0 } }
 fn card(c ui::Context, b Block&, x f32, y f32, w f32) {
 	let st, r = slot(c, x, y, w, card_h(b) - 16.0); if st == 0 { return; }
 	ui::fill_rect(c, r, 4.0, col(C_PANEL)); ui::stroke_rect(c, r, 4.0, 1.0, col(C_BORDER2));
+	if b.vid >= 0 {
+		let a = VA[b.vid]; let ph = min(280.0, 280.0 * a); let vw = (w - 32.0 - 36.0) / 4.0; let vy = y + 12.0 + (if a > 0.0 { ph + 12.0 } else { 0.0 });
+		if a > 0.0 { ui::draw_image(c, ui::rect(r.x + 16.0, r.y + 12.0, if a > 1.0 { 280.0 / a } else { 280.0 }, ph), ui::image_id(VT[b.vid] as u32), ui::rgb(255, 255, 255)); }
+		if btn(c, x + 16.0, vy, vw, 44.0, "Play", 1) { run_command(str("setsid -f xdg-open ", desk_shq(VP[b.vid]), " >/dev/null 2>&1")); }
+		if btn(c, x + 16.0 + vw + 12.0, vy, vw, 44.0, "Show folder", 0) { run_command(str("setsid -f xdg-open \"$(dirname ", desk_shq(VP[b.vid]), ")\" >/dev/null 2>&1")); }
+		return;
+	}
 	let term = b.tok.len > 0; let k = pend_cmd(b.tok); let cmd = if term && k >= 0 { copy(PC[k]) } else { copy(b.skill) };
 	txt(c, r.x + 16.0, r.y + 12.0, w - 32.0, 22.0, if term { "Run this command?" } else { "Add this skill?" }, F_SEMI, C_TEXT);
 	ui::fill_rect(c, ui::rect(r.x + 16.0, r.y + 42.0, w - 32.0, 20.0), 0.0, col(C_BG2)); txt(c, r.x + 24.0, r.y + 42.0, w - 48.0, 20.0, fit(cmd, F_MONO, w - 48.0), F_MONO, C_TEXT);
