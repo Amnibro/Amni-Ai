@@ -47,9 +47,12 @@ fn check_status() {
 	if av.len >= 3 {
 		if !read_file(av[2], text) { text.clear(); }
 	}
+	let q = find_from(text, "[amni-video] queued", 0);
 	let c = find_from(text, "get_learned_condition completed", 0);
 	let s = find_from(text, "sampling completed", 0);
-	if s >= 0 {
+	if q >= 0 {
+		print("Waiting for another video to finish first.");
+	} else if s >= 0 {
 		print("Step 3 of 3: turning the frames into a video.");
 	} else if c >= 0 {
 		let from = c + "get_learned_condition completed".len;
@@ -122,6 +125,10 @@ fn parse_args() {
 	if prompt.len == 0 || out_path.len == 0 {
 		print("usage: amni_video --prompt <text> [--img <start image>] [--mp4] [--hd] [--frames 97] --out <path>");
 		exit(2);
+	}
+	var progress byte[>..] = [];
+	if env("AMNI_VIDEO_PROGRESS", progress) && progress.len > 0 {
+		write_file(progress, "");
 	}
 }
 var home byte[>..];
