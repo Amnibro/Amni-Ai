@@ -77,8 +77,9 @@ fn term_run(backend const byte[:], cmd const byte[:], out byte[>..]&) bool {
 	out.clear();
 	let risk = risk_of(cmd);
 	if risk == "refuse" { out.append("refused: this command matches a destructive pattern and will not run even with confirmation"); return false; }
+	if getenv_or("AMNI_PLAN", "0") == "1" && risk != "low" { out.append("plan mode: command not run. Write the plan and wait for the owner to turn plan mode off.\n"); out.append(cut_utf8(cmd, 300)); return false; }
 	let prog = word0(cmd);
-	let auto = risk == "low" || covered(prog, backend);
+	let auto = risk == "low" || covered(prog, backend) || getenv_or("AMNI_TERM_AUTO", "0") == "1";
 	if auto { let rc = exec_capture(backend, cmd, out); if rc != 0 { out.append(str("\n[exit ", rc, "]")); } return rc == 0; }
 	let token = str("term_", time_ns());
 	var p byte[>..] = []; p.append("{\"token\":"); jq(p, token); p.append(",\"backend\":"); jq(p, backend); p.append(",\"cmd\":"); jq(p, cmd); p.append(",\"risk\":"); jq(p, risk); p.append(",\"prog\":"); jq(p, prog); p.append("}\n");

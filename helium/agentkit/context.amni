@@ -125,7 +125,7 @@ fn project_notes(start const byte[:]) byte[>..] {
 	var dirs byte[>..][>..] = [];
 	var d byte[>..] = []; d.append(start);
 	while d.len > 0 { dirs.push(copy(d)); if d == "/" { break; } let p = str(parent_dir(d)); if p.len == 0 || p == d { break; } d.clear(); d.append(p); }
-	let nv = getenv_or("AMNI_CONTEXT_FILES", "AGENTS.md"); let names = split(nv, ':');
+	let nv = getenv_or("AMNI_CONTEXT_FILES", "AGENTS.md"); if nv == "0" { return str(""); } let names = split(nv, ':');
 	let cap, cok = parse_int(getenv_or("AMNI_CONTEXT_FILES_BYTES", str(max(7000, SPILL_CAP))));
 	var o byte[>..] = [];
 	var k = dirs.len;

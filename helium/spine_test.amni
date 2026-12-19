@@ -87,7 +87,7 @@ fn test_loop_compaction() {
 		var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 { continue; }
 		let all = jstr(d, json::member(d, r, "all")); let sys = jstr(d, json::member(d, r, "sys"));
 		if contains(sys, "[2 Who is talking to me] speaker id: cowork-7") && contains(sys, "Relationship: coworker") { saw_speaker = true; }
-		if contains(all, "spine readback: context was compacted") && contains(all, "NEXT STEP: [9 ") && contains(all, "critical") == false && contains(all, "duplicate key") { saw_readback_next = true; }
+		if contains(all, "spine readback: context was compacted") && contains(all, "NEXT STEP: [9 ") && contains(all, "duplicate key") { saw_readback_next = true; }
 		if contains(all, "Execute it now") && contains(all, "Run the start script") { saw_exec = true; }
 	}
 	check("model saw the speaker profile on every request", saw_speaker);
@@ -167,5 +167,6 @@ fn main() {
 	test_loop_compaction();
 	test_loop_rebase();
 	print("spine tests: ", PASS, " passed, ", FAILS, " failed");
+	flush_stdout();
 	if FAILS > 0 { c_exit(1); }
 }

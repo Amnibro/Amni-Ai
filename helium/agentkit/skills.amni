@@ -64,6 +64,7 @@ fn pending_dir() byte[>..] { join_path(skill_dirs()[0], ".pending") }
 fn auto_approve() bool { var v byte[>..] = []; env("AMNI_SKILL_AUTO_APPROVE", v) && v == "1" }
 fn skill_propose(op const byte[:], name const byte[:], content const byte[:], old const byte[:], out byte[>..]&) bool {
 	out.clear();
+	if getenv_or("AMNI_PLAN", "0") == "1" { out.append("plan mode: skill change not written. Describe it in the plan."); return false; }
 	if !name_ok(name) { out.append("bad skill name"); return false; }
 	let cur = skill_find(name);
 	var next byte[>..] = [];

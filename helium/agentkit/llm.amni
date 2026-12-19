@@ -27,6 +27,22 @@ fn llm_stream(url const byte[:], key const byte[:], body const byte[:], sf const
 	if r == net::HTTP_PENDING { err.append("model server timed out"); return false; }
 	if h.status != 200 { err.append(str("model server HTTP ", h.status, " ", cut_utf8(h.body, 300))); return false; }
 	if h.status == 200 && pos < h.body.len { llm_sse(trim(h.body[pos..]), sf, content, ids, names, args, used); }
+	var plain = false;
+	if content.len == 0 && ids.len == 0 {
+		let raw = trim(h.body);
+		if raw.len > 1 && raw[0] == '{' as! byte {
+			var jd = json::Doc{}; let root, je = json::parse(raw, jd);
+			if je.len == 0 {
+				plain = true;
+				let jm = json::member(jd, json::element(jd, json::member(jd, root, "choices"), 0), "message");
+				let piece = jstr(jd, json::member(jd, jm, "content")); let think = jstr(jd, json::member(jd, jm, "reasoning_content"));
+				if piece.len > 0 { content.append(piece); } else if think.len > 0 { content.append(think); }
+				let u = jint(jd, json::member(jd, json::member(jd, root, "usage"), "completion_tokens"), 0); if u > 0 { used = u; }
+				json::each(jd, json::member(jd, jm, "tool_calls")) { tc => let k = jint(jd, json::member(jd, tc, "index"), ids.len); while ids.len <= k { ids.push([]); names.push([]); args.push([]); } let f = json::member(jd, tc, "function"); ids[k].append(jstr(jd, json::member(jd, tc, "id"))); names[k].append(jstr(jd, json::member(jd, f, "name"))); args[k].append(jstr(jd, json::member(jd, f, "arguments"))); };
+			}
+		}
+	}
+	if plain && content.len > 0 { append_file(sf, content); }
 	var m byte[>..] = []; m.append("{\"usage\":{\"completion_tokens\":"); m.append(str(used)); m.append("},\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"); jq(m, content);
 	if ids.len > 0 { m.append(",\"tool_calls\":["); for k in 0..ids.len { if k > 0 { m.push(','); } m.append("{\"id\":"); jq(m, if ids[k].len > 0 { str(ids[k]) } else { str("call_", k) }); m.append(",\"type\":\"function\",\"function\":{\"name\":"); jq(m, names[k]); m.append(",\"arguments\":"); jq(m, if args[k].len > 0 { str(args[k]) } else { str("{}") }); m.append("}}"); } m.push(']'); }
 	m.append("}}]}");
@@ -61,7 +77,7 @@ fn llm_post(url const byte[:], body const byte[:], d json::Doc&, msg int&, err b
 fn llm_chat(url const byte[:], sys const byte[:], user const byte[:], schema const byte[:], out byte[>..]&) bool {
 	out.clear();
 	var b byte[>..] = [];
-	b.append("{\"messages\":[{\"role\":\"system\",\"content\":"); jq(b, sys); b.append("},{\"role\":\"user\",\"content\":"); jq(b, user); b.append("}],\"temperature\":0.3,\"max_tokens\":1200,\"chat_template_kwargs\":{\"enable_thinking\":false}");
+	b.append("{\"messages\":[{\"role\":\"system\",\"content\":"); jq(b, sys); b.append("},{\"role\":\"user\",\"content\":"); jq(b, user); b.append("}],\"temperature\":0.3,\"max_tokens\":1200,\"chat_template_kwargs\":{\"enable_thinking\":"); b.append(if getenv_or("AMNI_THINK", "0") == "1" { "true" } else { "false" }); b.append("}");
 	if schema.len > 0 { b.append(",\"json_schema\":"); b.append(schema); }
 	b.push('}');
 	var d = json::Doc{}; var m = -1; var err byte[>..] = [];

@@ -21,7 +21,8 @@ const s = http.createServer((q, r) => {
     let body = {};
     try { body = JSON.parse(b); } catch (e) {}
     const msgs = body.messages || [];
-    const sys = msgs.filter(m => m.role === "system").map(m => m.content).join("\n");
+    if (!msgs.length) { r.writeHead(404, { "Content-Type": "application/json" }); r.end("{}"); return; }
+    const sys =msgs.filter(m => m.role === "system").map(m => m.content).join("\n");
     const all = JSON.stringify(msgs);
     const side = sys.includes("directly corrects the assistant") || sys.includes("running summary") || sys.includes("compile an agent's recorded findings") || sys.includes("review a game plan");
     if (!side) n++;

@@ -121,7 +121,7 @@ fn msg(role const byte[:], content const byte[:]) byte[>..] { var o byte[>..] = 
 fn chat_body(msgs byte[>..][>..]&, tools const byte[:], native bool) byte[>..] {
 	var b byte[>..] = []; b.append("{\"messages\":[");
 	for i in 0..msgs.len { if i > 0 { b.push(','); } b.append(msgs[i]); }
-	b.append("],\"temperature\":0.3,\"max_tokens\":"); b.append(getenv_or("AMNI_LLM_MAX_TOKENS", "1200")); b.append(",\"chat_template_kwargs\":{\"enable_thinking\":false}");
+	b.append("],\"temperature\":0.3,\"max_tokens\":"); b.append(getenv_or("AMNI_LLM_MAX_TOKENS", "1200")); b.append(",\"chat_template_kwargs\":{\"enable_thinking\":"); b.append(if getenv_or("AMNI_THINK", "0") == "1" { "true" } else { "false" }); b.append("}");
 	if native { b.append(",\"tools\":"); b.append(tools); b.append(",\"tool_choice\":\"auto\""); }
 	b.push('}'); b
 }
@@ -146,10 +146,12 @@ fn model_ctx(mi int, d json::Doc&) int {
 	best
 }
 var SRV_CTX = 0;
+var CTX_PROBE_NS = 0;
 var MODEL_CTX = 0;
 var CTX_SRC byte[>..] = [];
 fn probe_ctx(url const byte[:]) {
-	if SRV_CTX > 0 { return; }
+	if SRV_CTX > 0 || (CTX_PROBE_NS > 0 && time_ns() - CTX_PROBE_NS < 27000000000) { return; }
+	CTX_PROBE_NS = time_ns();
 	let o = url_origin(url); if o.len == 0 { return; }
 	var d = json::Doc{}; let r = get_json(str(o, "/props"), "", d);
 	if r >= 0 {
@@ -216,7 +218,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		last = budget_check(b, step, note);
 		if note.len > 0 { trace.append(str(note, "\n")); ctx_add(c, msg("user", note)); }
 		let fp = fence_prompt(tools);
-		if spine && ctx_tokens(c) >= rthr { spine_rebase(c, sp, 4, trace); }
+		if spine && ctx_tokens(c) >= rthr && c.offs.len - c.upto >= 8 { spine_rebase(c, sp, 4, trace); }
 		let ovh = tok_est(if native { tools.len } else { fp.len }); let bud = ctx_budget(url, ovh);
 		ctx_reload_sum(c);
 		let trig = max(bud * 17 / 20, 1);

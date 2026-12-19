@@ -250,9 +250,10 @@ fn spine_log(s Spine&, kind const byte[:], text const byte[:]) {
 }
 fn spine_rolling(s Spine&) byte[>..] {
 	var o byte[>..] = []; o.append(str("ROLLING LOG (segment ", s.segment, ")\nChanges made:\n"));
-	let from = if s.changes.len > 40 { s.changes.len - 40 } else { 0 };
+	let cap = spine_env_int("AMNI_SPINE_LOG_BYTES", 2777); var from = s.changes.len; var used = 0;
+	while from > 0 && s.changes.len - from < 40 { let l = min(s.changes[from - 1].len, 277) + 3; if used + l > cap && from < s.changes.len { break; } used += l; from--; }
 	if from > 0 { o.append(str("- [", from, " earlier entries in ", s.id, ".spine.log]\n")); }
-	for i in from..s.changes.len { o.append("- "); o.append(s.changes[i]); o.push('\n'); }
+	for i in from..s.changes.len { o.append("- "); o.append(cut_utf8(s.changes[i], 277)); o.push('\n'); }
 	o.append("Remaining:\n"); o.append(if s.remaining.len > 0 { s.remaining } else { str("(not stated yet)") }); o.push('\n');
 	o
 }
