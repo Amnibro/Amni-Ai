@@ -1,0 +1,218 @@
+import os;
+fn shq(s const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	o.push('\'');
+	for c in s {
+		if c == '\'' { o.append("'\\''"); } else { o.push(c); }
+	}
+	o.push('\'');
+	o
+}
+fn part(cmd byte[>..]&, s const byte[:]) {
+	if cmd.len > 0 { cmd.push(' '); }
+	cmd.append(s);
+}
+fn dir_of(p const byte[:]) const byte[:] {
+	var k = p.len;
+	while k > 0 {
+		if p[k - 1] == '/' { return p[..k - 1]; }
+		k -= 1;
+	}
+	return p[..0];
+}
+var prompt byte[>..];
+var img byte[>..];
+var out_path byte[>..];
+var frames_req int = 97;
+var want_mp4 bool = false;
+var want_hd bool = false;
+fn parse_args() {
+	let av = args();
+	var i = 1;
+	while i < av.len {
+		let a = av[i];
+		if (a == "--prompt" || a == "-p") && i + 1 < av.len {
+			prompt.clear();
+			prompt.append(av[i + 1]);
+			i += 1;
+		} else if (a == "--img" || a == "-i") && i + 1 < av.len {
+			img.clear();
+			img.append(av[i + 1]);
+			i += 1;
+		} else if (a == "--out" || a == "-o") && i + 1 < av.len {
+			out_path.clear();
+			out_path.append(av[i + 1]);
+			i += 1;
+		} else if a == "--frames" && i + 1 < av.len {
+			let n, ok = parse_int(trim(av[i + 1]), 10);
+			if ok { frames_req = n; }
+			i += 1;
+		} else if a == "--mp4" {
+			want_mp4 = true;
+		} else if a == "--hd" {
+			want_hd = true;
+		}
+		i += 1;
+	}
+	if prompt.len == 0 || out_path.len == 0 {
+		print("usage: amni_video --prompt <text> [--img <start image>] [--mp4] [--hd] [--frames 97] --out <path>");
+		exit(2);
+	}
+}
+var home byte[>..];
+var sd_cli byte[>..];
+var model_dir byte[>..];
+var yield_tool byte[>..];
+var nframes int = 97;
+var vid_w int = 640;
+var vid_h int = 352;
+var rep_w int = 640;
+var rep_h int = 352;
+fn load_settings() {
+	home.clear();
+	let got = env("HOME", home);
+	if !got { home.clear(); }
+	var t byte[>..] = [];
+	sd_cli.clear();
+	if env("AMNI_SD_CLI", t) && t.len > 0 {
+		sd_cli.append(t);
+	} else {
+		sd_cli.append(home);
+		sd_cli.append("/ai/Creative/Amni-Gen/bin/sdcpp-next/sd-cli");
+	}
+	var m byte[>..] = [];
+	model_dir.clear();
+	if env("AMNI_LTX_DIR", m) && m.len > 0 {
+		model_dir.append(m);
+	} else {
+		model_dir.append(home);
+		model_dir.append("/ai/Creative/Amni-Gen/models/ltx25");
+	}
+	yield_tool.clear();
+	yield_tool.append(home);
+	yield_tool.append("/ai/Amni-Ai/helium/gpu_yield");
+	var n = clamp(frames_req, 25, 121);
+	n = (n - 1) / 8 * 8 + 1;
+	nframes = n;
+	vid_w = 640;
+	vid_h = 352;
+	if want_hd {
+		rep_w = 1280;
+		rep_h = 704;
+	} else {
+		rep_w = 640;
+		rep_h = 352;
+	}
+}
+var work byte[>..];
+fn make_work() {
+	work.clear();
+	format(work, "/tmp/amni_video_", time_ns());
+	make_dir(work);
+	if file_exists(yield_tool) {
+		var c1 byte[>..] = [];
+		format(c1, yield_tool, " adam-helium.service");
+		run_command(c1);
+		var c2 byte[>..] = [];
+		format(c2, yield_tool, " ami-helium.service");
+		run_command(c2);
+	}
+}
+fn model_file(name const byte[:]) byte[>..] {
+	var p byte[>..] = [];
+	p.append(model_dir);
+	p.append(name);
+	shq(p)
+}
+fn generate() {
+	var c byte[>..] = [];
+	part(c, "cat");
+	part(c, model_file("/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf"));
+	part(c, model_file("/ltx-2.5-video-vae-conv-bf16.safetensors"));
+	part(c, model_file("/ltx-2.5-audio-vae-bf16.safetensors"));
+	part(c, "> /dev/null 2>&1;");
+	part(c, "(cat");
+	part(c, model_file("/ltx-2.5-22b-distilled-UD-Q3_K_XL.gguf"));
+	part(c, "> /dev/null 2>&1 &);");
+	part(c, "GGML_VK_VISIBLE_DEVICES=0");
+	part(c, "MESA_VK_DEVICE_SELECT='1002:747e!'");
+	var ld byte[>..] = [];
+	ld.append("LD_LIBRARY_PATH=");
+	ld.append(shq(dir_of(sd_cli)));
+	part(c, ld);
+	part(c, shq(sd_cli));
+	part(c, "-M vid_gen");
+	part(c, "--diffusion-model");
+	part(c, model_file("/ltx-2.5-22b-distilled-UD-Q3_K_XL.gguf"));
+	part(c, "--vae");
+	part(c, model_file("/ltx-2.5-video-vae-conv-bf16.safetensors"));
+	part(c, "--audio-vae");
+	part(c, model_file("/ltx-2.5-audio-vae-bf16.safetensors"));
+	part(c, "--llm");
+	part(c, model_file("/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf"));
+	part(c, "--cfg-scale 1.0 --sampling-method euler --steps 8 --offload-to-cpu --mmap --vae-tiling -W 640 -H 352 --fps 24");
+	part(c, "--video-frames");
+	var fs byte[>..] = [];
+	format(fs, nframes);
+	part(c, fs);
+	part(c, "-p");
+	part(c, shq(prompt));
+	if img.len > 0 && file_exists(img) {
+		part(c, "-i");
+		part(c, shq(img));
+	}
+	if want_hd {
+		part(c, "--hires --hires-upscalers-dir");
+		part(c, model_file("/upscalers"));
+		part(c, "--hires-upscaler ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0 --hires-steps 3 --hires-sigmas 0.85,0.725,0.421875,0.0");
+	}
+	var webm byte[>..] = [];
+	format(webm, work, "/out.webm");
+	part(c, "-o");
+	part(c, webm);
+	part(c, "> /dev/null 2>&1");
+	let rc = run_command(c);
+	if rc != 0 || !file_exists(webm) {
+		var rm byte[>..] = [];
+		format(rm, "rm -rf ", work);
+		run_command(rm);
+		print("AMNI_GIF_ERR: ltx-2.5 vid_gen failed rc=", rc);
+		exit(4);
+	}
+}
+fn encode_output() {
+	var c byte[>..] = [];
+	part(c, "nice -n 19 ffmpeg -y -threads 7 -i");
+	var webm byte[>..] = [];
+	format(webm, work, "/out.webm");
+	part(c, webm);
+	if want_mp4 {
+		part(c, "-c:v libx264 -pix_fmt yuv420p -crf 20 -c:a aac -b:a 128k -movflags +faststart");
+		part(c, shq(out_path));
+	} else {
+		part(c, "-vf");
+		part(c, "\"fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=2\"");
+		part(c, "-loop 0");
+		part(c, shq(out_path));
+	}
+	part(c, "> /dev/null 2>&1");
+	let rc = run_command(c);
+	var rm byte[>..] = [];
+	format(rm, "rm -rf ", work);
+	run_command(rm);
+	if rc != 0 || !file_exists(out_path) {
+		print("AMNI_GIF_ERR: ffmpeg encode failed rc=", rc);
+		exit(5);
+	}
+	print("AMNI_GIF_OK: ", out_path, " (", rep_w, "x", rep_h, " ", nframes, "f@24fps)");
+}
+fn run_video() {
+	parse_args();
+	load_settings();
+	make_work();
+	generate();
+	encode_output();
+}
+fn main() {
+	run_video();
+}
