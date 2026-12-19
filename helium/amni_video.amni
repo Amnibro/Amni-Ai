@@ -20,6 +20,71 @@ fn dir_of(p const byte[:]) const byte[:] {
 	}
 	return p[..0];
 }
+fn find_from(h const byte[:], n const byte[:], from int) int {
+	var i = from;
+	while i + n.len <= h.len {
+		if h[i..i + n.len] == n { return i; }
+		i += 1;
+	}
+	return -1;
+}
+fn num_back(t const byte[:], end int, lo int) int, int, bool {
+	var s = end;
+	while s > lo && t[s - 1] >= '0' && t[s - 1] <= '9' { s -= 1; }
+	if s == end { return 0, 0, false; }
+	var v = 0;
+	var k = s;
+	while k < end {
+		v = v * 10 + (t[k] - '0') as int;
+		k += 1;
+	}
+	return s, v, true;
+}
+fn check_status() {
+	let av = args();
+	if av.len < 2 || !(av[1] == "--status") { return; }
+	var text byte[>..] = [];
+	if av.len >= 3 {
+		if !read_file(av[2], text) { text.clear(); }
+	}
+	let c = find_from(text, "get_learned_condition completed", 0);
+	let s = find_from(text, "sampling completed", 0);
+	if s >= 0 {
+		print("Step 3 of 3: turning the frames into a video.");
+	} else if c >= 0 {
+		let from = c + "get_learned_condition completed".len;
+		var found = false;
+		var first = 0;
+		var second = 0;
+		var j = from;
+		while j + 3 <= text.len {
+			if text[j..j + 3] == " - " {
+				var e = j + 3;
+				while e < text.len && text[e] != '\n' && text[e] != '\r' { e += 1; }
+				let rest = text[j + 3..e];
+				let rate = find_from(rest, "s/it", 0) >= 0 || find_from(rest, "it/s", 0) >= 0;
+				let s2, b, ok2 = num_back(text, j, from);
+				if ok2 && s2 > from && text[s2 - 1] == '/' {
+					let s1, a, ok1 = num_back(text, s2 - 1, from);
+					if ok1 && b > 0 && b >= a && rate {
+						found = true;
+						first = a;
+						second = b;
+					}
+				}
+			}
+			j += 1;
+		}
+		if found {
+			print("Step 2 of 3: drawing the frames, ", first * 100 / second, "% done.");
+		} else {
+			print("Step 2 of 3: drawing the frames.");
+		}
+	} else {
+		print("Step 1 of 3: loading the video model and reading your prompt.");
+	}
+	exit(0);
+}
 var prompt byte[>..];
 var img byte[>..];
 var out_path byte[>..];
@@ -212,7 +277,13 @@ fn check_memory() {
 var work byte[>..];
 fn make_work() {
 	work.clear();
-	format(work, "/tmp/amni_video_", time_ns());
+	var base byte[>..] = [];
+	let okw = env("AMNI_VIDEO_WORK", base);
+	if !okw || base.len == 0 {
+		base.clear();
+		base.append("/tmp");
+	}
+	format(work, base, "/amni_video_", time_ns());
 	make_dir(work);
 	if file_exists(yield_tool) {
 		var c1 byte[>..] = [];
@@ -283,7 +354,15 @@ fn generate() {
 	format(webm, work, "/out.webm");
 	part(c, "-o");
 	part(c, webm);
-	part(c, "> /dev/null 2>&1");
+	var prog byte[>..] = [];
+	let okp = env("AMNI_VIDEO_PROGRESS", prog);
+	if okp && prog.len > 0 {
+		part(c, ">");
+		part(c, shq(prog));
+		part(c, "2>&1");
+	} else {
+		part(c, "> /dev/null 2>&1");
+	}
 	let rc = run_command(c);
 	if rc != 0 || !file_exists(webm) {
 		var rm byte[>..] = [];
@@ -330,5 +409,6 @@ fn run_video() {
 	encode_output();
 }
 fn main() {
+	check_status();
 	run_video();
 }

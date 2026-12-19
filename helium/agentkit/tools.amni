@@ -61,9 +61,11 @@ fn video_make(prompt const byte[:], image const byte[:], mp4 bool, hd bool, secs
 	if !file_exists(bin) { out.append(str("video generator not found at ", bin)); return false; }
 	if image.len > 0 && !file_exists(image) { out.append(str("image not found: ", image)); return false; }
 	let dir = getenv_or("AMNI_VIDEO_DIR", home_path("Videos/amni-ai")); make_dirs(dir);
-	let f = str(dir, "/video-", time_ns() / 1000000, if mp4 { ".mp4" } else { ".gif" }); let lg = str(f, ".log");
-	run_command(str(shq(bin), " --prompt ", shq(trim(prompt)), if image.len > 0 { str(" --img ", shq(image)) } else { str("") }, if mp4 { " --mp4" } else { "" }, if hd { " --hd" } else { "" }, " --frames ", video_frames(secs), " --out ", shq(f), " > ", shq(lg), " 2>&1"));
-	var t byte[>..] = []; read_file(lg, t); delete_file(lg);
+	let f = str(dir, "/video-", time_ns() / 1000000, if mp4 { ".mp4" } else { ".gif" }); let lg = str(f, ".log"); let pg = str(f, ".prog"); let rcf = str(f, ".rc"); let stf = str(f, ".st");
+	run_command(str("(AMNI_VIDEO_PROGRESS=", shq(pg), " ", shq(bin), " --prompt ", shq(trim(prompt)), if image.len > 0 { str(" --img ", shq(image)) } else { str("") }, if mp4 { " --mp4" } else { "" }, if hd { " --hd" } else { "" }, " --frames ", video_frames(secs), " --out ", shq(f), " > ", shq(lg), " 2>&1; echo $? > ", shq(rcf), ") &"));
+	let sf = getenv_or("AMNI_STREAM_FILE", ""); let head = str("On it! I'm making a ", (video_frames(secs) - 1) / 24, "-second ", if mp4 { "video with sound" } else { "GIF" }, if image.len > 0 { " from your picture" } else { "" }, "."); let t0 = clock(); var te = -10.0; var last byte[>..] = [];
+	while !file_exists(rcf) && clock() - t0 < 1200.0 { if sf.len > 0 && clock() - te >= 3.0 { te = clock(); run_command(str(shq(bin), " --status ", shq(pg), " > ", shq(stf), " 2>/dev/null")); var st byte[>..] = []; read_file(stf, st); let s1 = trim(st[..]); if s1.len > 0 && s1 != last[..] { last.clear(); last.append(s1); append_file(sf, str("\x1e", head, "\n", s1)); } } sleep(0.5); }
+	var t byte[>..] = []; read_file(lg, t); delete_file(lg); delete_file(pg); delete_file(rcf); delete_file(stf);
 	if !file_exists(f) { out.append(video_fail(t)); return false; }
 	run_command(str("ffmpeg -y -i ", shq(f), " -frames:v 1 ", shq(str(f, ".png")), " >/dev/null 2>&1"));
 	let q = find(t, "AMNI_GIF_OK: ", 0); let a = if q >= 0 { find(t, " (", q) } else { -1 }; let z = if a >= 0 { find(t, ")", a) } else { -1 };
