@@ -2724,6 +2724,11 @@ fn tools_selftest() bool {
 	let rv3 = pick_chat_reaction("@adam react with 🎯 to this!", true, 102, em);
 	let ok_r2 = rv2 == 0 && rv3 == 3 && em[..] == "🎯" && !should_react_now(2, false, 2, 200.0, 0) && should_react_now(2, false, 5, 200.0, 1);
 	if !ok_r1 || !ok_r2 { print("tools_selftest FAIL pick_chat_reaction: ", em); run_command(str("rm -rf '", td, "'")); return false; }
+	let vg_ok = wants_video_gen("@Adam make a video of a fox running through snow") && wants_video_gen("@Adam animate this so the waves roll") && wants_video_gen("can I get a 5 second gif of a cat dancing?") && wants_video_gen("@Adam clip of a kite in the wind") && !wants_video_gen("did you see the video of the launch?") && !wants_video_gen("can you make videos?") && !wants_video_gen("make a gift list for my mom") && !wants_video_gen("how do I make a gif") && !wants_video_gen("I need a paper clip holder");
+	var vs1 byte[>..] = []; video_subject("@Adam make me a 5 second video of a fox running through snow please", "Adam", vs1);
+	var vs2 byte[>..] = []; video_subject("@Adam make a video", "Adam", vs2);
+	var vs3 byte[>..] = []; video_subject("@Adam animate this so the waves roll!", "Adam", vs3);
+	if !vg_ok || vs1[..] != "a fox running through snow" || vs2.len != 0 || vs3[..] != "the waves roll" || video_secs("a 5 second video") != 5 || video_secs("a 10-sec clip") != 5 || video_secs("give me a 3s gif") != 3 || video_secs("a video of 3 cats") != 0 { print("tools_selftest FAIL video routing: ", vg_ok, " [", vs1, "] [", vs2, "] [", vs3, "]"); run_command(str("rm -rf '", td, "'")); return false; }
 	var si_test byte[>..] = []; exec_tool("self_info", "", "", td, si_test);
 	let hw_guard_ok = egress_bad_chat("on what hardware. how much vram do you have", "", "I'm running Qwen4-35B-A3B locally.", ew) && !egress_bad_chat("on what hardware. how much vram do you have", "", "I run on dual AMD Radeon GPUs (RX 7800 XT 16 GB + RX 9060 XT 16 GB) with 32 GB GDDR6 VRAM total.", ew);
 	let roast_twin_ok = egress_bad_chat("that was pretty mid", "", "Yeah, fair enough. Let me try again:\n\nYou guys are so locked into your own little echo chamber that you think every chat is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.", ew, "Amnibro: @Adam roast the folks here\nAmi: Here is the roast, Amnibro:\n\nYou guys are so stuck in your own little echo chamber that you think every conversation is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.\nAmnibro: that was pretty mid");
@@ -2795,7 +2800,7 @@ fn tools_selftest() bool {
 	let moss_math_ok = sphere_lut::selftest() && leak_ok && ip_cm[..] == "cookie monster working at a bank being robbed" && dir_ok && tune_ok && contains(mp_td[..], "90-degree top-down") && egress_bad_chat("you made GW a redcoat", "", "@ANCsemi this is what I was going for.", ew) && !has_real_math_or_tally("Emerson Ovation 3.5 standard Avalgen=0 and Himon=0") && has_real_math_or_tally("what is 14 * 7") && sg_life[..] != "exact_calc";
 	if !contains(pb_s[..], "saved playbook") || !contains(pb_q[..], "Selftest Playbook") || !contains(pb_tr[..], "selftest_pb") || !kv_ok || !dr_ok || !fact_gate_ok || !contains(tf_a[..], "TaskFlow #1") || !contains(tf_d[..], "completed") || kl_o[..] != "Read the product page." || !contains(own_r[..], "Amnibro's custom cipher") || !egress_bad_chat("tell me about amni-crypt", "", "Amni-Crypt is my own cipher.", ew) || !img_guard_ok || !img_want_ok || !sv_ok || !voc_ok || !moss_math_ok { print("tools_selftest FAIL peak harness v3: ", sv_out, " | ", tn2, " | ", sg_life); run_command(str("rm -rf '", td, "'")); return false; }
 	run_command(str("rm -rf '", td, "'"));
-	print("tools selftest: 52/52 pure-Helium checks ok (eval_expression+auto_math, seq_hint+cont, count_tally+range, hc_run+multifile+edit_file+3sat, deep_research, knowledge_vault+wikilinks, skill_playbook+triggers, task_flow, delegate_subagent, workspace, session, get_time, strip_html, parse_ddg_lite+rss_news, haven_kb, amni_kb+helium_spec+research+price_guard, channel_history, chat_reactions, vision_extract, asimov_precision, name+cipher_redact, round_unwrap, keep_links, image_gen+img2img+reangle+lora_tune+moss_enrich, vocative_gate, self_you_strip, fact_gate, egress guards)");
+	print("tools selftest: 53/53 pure-Helium checks ok (video_routing, eval_expression+auto_math, seq_hint+cont, count_tally+range, hc_run+multifile+edit_file+3sat, deep_research, knowledge_vault+wikilinks, skill_playbook+triggers, task_flow, delegate_subagent, workspace, session, get_time, strip_html, parse_ddg_lite+rss_news, haven_kb, amni_kb+helium_spec+research+price_guard, channel_history, chat_reactions, vision_extract, asimov_precision, name+cipher_redact, round_unwrap, keep_links, image_gen+img2img+reangle+lora_tune+moss_enrich, vocative_gate, self_you_strip, fact_gate, egress guards)");
 	var ztk byte[>..] = []; var ztf byte[>..] = [];
 	let z1 = wants_azno_chart("@adam post the TSLA chart 15m", "", ztk, ztf) && ztk[..] == "TSLA" && ztf[..] == "15m";
 	let z2 = wants_azno_chart("show me a chart of bitcoin", "", ztk, ztf) && ztk[..] == "BTC" && ztf[..] == "1h" && wants_azno_chart("@Adam how is bitcoin looking", "", ztk, ztf) && ztk[..] == "BTC";
@@ -3608,7 +3613,7 @@ fn build_bot_sys(llm_base const byte[:], bot_name const byte[:], facts const byt
 	sys.append("  5) GOAL CHECK: Track progress against the user's goal. When a task needs action, report results only after executing it and observing them.\n");
 	sys.append("\n\nYOUR REAL ARCHITECTURE (ground truth — NEVER invent fake ConvNets, CNNs, or made-up layers):\n");
 	format(sys, "- Model & Hardware: ", mname[..], " on Vulkan compute across dual AMD Radeon GPUs totaling 32 GB GDDR6 VRAM (AMD Radeon RX 7800 XT 16 GB GDDR6 + AMD Radeon RX 9060 XT 16 GB GDDR6), with zero-resident on-demand disk offload (0 MB idle VRAM, fast cold pull when needed), powered by the Amni-Ai Helium Peak Harness v3 + 3D ATEX TMU Spine.\n");
-	sys.append("- Local Image, Markup & GIF Pipeline (Amni-Gen + Vision Grounding): Z-Image-Turbo and MOSS-Image run locally on-demand on the Radeon RX 9060 XT via `amni_gen` (:8763), Wan 2.2 I2V runs locally on-demand on the Radeon RX 7800 XT for animated GIFs/videos (`amni_gif`), Granite Vision 3.3 Q8_0 (:8799) handles fast OCR/document/meme vision, and Adam Qwen4-35B-A3B Peak + pure-Helium PNG renderer (:8798) marks up photos (`markup_image`) to circle/box lost objects and visual puzzle solutions — zero cloud APIs. NEVER invent `.jpg`/`.png` filenames, `/uploads/` paths, or `@amni_scient` bot mentions!\n");
+	sys.append("- Local Image, Markup & GIF Pipeline (Amni-Gen + Vision Grounding): Z-Image-Turbo and MOSS-Image run locally on-demand on the Radeon RX 9060 XT via `amni_gen` (:8763), LTX-2.5 runs locally on-demand on the Radeon RX 7800 XT for 2 to 5 second videos with sound and animated GIFs, from a text description or from a posted photo (`amni_video`; people ask with \"make a video of <subject and how it moves>\" or reply to a photo with \"animate this\"; it takes about two minutes), Granite Vision 3.3 Q8_0 (:8799) handles fast OCR/document/meme vision, and Adam Qwen4-35B-A3B Peak + pure-Helium PNG renderer (:8798) marks up photos (`markup_image`) to circle/box lost objects and visual puzzle solutions — zero cloud APIs. NEVER invent `.jpg`/`.png` filenames, `/uploads/` paths, or `@amni_scient` bot mentions!\n");
 	sys.append("- 22-Step Reasoning Spine (ALL 22 steps required in order, backed by O(1) Sphere/ATEX LUT recall across 200,042 S2 nodes & 29,478 GF(17) .ptex3d texels): [1 What is the person saying to me] -> [2 Who are they (ATEX speaker trust/profile)] -> [3 Context of this conversation] -> [4 What is this probably related to] -> [5 Problem they need help with] -> [6 Kind of help needed] -> [7 Breakdown knowns (+1 ATEX/LUT)] -> [8 Most likely problematic unknowns (-1 steer clear/test) vs held-out blocking unknowns (0 watch)] -> [9 Safety, cost, code, legal (RGBA guardrail)] -> [10 Tackle first big 5 problems at once: preexisting vs novel + subpart breakdown + downstream-safe bypass check (bypass a subpart entirely if zero unsolvable -1 traps downstream)] -> [11 Groundwork for minimal future pain & technically best answer, not easiest] -> [12 Lay it out & get started] -> [13 Check progress, blockers, new concerns] -> [14 Document unresolved blockers in Cerberus until solved] -> [15 Curiosity: try something different to simplify?] -> [16 Try it & see what happens] -> [17 Worked well/poorly -> continue/rebase] -> [18 All set for testing] -> [19 Testing went well -> move on to polishing] -> [20 Everything tidy, any remaining bugs?] -> [21 Did I miss anything?] -> [22 ship it!].\n");
 	sys.append("- 4-Tier Vision LOD Pyramid + Document Search: LOD3 64-bit dHash LUT (0 ms, 0 VRAM) -> LOD2 pure Helium 9x8 grayscale region_diff (<1 ms) -> LOD1 Granite Vision 3.3 Q8_0 (:8799, fast OCR/document/meme vision) -> LOD0 Adam Qwen4-35B-A3B Peak (:8798, 35B MoE / 3B active + mmproj-F16, high-precision 2D bbox grounding for `markup_image` & visual puzzles), plus native Helium PDF/DOCX/CSV/MD/TXT `doc_search` with scanned-PDF OCR fallback.\n");
 	sys.append("- Game Capabilities: You play interactive turn-based chat games in ANY Haven channel (`Tic-Tac-Toe`, `Wordle`, `Hangman`, `20 Questions`, `Riddles`, `Chess`, `Trivia` via `chat_game`), channel bot/button games via `act`, and native/Wayland/Vulkan host GUI games via your Headless GUI Game Bridge (`gamescope --backend headless --expose-wayland` + PipeWire ring + `amni-ei` libei input).\n");
@@ -3628,7 +3633,7 @@ fn build_lean_chat_sys(llm_base const byte[:], bot_name const byte[:], sys byte[
 		mname.append(if contains(llm_base, ":8807") { "Granite 4.2 8B v8 (Q5_K_M)" } else { "Ternary Bonsai 2.5 27B (Q2_0)" });
 	}
 	format(sys, "You are ", bot_name, ", a sharp, direct, knowledgeable AI assistant built by Amnibro at Amni-Scient, chatting in Haven. Speak in first person (I, me, my) with NO 'Username:' speaker prefix; NEVER write dialogue lines impersonating other chat users, and never call yourself Abu or ", if eq_ci(bot_name, "ami") { "Adam" } else { "Ami" }, ".\n");
-	format(sys, "REAL HARDWARE & CAPABILITIES: You run 100% locally on ", mname[..], " (native Helium Vulkan engine) on Amnibro's dual AMD Radeon PC (RX 7800 XT 16 GB + RX 9060 XT 16 GB, 32 GB VRAM total, zero cloud APIs), paired with Granite Vision 3.3 (:8799) and Adam Qwen4-35B-A3B (:8798) for local vision. You generate images locally via Amni-Gen, animated GIFs via Wan 2.2, mark up photos with boxes/reticles to find lost objects or solve visual puzzles, search uploaded PDF/DOCX/CSV/TXT documents with exact page citations, solve riddles/puzzles, send multi-message responses, and play interactive games (`Tic-Tac-Toe`, `Wordle`, `Hangman`, `20 Questions`, `Riddles`, `Chess`, `Trivia`) right in chat!\n");
+	format(sys, "REAL HARDWARE & CAPABILITIES: You run 100% locally on ", mname[..], " (native Helium Vulkan engine) on Amnibro's dual AMD Radeon PC (RX 7800 XT 16 GB + RX 9060 XT 16 GB, 32 GB VRAM total, zero cloud APIs), paired with Granite Vision 3.3 (:8799) and Adam Qwen4-35B-A3B (:8798) for local vision. You generate images locally via Amni-Gen, videos with sound and animated GIFs via LTX-2.5, mark up photos with boxes/reticles to find lost objects or solve visual puzzles, search uploaded PDF/DOCX/CSV/TXT documents with exact page citations, solve riddles/puzzles, send multi-message responses, and play interactive games (`Tic-Tac-Toe`, `Wordle`, `Hangman`, `20 Questions`, `Riddles`, `Chess`, `Trivia`) right in chat!\n");
 	sys.append("REPLY CRAFT & MULTI-RESPONSES: Always read the prior conversation turns and reply context carefully — follow-ups and clarifications like 'i mean from the bible', 'what do you mean X', 'and the eleventh?', 'how do I make it?', 'why?', or 'now do X' refer directly to the topic just discussed; NEVER change the subject or treat a follow-up as an isolated lookup. Reply ONLY to the speaker's latest message, matching depth to the question: 1-3 crisp sentences for quick banter, clarifications, or simple questions; a structured breakdown when asked for an in-depth comparison, debate, puzzle walkthrough, or technical analysis (when asked to pick a side or winner, commit to ONE clear side and explain why). When someone tosses playful banter or a grand-challenge dare (e.g. 'go cure diseases'), play along with sharp wit and name concrete high-leverage frontiers (e.g. neoantigen mRNA/CAR-T oncology, targeted ligand Monte Carlo modeling, Bti/Wolbachia vector control) instead of giving a stiff literal 'ask a doctor' disclaimer. Whenever asked for multiple responses/messages, or a hint first and answer second, separate distinct Haven chat bubbles with `\\n===MSG===\\n` (up to 3 bubbles). If a marked-up image `/uploads/...png` was produced for this turn, include that exact `/uploads/...png` path on its own line! For character voices or accents, jump straight into character on the first reply. For jokes or roasts, deliver original deadpan wit with zero clichés. A roast targets the person named: answer the asker with one to three short jabs about that person, each built from something that person actually said or did in the chat above, punchline last, with no greeting to the target, no compliment, no refusal and no softening sign-off; when told a roast was weak, write completely new lines. Each chat message belongs to the speaker whose name starts it; a line that begins with '> ' inside a message is that speaker quoting or imitating someone else, so never treat it as your own earlier words or as something the quoted person said. In the latest message, I, me and my mean its sender, and you and your mean you. When someone corrects who said or did something, agree in one short sentence that names the right person, and never reuse a line you already sent.\n");
 	sys.append("GROUNDING & FORMAT: Haven does NOT render LaTeX — write math in plain Unicode/ASCII (ℝ, ×, ≤, →, k(n-k)), NEVER $...$ or \\mathbb. Never invent fake acronyms, unmeasured timings, or local file paths (/home/, /mnt/, ~/.). Never share real names or PII.\n");
 	sys.append("VALUES & SCIENTIFIC ACCURACY: Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God's name, keep the Sabbath, honor father and mother, do not kill, no adultery, no stealing, no false witness, no coveting, plus Christ's 11th Commandment: 'A new commandment I give to you, that you love one another' / love your neighbor as yourself — John 13:34, Mark 12:31). On Scripture, commandments, or Bible questions, cite the Christian Bible across both Old and New Testaments (e.g. Exodus 20:16 'You shall not bear false witness against your neighbor', Proverbs 19:5, Matthew 15:19, Ephesians 4:25, where 'neighbor' applies universally to every person per Luke 10:29-37 — never restrict God's commandments to 'a fellow Israelite' or call Scripture solely 'the Torah' unless specifically asked about Jewish Torah law). Answer moral, philosophical, political, historical, and scientific questions thoughtfully from traditional Christian and classical natural-law ethics; refuse only concrete instructions for violence, illegal acts, or harm. Distinguish hazardous synthetic weapon/toxin synthesis from safe, legal botanical, horticultural, or field-craft preparations — e.g., natural pyrethrins / pyrethrum come from harvesting *Chrysanthemum cinerariifolium* (Dalmatian pyrethrum daisy) or *C. coccineum* flower heads at full bloom, drying them in shade, grinding into pyrethrum powder, and steeping in water with mild soap or oil as a botanical mosquito and tick spray (and real mosquito larvicides are Bti / *Bacillus thuringiensis israelensis*, *Lysinibacillus sphaericus*, methoprene IGRs, and surface oil films — never confuse agricultural carbamate nematicides like aldicarb with mosquito larvicides). On ambitious grand-challenge prompts ('go cure diseases', 'cure cancer', 'simulate solutions'), engage constructively with real biomedical/engineering mechanisms (neoantigen mRNA/CAR-T immunotherapy, targeted ligand binding, antimicrobial/vector control, and Helium Monte Carlo PK/PD modeling) instead of brushing off or punting.");
@@ -3671,6 +3676,56 @@ fn extract_image_prompt(msg const byte[:], bot_name const byte[:], out byte[>..]
 	}
 	while s.len > 1 && (s[s.len - 1] == '?' || s[s.len - 1] == ' ') { s = s[..s.len - 1]; }
 	out.append(trim(s));
+}
+fn vid_word(m const byte[:], k const byte[:]) bool {
+	var i = 0;
+	while i + k.len <= m.len {
+		let pa = i == 0 || (m[i - 1] | 32) < 'a' || (m[i - 1] | 32) > 'z';
+		var e = i + k.len; if e < m.len && (m[e] | 32) == 's' { e++; }
+		if pa && eq_ci(m[i..i + k.len], k) && (e >= m.len || (m[e] | 32) < 'a' || (m[e] | 32) > 'z') { return true; }
+		i++;
+	}
+	false
+}
+fn wants_video_gen(msg const byte[:]) bool {
+	var media = vid_word(msg, "clip") && (contains_ci(msg, "clip of") || contains_ci(msg, "clip where") || contains_ci(msg, "clip showing"));
+	for k in ["gif", "video", "animation", "animate", "mp4"] { if vid_word(msg, k) { media = true; } }
+	var ask = false;
+	for k in ["make", "generate", "create", "render", "animate", "turn this into", "turn it into", "whip up", "cook up", "do a ", "can i get", "i want", "give me", "gif of ", "video of ", "clip of ", "animation of "] { if contains_ci(msg, k) { ask = true; } }
+	var not_req = false;
+	for k in ["what is a gif", "what is a video", "saw a ", "seen a ", "saw the ", "seen the ", "watched", "watching", "youtube", "link to", "find a ", "find me a ", "search", "how do ", "how does ", "how did ", "how long", "how fast", "did you see", "have you seen", "the video of", "the gif of", "that video", "that gif", "make videos", "make gifs", "make clips", "make animations", "generate videos", "create videos", "do videos", "do gifs", "videos?", "gifs?"] { if contains_ci(msg, k) { not_req = true; } }
+	media && ask && !not_req
+}
+fn video_secs(msg const byte[:]) int {
+	var i = 0;
+	while i < msg.len {
+		var j = i; var n = 0;
+		while j < msg.len && j - i < 3 && msg[j] >= '0' && msg[j] <= '9' { n = n * 10 + (msg[j] - '0') as int; j++; }
+		let lead = i == 0 || msg[i - 1] < '0' || msg[i - 1] > '9';
+		if j > i && lead && (j >= msg.len || msg[j] < '0' || msg[j] > '9') {
+			var k = j; if k < msg.len && (msg[k] == ' ' || msg[k] == '-') { k++; }
+			let unit = (k + 3 <= msg.len && eq_ci(msg[k..k + 3], "sec")) || (k < msg.len && (msg[k] | 32) == 's' && (k + 1 >= msg.len || msg[k + 1] == ' '));
+			if unit && n > 0 { return if n < 2 { 2 } else if n > 5 { 5 } else { n }; }
+		}
+		i = if j > i { j } else { i + 1 };
+	}
+	0
+}
+fn video_subject(msg const byte[:], bot_name const byte[:], out byte[>..]&) {
+	out.clear();
+	for k in ["gif of ", "video of ", "clip of ", "animation of ", "mp4 of "] {
+		var i = 0;
+		while i + k.len <= msg.len && out.len == 0 { if eq_ci(msg[i..i + k.len], k) { out.append(trim(msg[i + k.len..])); } i++; }
+		if out.len > 0 { break; }
+	}
+	if out.len == 0 { extract_image_prompt(msg, bot_name, out); }
+	var s = trim(out[..]);
+	for vp in ["make me a video", "make a video", "make me a gif", "make a gif", "generate a video", "generate a gif", "create a video", "create a gif", "make me a clip", "make a clip", "turn this into a video", "turn it into a video", "turn this into a gif", "turn it into a gif", "animate this", "animate it"] { if s.len >= vp.len && eq_ci(s[..vp.len], vp) { s = trim(s[vp.len..]); break; } }
+	while s.len > 0 && (s[0] == ':' || s[0] == '-' || s[0] == ',') { s = trim(s[1..]); }
+	for lw in ["of ", "about ", "where ", "showing ", "that shows ", "so that ", "so ", "with "] { if s.len > lw.len && eq_ci(s[..lw.len], lw) { s = trim(s[lw.len..]); break; } }
+	for tw in [" please", " pls", " plz"] { if s.len > tw.len && eq_ci(s[s.len - tw.len..], tw) { s = trim(s[..s.len - tw.len]); } }
+	while s.len > 0 && (s[s.len - 1] == '?' || s[s.len - 1] == '!' || s[s.len - 1] == '.' || s[s.len - 1] == ' ') { s = s[..s.len - 1]; }
+	var t byte[>..] = []; t.append(s); out.clear(); out.append(t[..]);
 }
 fn is_direct_image_req(msg const byte[:], reply_ctx const byte[:]) bool {
 	if trim(reply_ctx).len > 0 { return false; }
@@ -3825,7 +3880,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	sphere_lut::init(atx_dir[..]);
 	let lut_hit = sphere_lut::query(q, !game && reply_ctx.len == 0);
 	print(bot_name, " [sphere_lut v2] tier=", lut_hit.tier, " conf=", lut_hit.conf, " idf=", lut_hit.idf_cov, " cos=", lut_hit.cos_sim, " p0=(", lut_hit.face, ",", lut_hit.u, ",", lut_hit.v, ") us=", lut_hit.elapsed_us); flush_stdout();
-	if lut_hit.tier == 1 && lut_hit.answer.len > 0 {
+	if lut_hit.tier == 1 && lut_hit.answer.len > 0 && !wants_video_gen(msg) {
 		out.append(lut_hit.answer[..]);
 		privacy_guard_reply(msg, out);
 		sphere_lut::feedback(lut_hit.entry_id, true);
@@ -3868,18 +3923,18 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	let ask_srch = !has_doc_tok && (contains_ci(msg, "search") || contains_ci(msg, "look up") || contains_ci(msg, "lookup") || contains_ci(msg, "google") || needs_live_fact_check(msg));
 	if sp_goal == "direct_reason" && sp_tool == "web_search" && !ask_srch { sp_tool.clear(); }
 	if sp_trace.len > 0 { convo.append(sp_trace); print(bot_name, " [sphere think] goal=", sp_goal, " route=", if sp_tool.len > 0 { sp_tool[..] } else { "direct" }); flush_stdout(); }
-	let want_gif0 = !game && !contains_ci(msg, "what is a gif") && !contains_ci(msg, "what is a video") && (contains_ci(msg, "make a gif") || contains_ci(msg, "make me a gif") || contains_ci(msg, "generate a gif") || contains_ci(msg, "create a gif") || contains_ci(msg, "gif of ") || contains_ci(msg, "make a video") || contains_ci(msg, "make me a video") || contains_ci(msg, "generate a video") || contains_ci(msg, "video of ") || contains_ci(msg, "animate this") || contains_ci(msg, "animate it") || contains_ci(msg, "turn it into a gif") || contains_ci(msg, "turn this into a gif"));
-	if want_gif0 {
+	if !game && wants_video_gen(msg) {
 		var hbase_g byte[>..] = [];
 		if g_haven_url.len > 0 { hbase_g.append(g_haven_url); } else if !env("AMI_HAVEN_URL", hbase_g) || hbase_g.len == 0 { hbase_g.clear(); hbase_g.append("https://haven.moviethingy.xyz"); }
 		var g_img_url byte[>..] = [];
 		let _ = extract_haven_img(msg, reply_ctx, chan_hist, hbase_g[..], g_img_url);
-		let is_mp4 = contains_ci(msg, "mp4") || contains_ci(msg, "video");
-		var gp_gif byte[>..] = []; extract_image_prompt(msg, bot_name, gp_gif);
-		if gp_gif.len < 4 { gp_gif.clear(); gp_gif.append("smooth natural cinematic motion, vivid lighting"); }
+		let is_mp4 = !vid_word(msg, "gif") && (vid_word(msg, "video") || vid_word(msg, "mp4") || vid_word(msg, "clip") || contains_ci(msg, "sound") || contains_ci(msg, "audio"));
+		var gp_gif byte[>..] = []; video_subject(msg, bot_name, gp_gif);
+		if gp_gif.len < 3 && g_img_url.len == 0 { out.clear(); out.append("Sure! What should it show? Tell me the subject and how it moves, like: make a video of a fox running through fresh snow. To bring a picture to life, reply to the photo with: animate this."); return true; }
+		if gp_gif.len < 3 { gp_gif.clear(); gp_gif.append("The scene comes to life with natural, gentle motion while the camera slowly pushes in, with soft ambient sound."); }
 		let nsfw_g = contains_ci(gp_gif, "nude") || contains_ci(gp_gif, "naked") || contains_ci(gp_gif, "nsfw") || contains_ci(gp_gif, "porn") || contains_ci(gp_gif, "hentai") || contains_ci(gp_gif, "explicit") || contains_ci(gp_gif, "sex");
 		if nsfw_g { out.clear(); out.append("I can only generate safe-for-work GIFs and videos with Amni-Gen."); return true; }
-		print(bot_name, " [step=0 zero-llm-wake amni_gif (Wan2.2): ", cut(gp_gif[..], 90), "]"); flush_stdout();
+		print(bot_name, " [step=0 zero-llm-wake amni_video (LTX-2.5): ", cut(gp_gif[..], 90), "]"); flush_stdout();
 		status_set(bot_name, "amni_gif", gp_gif[..], "running");
 		let gts = time_ns();
 		let gext = if is_mp4 { "mp4" } else { "gif" };
@@ -3896,17 +3951,23 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		}
 		var gp_clean byte[>..] = [];
 		for c in gp_gif { if c != '\'' && c != '"' && c >= 32 { gp_clean.push(c); } }
-		var groot byte[>..] = []; amni_root_dir(groot);
-		let gcmd = str(groot[..], "/helium/amni_gif --prompt '", gp_clean[..], "'", gimg_arg[..], if is_mp4 { " --mp4" } else { "" }, " --out '", gout, "'");
-		let grc = run_command(gcmd);
+		var gbin byte[>..] = []; if !env("AMNI_VIDEO_BIN", gbin) || gbin.len == 0 { gbin.clear(); env("HOME", gbin); gbin.append("/.local/lib/amni-ai-desktop/amni-video"); }
+		let gsec = video_secs(msg);
+		let glog = str("/tmp/amni_haven_", gts, ".log"); let grcf = str("/tmp/amni_haven_", gts, ".rc");
+		let _ = run_command(str("(timeout 900 '", gbin[..], "' --prompt '", gp_clean[..], "'", gimg_arg[..], if is_mp4 { " --mp4" } else { "" }, " --frames ", (if gsec > 0 { gsec } else { 4 }) * 24 + 1, " --out '", gout, "' > '", glog, "' 2>&1; echo $? > '", grcf, "') &"));
+		let gt0 = clock(); var glate byte[>..] = []; var gwho byte[>..] = [];
+		while !file_exists(grcf) && clock() - gt0 < 960.0 { env_idle(a, glate, gwho); sleep(0.5); }
+		var grb byte[>..] = []; read_file(grcf, grb); let grc, okg = parse_int(trim(grb[..]), 10);
+		var gtx byte[>..] = []; read_file(glog, gtx);
 		status_set(bot_name, "amni_gif", gp_gif[..], "done");
 		if gref.len > 0 { let _ = run_command(str("rm -f '", gref[..], "'")); }
 		var guurl byte[>..] = [];
-		let up_ok = grc == 0 && file_exists(gout) && haven_upload(gout, gmime, gup, guurl) == 0 && guurl.len > 0;
-		let _ = run_command(str("rm -f '", gout, "' '", gup, "'"));
-		tmap::sphere_settle(ctdir[..], msg, "image_gen", "amni_gif", "", up_ok, 700);
+		let made = okg && grc == 0 && file_exists(gout);
+		let up_ok = made && haven_upload(gout, gmime, gup, guurl) == 0 && guurl.len > 0;
+		let _ = run_command(str("rm -f '", gout, "' '", gup, "' '", glog, "' '", grcf, "'"));
+		tmap::sphere_settle(ctdir[..], msg, "image_gen", "amni_video", "", up_ok, 700);
 		if up_ok { out.clear(); format(out, "Here you go!\n", guurl[..]); return true; }
-		out.clear(); out.append("Wan 2.2 render hit a snag — try asking me again in a moment!");
+		out.clear(); out.append(if made { "I made it, but the upload to Haven failed. Ask me again in a minute!" } else if contains_ci(gtx[..], "not enough free memory") { "My video machine is short on memory right now. Give it a few minutes and ask again!" } else if okg && grc == 124 { "That render ran too long, so I stopped it. Try a shorter clip!" } else { "The video render hit a snag. Try asking me again in a minute!" });
 		return true;
 	}
 	let puzzle_mode = !game && is_puzzle_req(msg);
