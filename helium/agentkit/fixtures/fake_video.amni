@@ -1,0 +1,9 @@
+import os;
+fn main() {
+	let a = args();
+	for i in a.len {
+		if a[i] == "--out" && i + 1 < a.len {
+			write_file(a[i + 1], "frames");
+		}
+	}
+}

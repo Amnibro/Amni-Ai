@@ -467,6 +467,7 @@ fn spine_new_turn(s Spine&) {
 fn spine_missing(s Spine&, from int, to int) byte[>..] { var o byte[>..] = []; for n in from..to + 1 { if !spine_has(s, n) { o.append(spine_label(n)); o.push('\n'); } } o }
 fn spine_verdict(t const byte[:]) byte[>..] { for ln in split(t, '\n') { let l = spine_bare(ln); if starts_with(lc(l), "verdict:") { return str(trim(l[8..])); } } str("") }
 fn spine_bare(ln const byte[:]) byte[>..] { let t = trim(replace(replace(ln, "**", ""), "`", "")); var i = 0; while i < t.len && (t[i] == '-' || t[i] == '*' || t[i] == '#' || t[i] == '>' || t[i] == ' ') { i++; } str(t[i..]) }
+fn spine_line_step(b const byte[:]) int { let l = lc(b); var i = if starts_with(l, "finding") { 7 } else if starts_with(l, "[") { 1 } else { -1 }; if i < 0 { return 0; } while i < l.len && l[i] == ' ' { i++; } var n = 0; while i < l.len && l[i] >= '0' && l[i] <= '9' { n = n * 10 + (l[i] - '0') as int; i++; } n }
 fn spine_drive(url const byte[:], s Spine&, from int, to int, task const byte[:], state const byte[:], trace byte[>..]&) int {
 	SPINE_DEFER = true;
 	var tries = 0;
@@ -475,10 +476,10 @@ fn spine_drive(url const byte[:], s Spine&, from int, to int, task const byte[:]
 		var p byte[>..] = []; p.append(speaker_block(s)); p.append(str("\nREQUEST:\n", task, "\n"));
 		if state.len > 0 { p.append(str("\nWORK SO FAR:\n", state, "\n")); }
 		let a = spine_all(s); if a.len > 0 { p.append(str("\nFINDINGS SO FAR:\n", a)); }
-		p.append(str("\nWork through these steps in order, none skipped:\n", miss, "\nWrite exactly one line per step as `FINDING <n>: <one or two sentences specific to this request>`. After the last step write `CONFIDENCE: <0 to 1> | <one-line reason>`.", if to == 22 { " Then write `VERDICT: SHIP` when the work answers the request, or `VERDICT: REVISE <what must change>` when it does not." } else { "" }));
+		p.append(str("\nWork through these steps in order, none skipped:\n", miss, "\nWrite exactly one line per step as `FINDING <n>: <one or two sentences specific to this request>`. After the last step write `CONFIDENCE: <0 to 1> | <one-line reason>`.", if state.len == 0 { " Nothing has been run or read yet: findings cover what the request says and what to do. Never state a result, count or file content that has not been observed." } else { " Base every finding on WORK SO FAR. Observed tool output outranks every earlier finding; where they disagree name the wrong finding." }, if to == 22 { " Then write `VERDICT: SHIP` when the draft answer matches the observed tool output and answers the request, or `VERDICT: REVISE <what must change>` when it does not." } else { "" }));
 		var r byte[>..] = [];
 		if !llm_chat(url, "You run the reasoning spine for an agent. You think through numbered steps about a request and write one finding per step. Write findings only, never the answer itself.", p, "", r) { break; }
-		var clean byte[>..] = []; for ln in split(r, '\n') { let b = spine_bare(ln); if !starts_with(lc(b), "verdict:") { clean.append(b); clean.push('\n'); } }
+		var clean byte[>..] = []; for ln in split(r, '\n') { let b = spine_bare(ln); let n = spine_line_step(b); if starts_with(lc(b), "verdict:") || (n > 0 && (n < from || n > to || spine_has(s, n))) { continue; } clean.append(b); clean.push('\n'); }
 		spine_scan(s, clean);
 		if to == 22 { s.review = spine_verdict(r); }
 		tries++;
