@@ -34,7 +34,7 @@ var HELP = Proc{}; var HELPING = false; var HOUT byte[>..] = []; var HNEXT byte[
 var PICK = Proc{}; var PICKING = false; var POUT byte[>..] = [];
 var VIEW = 0; var STEPS_ON = true; var SAVED = 0.0;
 var URL byte[>..] = []; var STEPS byte[>..] = []; var SYS byte[>..] = []; var PROV = false; var WS byte[>..] = [];
-var EP = net::Http{}; var EP_ON = false; var EP_T = 0.0; var EP_ST = 0; var EP_MODEL byte[>..] = []; var EP_PATH = 0; var EP_DONE_T = -100.0;
+var EP = net::Http{}; var EP_ON = false; var EP_T = 0.0; var EP_ST = 0; var EP_MODEL byte[>..] = []; var EP_PATH = 0; var EP_N = 0; var EP_DONE_T = -100.0;
 var BACKEND byte[>..] = []; var OLLAMA_URL byte[>..] = []; var OLLAMA_MODEL byte[>..] = []; var HELIUM_URL byte[>..] = []; var HELIUM_MODEL byte[>..] = []; var API_URL byte[>..] = []; var API_MODEL byte[>..] = []; var API_TYPED byte[>..] = []; var KEY_SAVED = false; var KEY_MSG byte[>..] = [];
 var MODELS byte[>..][>..] = []; var TAGS = net::Http{}; var TAGS_ON = false; var TAGS_T = 0.0; var TAGS_ST = 0;
 var HMODELS byte[>..][>..] = []; var HM = net::Http{}; var HM_ON = false; var HM_T = 0.0; var HM_ST = 0;
@@ -185,6 +185,7 @@ fn prop_undo(i int) {
 fn prop_clear() { PROPS.clear(); PROP_SEL = -1; PROP_DIFF.clear(); PROP_MSG.clear(); SNAP_T0.clear(); SNAP_T1.clear(); }
 fn start_turn(p const byte[:]) {
 	if RUNNING || trim(p).len == 0 { return; }
+	if EP_ST == 2 && !EP_ON { probe(); }
 	if SID.len == 0 { SID = str("desk-", time_ns() / 1000); BL.clear(); LOFF = 0; NOTE_OFF = 0; MSG_N = 0; NOTES.clear(); }
 	RSID = copy(SID); make_dirs(ctx_dir()); write_file(str(ctx_dir(), "/", RSID, ".stream"), "");
 	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("cd \"$1\" 2>/dev/null; exec \"$2\" chat \"$3\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS)); av.push(agent_bin()); av.push(str(p));
@@ -235,11 +236,11 @@ fn open_terminal() {
 	let inner = str("t=$(command -v konsole || command -v kitty || command -v alacritty || command -v foot || command -v gnome-terminal || command -v xterm); exec env ", pre, " \"$t\" -e ", desk_shq(agent_bin()), " tui");
 	run_command(str("cd ", desk_shq(WS), " && setsid -f sh -c ", desk_shq(inner), " >/dev/null 2>&1"));
 }
-fn probe_path(i int) byte[>..] { if BACKEND == "ollama" { str("/api/tags") } else if BACKEND == "helium" { if i == 0 { str("/props") } else if i == 1 { str("/v1/models") } else { str("/health") } } else { str("/v1/models") } }
+fn probe_path(i int) byte[>..] { if BACKEND == "ollama" { str("/api/tags") } else if BACKEND == "helium" { if i == 0 { str("/v1/models") } else if i == 1 { str("/props") } else { str("/health") } } else { str("/v1/models") } }
 fn probe_last() int { if BACKEND == "helium" { 2 } else { 0 } }
 fn auth_headers() byte[>..] { var hd = str("Accept: application/json\r\n"); if BACKEND == "api" { var k byte[>..] = []; if sec_get(API_KEY_HANDLE, k) && k.len > 0 { hd.append(str("Authorization: Bearer ", k, "\r\n")); } } hd }
 fn probe_start() { EP = net::http_start("GET", str(active_base(), probe_path(EP_PATH)), auth_headers(), ""); EP_ON = true; EP_T = clock(); }
-fn probe() { EP_PATH = 0; EP_ST = 0; let b = active_base(); if b.len == 0 { EP_ON = false; EP_ST = 2; EP_DONE_T = clock(); return; } probe_start(); }
+fn probe() { EP_N = 0; EP_PATH = 0; EP_ST = 0; let b = active_base(); if b.len == 0 { EP_ON = false; EP_ST = 2; EP_DONE_T = clock(); return; } probe_start(); }
 fn tags_fetch() { if origin_of(OLLAMA_URL).len == 0 { TAGS_ON = false; TAGS_ST = 2; MODELS.clear(); return; } TAGS = net::http_start("GET", str(origin_of(OLLAMA_URL), "/api/tags"), "Accept: application/json\r\n", ""); TAGS_ON = true; TAGS_T = clock(); TAGS_ST = 0; }
 fn apply_backend() { sync_url(); refresh_key_flag(); probe(); if BACKEND == "ollama" { tags_fetch(); } if BACKEND == "helium" { hm_fetch(); } }
 fn pick_backend(b const byte[:]) { if BACKEND == b { return; } BACKEND = str(b); apply_backend(); cfg_save(); }
@@ -263,11 +264,11 @@ fn poll_hm() {
 }
 fn base_name(s const byte[:]) byte[>..] { var k = s.len - 1; while k >= 0 && s[k] != '/' { k--; } let b = s[k + 1..]; if ends_with(b, ".gguf") { str(b[..b.len - 5]) } else { str(b) } }
 fn poll_probe() {
-	if !EP_ON { if EP_ST != 0 && !TAGS_ON && clock() - EP_DONE_T > 7.0 { probe(); } return; }
-	let r = net::http_pump(EP); if r == net::HTTP_PENDING && clock() - EP_T < 4.0 { return; }
+	if !EP_ON { if EP_ST == 2 && EP_N == 1 && clock() - EP_DONE_T >= 2.0 { EP_PATH = 0; EP_ST = 0; probe_start(); } return; }
+	let r = net::http_pump(EP); if r == net::HTTP_PENDING && clock() - EP_T < 17.0 { return; }
 	let ok = r == net::HTTP_DONE && EP.status == 200;
-	if !ok && EP_PATH < probe_last() { EP_PATH++; probe_start(); return; }
-	EP_ON = false; EP_ST = if ok { 1 } else { 2 }; EP_DONE_T = clock(); EP_MODEL.clear();
+	if !ok && r != net::HTTP_PENDING && EP_PATH < probe_last() { EP_PATH++; probe_start(); return; }
+	EP_ON = false; EP_ST = if ok { 1 } else { 2 }; EP_DONE_T = clock(); EP_MODEL.clear(); EP_N = if ok { 0 } else { EP_N + 1 };
 	if ok { var d = json::Doc{}; let root, e = json::parse(EP.body, d); if e.len == 0 { if BACKEND == "helium" { EP_MODEL = base_name(jstr(d, json::member(d, root, "model_alias"))); } if EP_MODEL.len == 0 { let a = jstr(d, json::member(d, json::element(d, json::member(d, root, "data"), 0), "id")); EP_MODEL = base_name(if a.len > 0 { a } else { jstr(d, json::member(d, json::element(d, json::member(d, root, "models"), 0), "name")) }); } } }
 }
 fn clean(s const byte[:]) byte[>..] { var t = str(s); if starts_with(t, "[untrusted") { let n = find(t, "\n", 0); if n > 0 { t = str(t[n + 1..]); } } let z = find(t, "\n[/untrusted", 0); if z >= 0 { t = str(t[..z]); } t }

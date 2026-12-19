@@ -99,6 +99,27 @@ fn brace_end(t const byte[:], s int) int {
 	}
 	-1
 }
+fn xml_calls(text const byte[:], out Call[>..]&) {
+	var i = find(text, "<function=", 0);
+	while i >= 0 {
+		let ne = find(text, ">", i); if ne < 0 { break; }
+		let fe0 = find(text, "</function>", ne); let fe = if fe0 < 0 { text.len } else { fe0 };
+		var o byte[>..] = []; o.append("{\"name\":"); jq(o, trim(text[i + 10..ne])); o.append(",\"arguments\":{");
+		var p = find(text, "<parameter=", ne); var n = 0;
+		while p >= 0 && p < fe {
+			let pe = find(text, ">", p); if pe < 0 || pe > fe { break; }
+			let pc0 = find(text, "</parameter>", pe); let pc = if pc0 < 0 || pc0 > fe { fe } else { pc0 };
+			let v = trim(text[pe + 1..pc]);
+			var vd = json::Doc{}; let vr, ve = json::parse(v, vd);
+			let raw = ve.len == 0 && vr >= 0 && v.len > 0 && (v == "true" || v == "false" || v[0] == '{' || v[0] == '[' || v[0] == '-' || (v[0] >= '0' && v[0] <= '9'));
+			if n > 0 { o.push(','); } jq(o, trim(text[p + 11..pe])); o.push(':'); if raw { o.append(v); } else { jq(o, v); }
+			n++; p = find(text, "<parameter=", pc);
+		}
+		o.append("}}");
+		var d = json::Doc{}; let r, e = json::parse(o, d); if e.len == 0 && r >= 0 { add_call(d, r, out.len, out); }
+		i = find(text, "<function=", fe);
+	}
+}
 fn fenced_calls(text const byte[:], out Call[>..]&) int {
 	out.clear();
 	var i = find(text, "```", 0);
@@ -110,6 +131,7 @@ fn fenced_calls(text const byte[:], out Call[>..]&) int {
 		if tag == "tool_call" || tag == "json" || tag.len == 0 { var d = json::Doc{}; let r, e = json::parse(trim(text[nl + 1..close]), d); if e.len == 0 && json::kind(d, r) == json::K_OBJ { add_call(d, r, out.len, out); } }
 		i = find(text, "```", close + 3);
 	}
+	if out.len == 0 { xml_calls(text, out); }
 	if out.len == 0 {
 		var s = find(text, "{", 0);
 		while s >= 0 {
@@ -218,6 +240,8 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 	let rthr = if spine { rebase_threshold(url) } else { 0 };
 	if spine && sp.turns > 0 { spine_correction_check(url, sp, spine_prev_answer(c), user, trace); }
 	if spine { sp.turns++; spine_save_state(sp); }
+	let drive = spine && spine_mode() == "drive";
+	if drive { spine_new_turn(sp); spine_drive(url, sp, 1, 12, user, "", trace); }
 	var ur byte[>..] = []; ur.append(user); var rx byte[>..] = []; if ctx_expand_refs(c, user, rx) > 0 { ur.append(rx); } ctx_add(c, msg("user", ur));
 	var msgs byte[>..][>..] = [];
 	var step = 0;
@@ -261,8 +285,13 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		if !via_native { fenced_calls(content, calls); }
 		if spine { spine_scan(sp, content); }
 		if calls.len == 0 || last {
-			if spine && !last && sp.steps.len > 0 && sp.phase != "execute" && sp.phase != "done" { spine_end(url, sp, content, trace); sp.phase = str("execute"); spine_save_state(sp); ctx_add(c, msg("assistant", content)); ctx_add(c, msg("user", spine_execute_prompt(sp))); trace.append("spine: executing the saved game plan\n"); continue; }
-			var fin byte[>..] = []; fin.append(content); if spine && sp.phase == "execute" { sp.phase = str("done"); spine_save_state(sp); } var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); ctx_add(c, msg("assistant", fin)); let had = fin.len > 0; out.append(if had { fin } else { str("stopped at the budget without a final answer") }); return had; }
+			if drive && sp.phase != "done" && sp.phase != "revise" {
+				spine_drive(url, sp, 13, 22, user, str("TOOL STEPS:\n", if trace.len > 1400 { trace[trace.len - 1400..] } else { trace[..] }, "\nDRAFT ANSWER:\n", cut_utf8(content, 2400)), trace);
+				if !last && starts_with(lc(sp.review), "revise") { sp.phase = str("revise"); spine_save_state(sp); ctx_add(c, msg("assistant", content)); ctx_add(c, msg("user", str("[spine review] Steps 18 to 22 found the draft is not ready: ", trim(sp.review[6..]), "\nFix that now, with tools where needed, then give the final answer."))); trace.append("spine: revising the draft\n"); continue; }
+				sp.phase = str("done"); spine_save_state(sp);
+			}
+			if spine && !drive && !last && sp.steps.len > 0 && sp.phase != "execute" && sp.phase != "done" { spine_end(url, sp, content, trace); sp.phase = str("execute"); spine_save_state(sp); ctx_add(c, msg("assistant", content)); ctx_add(c, msg("user", spine_execute_prompt(sp))); trace.append("spine: executing the saved game plan\n"); continue; }
+			var fin byte[>..] = []; fin.append(content); if spine && (sp.phase == "execute" || sp.phase == "revise") { sp.phase = str("done"); spine_save_state(sp); } var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); ctx_add(c, msg("assistant", fin)); let had = fin.len > 0; out.append(if had { fin } else { str("stopped at the budget without a final answer") }); return had; }
 		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); ctx_add(c, a); }
 		else { ctx_add(c, msg("assistant", content)); }
 		var obs byte[>..] = [];

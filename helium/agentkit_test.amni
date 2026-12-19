@@ -162,7 +162,11 @@ fn test_tools() {
 	var c Call[>..] = [];
 	check("fenced one", fenced_calls("Let me look.\n```tool_call\n{\"name\":\"skill_view\",\"arguments\":{\"name\":\"game-loop\"}}\n```\n", c) == 1 && c[0].name == "skill_view" && c[0].args == "{\"name\":\"game-loop\"}");
 	check("fenced many and json tag", fenced_calls("```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n```\nand\n```json\n{\"name\":\"b\",\"args\":{\"x\":1}}\n```", c) == 2 && c[1].name == "b" && c[1].args == "{\"x\":1}");
-	check("fenced string arguments", fenced_calls("```tool_call\n{\"name\":\"a\",\"arguments\":\"{\\\"q\\\":2}\"}\n```", c) == 1 && c[0].args == "{\"q\":2}");
+	check("function tag call", fenced_calls("<tool_call>\n<function=terminal>\n<parameter=command>\nls -1\n</parameter>\n</function>\n</tool_call>", c) == 1 && c[0].name == "terminal" && c[0].args == "{\"command\":\"ls -1\"}");
+	check("function tag typed values", fenced_calls("ok\n<function=video_make>\n<parameter=prompt>\na \"red\" kite\n</parameter>\n<parameter=mp4>true</parameter>\n<parameter=frames>17</parameter>\n</function>", c) == 1 && c[0].name == "video_make" && c[0].args == "{\"prompt\":\"a \\\"red\\\" kite\",\"mp4\":true,\"frames\":17}");
+	check("function tag many", fenced_calls("<function=skills_list>\n</function>\n<function=skill_view>\n<parameter=name>game-loop</parameter>\n</function>", c) == 2 && c[0].args == "{}" && c[1].name == "skill_view" && c[1].args == "{\"name\":\"game-loop\"}");
+	check("json tool_call tag", fenced_calls("<tool_call>\n{\"name\": \"terminal\", \"arguments\": {\"command\": \"pwd\"}}\n</tool_call>", c) == 1 && c[0].name == "terminal");
+	check("fenced string arguments",fenced_calls("```tool_call\n{\"name\":\"a\",\"arguments\":\"{\\\"q\\\":2}\"}\n```", c) == 1 && c[0].args == "{\"q\":2}");
 	check("fenced ignores code", fenced_calls("```python\nprint({\"name\":1})\n```\nplain answer", c) == 0);
 	check("inline json fallback", fenced_calls("I will call {\"name\":\"mcp_search\",\"arguments\":{\"query\":\"a {b} \\\"}\\\"\"}} now", c) == 1 && c[0].name == "mcp_search");
 	check("malformed skipped", fenced_calls("```tool_call\n{\"name\":\"a\",\n```", c) == 0);

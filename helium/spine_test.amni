@@ -94,6 +94,28 @@ fn test_loop_compaction() {
 	check("model saw readback with next step 9 after compaction", saw_readback_next);
 	check("model was asked to execute the saved plan", saw_exec);
 }
+fn test_loop_drive() {
+	let url = getenv_or("SPINE_TEST_URL", ""); if url.len == 0 { return; }
+	let sc = getenv_or("SPINE_SCENARIO", "compaction"); if sc != "drive" && sc != "revise" { return; }
+	var ms Mcp[>..] = []; var tr byte[>..] = []; var o byte[>..] = [];
+	let ok = agent_chat(url, "You are a test assistant.", "parse the config and report the port", ms, 30, "loop7", tr, o);
+	var s = Spine{}; spine_open("loop7", s);
+	var all22 = s.done.len == 22; for n in 1..23 { if !spine_has(s, n) { all22 = false; } }
+	check("drive loop returns the final answer", ok && contains(o, if sc == "revise" { "port 8080 fixed" } else { "FINAL: port fixed and verified" }));
+	check("drive recorded all 22 steps", all22 && contains(spine_all(s), "driven finding 12") && contains(spine_all(s), "driven finding 22"));
+	let a = find(tr, "spine steps 1-12 recorded", 0); let b = find(tr, "skills_list", 0); let z = find(tr, "spine steps 13-22 recorded", 0);
+	check("drive walks 1-12 before acting and 13-22 before shipping", a >= 0 && b > a && z > b);
+	check("drive verdict saved", s.phase == "done" && starts_with(lc(s.review), if sc == "revise" { "revise" } else { "ship" }));
+	check("drive revise loop runs only on a revise verdict", contains(tr, "spine: revising the draft") == (sc == "revise"));
+	check("verdict and markup stay out of the findings", !contains(spine_all(s), "VERDICT") && !contains(spine_all(s), "**"));
+	var logt byte[>..] = []; read_file(getenv_or("SPINE_LLM_LOG", ""), logt); var pinned = false;
+	for ln in split(logt, '\n') { if ln.len == 0 { continue; } var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 { continue; } let sys = jstr(d, json::member(d, r, "sys")); if contains(sys, "SPINE FINDINGS FOR THIS REQUEST") && contains(sys, "driven finding 3") && !contains(sys, "SPINE: think through these steps") { pinned = true; } }
+	check("model acts with the findings pinned", pinned);
+	var tr2 byte[>..] = []; var o2 byte[>..] = [];
+	let ok2 = agent_chat(url, "You are a test assistant.", "now report it again", ms, 30, "loop7", tr2, o2);
+	var s2 = Spine{}; spine_open("loop7", s2);
+	check("a new turn walks a fresh 22 steps and keeps the old journal", ok2 && s2.turns == 2 && s2.done.len == 22 && s2.steps.len < 30 && file_exists(spine_file(s2, ".spine.history.jsonl")));
+}
 fn test_loop_rebase() {
 	let url = getenv_or("SPINE_TEST_URL", ""); if url.len == 0 { return; }
 	var ms Mcp[>..] = []; var tr byte[>..] = []; var o byte[>..] = [];
@@ -166,6 +188,7 @@ fn main() {
 	if getenv_or("SPINE_SCENARIO", "") == "correction" { test_correction_turns(); }
 	test_loop_compaction();
 	test_loop_rebase();
+	test_loop_drive();
 	print("spine tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }
