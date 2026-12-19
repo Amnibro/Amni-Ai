@@ -61,50 +61,158 @@ fn parse_args() {
 		exit(2);
 	}
 }
-=== 2ea96932181ce3cd
+=== 191849e173f44232
 var home byte[>..];
 var sd_cli byte[>..];
 var model_dir byte[>..];
 var yield_tool byte[>..];
 var nframes int = 97;
-var vid_w int = 640;
-var vid_h int = 352;
-var rep_w int = 640;
-var rep_h int = 352;
 fn load_settings() {
 	home.clear();
-	let got = env("HOME", home);
-	if !got { home.clear(); }
-	var t byte[>..] = [];
+	env("HOME", home);
 	sd_cli.clear();
-	if env("AMNI_SD_CLI", t) && t.len > 0 {
-		sd_cli.append(t);
-	} else {
+	let ok1 = env("AMNI_SD_CLI", sd_cli);
+	if !ok1 || sd_cli.len == 0 {
+		sd_cli.clear();
 		sd_cli.append(home);
 		sd_cli.append("/ai/Creative/Amni-Gen/bin/sdcpp-next/sd-cli");
 	}
-	var m byte[>..] = [];
 	model_dir.clear();
-	if env("AMNI_LTX_DIR", m) && m.len > 0 {
-		model_dir.append(m);
-	} else {
+	let ok2 = env("AMNI_LTX_DIR", model_dir);
+	if !ok2 || model_dir.len == 0 {
+		model_dir.clear();
 		model_dir.append(home);
 		model_dir.append("/ai/Creative/Amni-Gen/models/ltx25");
 	}
 	yield_tool.clear();
 	yield_tool.append(home);
 	yield_tool.append("/ai/Amni-Ai/helium/gpu_yield");
-	var n = clamp(frames_req, 25, 121);
-	n = (n - 1) / 8 * 8 + 1;
-	nframes = n;
-	vid_w = 640;
-	vid_h = 352;
-	if want_hd {
-		rep_w = 1280;
-		rep_h = 704;
+	var n = frames_req;
+	if n < 25 { n = 25; }
+	if n > 121 { n = 121; }
+	nframes = (n - 1) / 8 * 8 + 1;
+}
+=== -65bea875bba137eb
+fn cap_first(s const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	o.append(s);
+	if o.len > 0 && o[0] >= 'a' && o[0] <= 'z' { o[0] = o[0] - 32; }
+	o
+}
+fn scaffold_prompt() {
+	let t = trim(prompt);
+	if words(t).len < 12 {
+		let c = cap_first(t);
+		var o byte[>..] = [];
+		o.append(c);
+		o.append(", shown in a realistic video. ");
+		o.append(c);
+		o.append(" moves naturally and continuously through the scene, clearly in frame from start to end, while the camera follows smoothly. Natural light, sharp detail, true-to-life colors, ambient sound.");
+		prompt.clear();
+		prompt.append(o);
+	}
+}
+=== 1f1191d9a80fa572
+var frame_w int = 640;
+var frame_h int = 352;
+var rep_w int = 640;
+var rep_h int = 352;
+fn has_sub(h const byte[:], n const byte[:]) bool {
+	if n.len > h.len { return false; }
+	var i = 0;
+	while i + n.len <= h.len {
+		if h[i..i + n.len] == n { return true; }
+		i += 1;
+	}
+	return false;
+}
+fn pick_shape() {
+	var low byte[>..] = [];
+	for c in prompt {
+		if c >= 'A' && c <= 'Z' { low.push(c + 32); } else { low.push(c); }
+	}
+	var shape = 0;
+	if has_sub(low, "vertical") || has_sub(low, "portrait") || has_sub(low, "9:16") || has_sub(low, "tiktok") || has_sub(low, "reel") || has_sub(low, "shorts") {
+		shape = 1;
+	}
+	if has_sub(low, "square") || has_sub(low, "1:1") {
+		shape = 2;
+	}
+	if img.len > 0 && file_exists(img) {
+		var tmp byte[>..] = [];
+		format(tmp, "/tmp/amni_video_probe_", time_ns(), ".txt");
+		var cmd byte[>..] = [];
+		part(cmd, "ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0");
+		part(cmd, shq(img));
+		part(cmd, ">");
+		part(cmd, shq(tmp));
+		part(cmd, "2> /dev/null");
+		run_command(cmd);
+		var res byte[>..] = [];
+		let got = read_file(tmp, res);
+		delete_file(tmp);
+		if got {
+			let parts = split(trim(res), 'x');
+			if parts.len >= 2 {
+				let w, okw = parse_int(trim(parts[0]), 10);
+				let h, okh = parse_int(trim(parts[1]), 10);
+				if okw && okh && w > 0 && h > 0 {
+					if h * 10 > w * 12 {
+						shape = 1;
+					} else if w * 10 > h * 12 {
+						shape = 0;
+					} else {
+						shape = 2;
+					}
+				}
+			}
+		}
+	}
+	if shape == 1 {
+		frame_w = 352;
+		frame_h = 640;
+	} else if shape == 2 {
+		frame_w = 480;
+		frame_h = 480;
 	} else {
-		rep_w = 640;
-		rep_h = 352;
+		frame_w = 640;
+		frame_h = 352;
+	}
+	rep_w = frame_w;
+	rep_h = frame_h;
+	if want_hd {
+		rep_w = frame_w * 2;
+		rep_h = frame_h * 2;
+	}
+}
+=== -197ddfb7feb24798
+fn check_memory() {
+	var info byte[>..] = [];
+	var avail_mb = 0;
+	var found = false;
+	if read_file("/proc/meminfo", info) {
+		for line in split(info, '\n') {
+			if !found && starts_with(line, "MemAvailable:") {
+				let w = words(line);
+				if w.len >= 2 {
+					let kb, ok = parse_int(trim(w[1]), 10);
+					if ok {
+						avail_mb = kb / 1024;
+						found = true;
+					}
+				}
+			}
+		}
+	}
+	var min_mb = 12000;
+	var ev byte[>..] = [];
+	if env("AMNI_VIDEO_MIN_FREE_MB", ev) {
+		let m, okm = parse_int(trim(ev), 10);
+		if okm { min_mb = m; }
+	}
+	if found && avail_mb < min_mb {
+		print("AMNI_GIF_ERR: not enough free memory for video generation: ", avail_mb / 1024, " GB free and about ", min_mb / 1024, " GB needed. Close heavy apps or wait for other jobs to finish, then try again.");
+		exit(3);
 	}
 }
 === -313265c2d053b023
@@ -122,7 +230,7 @@ fn make_work() {
 		run_command(c2);
 	}
 }
-=== -63aee8597c4cb2dd
+=== -7ed7fa47c2b3bfc8
 fn model_file(name const byte[:]) byte[>..] {
 	var p byte[>..] = [];
 	p.append(model_dir);
@@ -155,7 +263,15 @@ fn generate() {
 	part(c, model_file("/ltx-2.5-audio-vae-bf16.safetensors"));
 	part(c, "--llm");
 	part(c, model_file("/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf"));
-	part(c, "--cfg-scale 1.0 --sampling-method euler --steps 8 --offload-to-cpu --mmap --vae-tiling -W 640 -H 352 --fps 24");
+	part(c, "--cfg-scale 1.0 --sampling-method euler --steps 8 --offload-to-cpu --mmap --vae-tiling --seed -1 --fps 24");
+	part(c, "-W");
+	var ws byte[>..] = [];
+	format(ws, frame_w);
+	part(c, ws);
+	part(c, "-H");
+	var hs byte[>..] = [];
+	format(hs, frame_h);
+	part(c, hs);
 	part(c, "--video-frames");
 	var fs byte[>..] = [];
 	format(fs, nframes);
@@ -185,7 +301,7 @@ fn generate() {
 		exit(4);
 	}
 }
-=== 2a98e73644a64529
+=== 0728d06c9493a45c
 fn encode_output() {
 	var c byte[>..] = [];
 	part(c, "nice -n 19 ffmpeg -y -threads 7 -i");
@@ -197,7 +313,7 @@ fn encode_output() {
 		part(c, shq(out_path));
 	} else {
 		part(c, "-vf");
-		part(c, "\"fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=2\"");
+		part(c, "\"fps=12,scale=480:480:force_original_aspect_ratio=decrease:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=2\"");
 		part(c, "-loop 0");
 		part(c, shq(out_path));
 	}
@@ -215,6 +331,9 @@ fn encode_output() {
 fn run_video() {
 	parse_args();
 	load_settings();
+	scaffold_prompt();
+	pick_shape();
+	check_memory();
 	make_work();
 	generate();
 	encode_output();

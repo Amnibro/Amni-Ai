@@ -604,11 +604,12 @@ fn test_cowork() {
 fn test_video() {
 	var ms Mcp[>..] = []; var o byte[>..] = [];
 	check("video tool listed", contains(tool_spec(ms), "\"video_make\""));
-	check("video tool saves a gif", tool_run(ms, "video_make", "{\"prompt\":\"a red kite over a field\"}", o) && starts_with(o, "saved ") && ends_with(o, ".gif") && file_exists(o[6..]));
+	check("video tool saves a gif", tool_run(ms, "video_make", "{\"prompt\":\"a red kite over a field\",\"mp4\":false}", o) && starts_with(o, "saved ") && ends_with(o, ".gif") && file_exists(o[6..]));
 	check("video tool saves an mp4", tool_run(ms, "video_make", "{\"prompt\":\"waves\",\"mp4\":true,\"frames\":17}", o) && ends_with(o, ".mp4"));
 	check("video tool needs a prompt", !tool_run(ms, "video_make", "{}", o) && contains(o, "prompt is required"));
 	check("video tool reports a missing image", !tool_run(ms, "video_make", "{\"prompt\":\"x\",\"image\":\"/nonexistent.png\"}", o) && contains(o, "image not found"));
-	check("video tool reads free memory", mem_free_mb("MemTotal:       61000000 kB\nMemAvailable:    2048000 kB\nSwapFree: 1 kB\n") == 2000 && mem_free_mb("nothing") == -1);
+	check("video tool runs only for a named subject", video_intent("make a gif of a cat chasing a laser pointer") == 2 && video_intent("make me a vertical video of rain on a window") == 2 && video_intent("animate /home/me/kite.png so it flies") == 2 && video_intent("can you make videos?") == 1 && video_intent("make me a video") == 0 && video_intent("what is the capital of France") == 0 && video_done("saved /v/a.mp4\nclip 352x640 97f@24fps") == "Here's your video: /v/a.mp4 (352x640 97f@24fps)");
+	check("final answers drop unexecuted tool calls", drop_calls("Here you go!\n<tool_call>\n<function=video_make>\n<parameter=prompt>\nx\n</parameter>\n</function>\n</tool_call>") == "Here you go!" && drop_calls("a <function=x><parameter=y>1</parameter></function> b") == "a  b" && drop_calls("plain") == "plain");
 	check("video tool reports the generator error", video_fail("\r  |####| 3/7\rAMNI_GIF_ERR: ltx-2.5 vid_gen failed rc=143\n") == "video generation failed: ltx-2.5 vid_gen failed rc=143. The video run stopped before finishing. Low free memory or a busy graphics card is the usual cause.");
 	check("video tool keeps clips long enough to show motion", video_frames(0) == 97 && video_frames(2) == 49 && video_frames(5) == 121 && video_frames(30) == 97);
 	check("video tool strips progress noise", video_fail("a\rb\n") == "video generation failed: a b\n");
