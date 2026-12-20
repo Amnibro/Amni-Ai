@@ -1,0 +1,87 @@
+{
+  "seed": 17,
+  "corpus": {
+    "max_articles": 200,
+    "max_sitemaps": 4,
+    "anthony_dirs": [],
+    "rate_limit_sec": 1,
+    "seed_titles": [
+      "Water",
+      "Sun",
+      "Earth",
+      "Moon",
+      "Oxygen",
+      "Hydrogen",
+      "Carbon",
+      "Plant",
+      "Animal",
+      "Human",
+      "Bird",
+      "Fish",
+      "Tree",
+      "River",
+      "Ocean",
+      "Mountain",
+      "Weather",
+      "Climate",
+      "Photosynthesis",
+      "Cell (biology)",
+      "Atom",
+      "Molecule",
+      "Energy",
+      "Gravity",
+      "Light",
+      "Sound",
+      "Mathematics",
+      "Number",
+      "Language",
+      "History",
+      "Science",
+      "Medicine",
+      "Agriculture",
+      "Food",
+      "City",
+      "Country",
+      "Music",
+      "Art",
+      "Book",
+      "Computer"
+    ]
+  },
+  "tokenizer": {
+    "vocab_size": 4096,
+    "max_chars": 20000000
+  },
+  "model": {
+    "d": 256,
+    "layers": 4,
+    "heads": 4,
+    "ctx": 256,
+    "drop": 0.1
+  },
+  "train": {
+    "steps": 3000,
+    "batch": 32,
+    "lr": 0.0006,
+    "eval_every": 250
+  },
+  "sphere": {
+    "seed_dictionary": 1500,
+    "seed_encyclopedia": 1500
+  },
+  "loops": {
+    "curiosity_per_cycle": 3,
+    "springboard_per_cycle": 2,
+    "springboard_every": 2,
+    "topics_per_cycle": 4,
+    "max_attempts": 3,
+    "optimize_every": 3,
+    "optimize_steps": 40,
+    "optimize_lr": 0.00003,
+    "lesson_repeat": 1,
+    "replay_chars": 4000000,
+    "regress_tol": 0.0,
+    "rate_limit_sec": 1,
+    "sleep_sec": 0
+  }
+}

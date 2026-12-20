@@ -259,3 +259,16 @@ amni/serve/kb/atex/update/
 
 # Local Ami/Adam ban evidence (never ship)
 ban-evidence/
+
+# Ground-up self-learning Adam pipeline (adam/)
+adam/data/
+adam/runs/
+adam/**/*.npy
+adam/**/*.pt
+adam/**/*.npz
+adam/**/__pycache__/
+# Root tests/ would otherwise hide adam/tests
+!adam/tests/
+!adam/tests/**
+adam/tests/**/__pycache__/
+adam/tests/**/*.pyc

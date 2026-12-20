@@ -57,6 +57,7 @@ The complete source for a working Adam install (CC BY-NC 4.0).
 - **`tests/`** — public-API probe tests, the memory-spine suites, the CoT-routing + self-consistency suites, and `run_security_suite.py` (46 hardening steps, 259 checks)
 - **`scripts/amni_serve.py`** — server entry point with `--seed --cors --port` flags
 - **`scripts/lane_a_fpa_distill_v0.py`** — Lane A one-Linear distill proof (Qwen3.5-4B L15 `up_proj`)
+- **`adam/`** — ground-up self-learning pipeline (tiny LM from scratch, Grokipedia bootstrap and scour loops). See [`adam/README.md`](adam/README.md).
 
 ### Lane A distillation test
 
