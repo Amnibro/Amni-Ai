@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="493" viewBox="0 0 1120 493" role="img" aria-labelledby="t d">
+<title id="t">A memory win and a speed loss on Qwen3.6 35B</title>
+<desc id="d">On a Radeon RX 9060 XT with the same 27 CPU expert layers, native added 8.21 GiB of observed VRAM use and decoded 33.20 tokens per second. The split added 4.37 GiB and decoded 18.84 tokens per second. All 68 tokens matched across four launches.</desc>
+<defs>
+<linearGradient id="bg" x2="1" y2=".4"><stop stop-color="#102339"/><stop offset="1" stop-color="#100f21"/></linearGradient>
+<linearGradient id="rail"><stop stop-color="#26b6a1"/><stop offset="1" stop-color="#7df9db"/></linearGradient>
+</defs>
+<rect width="1120" height="493" rx="27" fill="url(#bg)"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" fill="#eff7ff">
+<text x="39" y="51" font-size="18" letter-spacing="2" fill="#92b0cb">QWEN3.6 35B   /   RX 9060 XT   /   SAME LAYER COUNTS</text>
+<text x="37" y="113" font-size="43" letter-spacing="-1" font-weight="bold">Less VRAM. Slower decode.</text>
+<rect x="797" y="73" width="284" height="49" rx="24" fill="#113135" stroke="#398d83"/>
+<text x="939" y="105" font-size="21" text-anchor="middle" fill="#7df9db">68 of 68 IDs matched</text>
+<path d="M40 151H1080M559 181v188M40 400H1080" fill="none" stroke="#374760"/>
+<g font-size="25" font-weight="bold"><text x="40" y="211">Added VRAM</text><text x="600" y="211">Decode speed</text></g>
+<g font-size="18" fill="#a6bbd2"><text x="513" y="211" text-anchor="end">GiB  /  lower wins</text><text x="1080" y="211" text-anchor="end">tokens/s  /  higher wins</text></g>
+<g fill="#b6c9e2"><rect x="137" y="251" width="283" height="34" rx="7"/><rect x="697" y="251" width="283" height="34" rx="7"/></g>
+<g fill="url(#rail)"><rect x="137" y="323" width="151" height="34" rx="7"/><rect x="697" y="323" width="161" height="34" rx="7"/></g>
+<g font-size="22"><text x="40" y="275">Native</text><text x="600" y="275">Native</text><text x="40" y="348" fill="#71f3d6">Split</text><text x="600" y="348" fill="#71f3d6">Split</text></g>
+<g font-weight="bold" font-size="25"><text x="435" y="277">8.21</text><text x="995" y="277">33.20</text><text x="303" y="349" fill="#71f3d6">4.37</text><text x="873" y="349" fill="#71f3d6">18.84</text></g>
+<text x="40" y="454" font-weight="bold" font-size="24" fill="#ffd087">Native selected</text>
+<text x="1079" y="453" font-size="20" text-anchor="end" fill="#c0cde2">The split mapped 3.86 GiB of weights into host RAM.</text>
+</g>
+</svg>

@@ -45,7 +45,7 @@ fn main() {
 	require(resource_dir(path),"Cannot resolve the Railgun installation.");
 	path.append("/layer");
 	let installed=file_exists(str(path[..],"/librailvk.so")) && file_exists(str(path[..],"/railvk.json"));
-	let mode=if explicit {argsv[1]} else if installed && cap-used>=14500*1048576 {"split"} else {"cpu"};
+	let mode=if explicit {argsv[1]} else if cap-used>=13300*1048576 {"tuned"} else {"cpu"};
 	let need=if mode=="split" {14500} else if mode=="tuned" {13300} else {9500};
 	require(mode!="split" || installed,"Missing Railgun evaluation module.");
 	var extra byte[>..]=[];

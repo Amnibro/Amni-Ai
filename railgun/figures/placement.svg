@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 557" width="1120" height="557" role="img" aria-labelledby="title desc">
+<title id="title">Railgun maps a single weight buffer across two memory pools</title>
+<desc id="desc">The existing GGUF feeds one Vulkan buffer. Alternating pages live in local video memory and GPU-visible system RAM. GPU compute reads one address range. No second checkpoint is created.</desc>
+<defs>
+<linearGradient id="sky" x2="1" y2=".7"><stop stop-color="#102339"/><stop offset=".55" stop-color="#091423"/><stop offset="1" stop-color="#171530"/></linearGradient>
+<linearGradient id="cyan"><stop stop-color="#75f8d8"/><stop offset="1" stop-color="#55c8fa"/></linearGradient>
+<pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#9ab3cf" opacity=".14"/></pattern>
+</defs>
+<rect width="1120" height="557" rx="27" fill="url(#sky)"/>
+<rect width="1120" height="557" rx="27" fill="url(#grid)"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" fill="#f3f8ff">
+<g fill="url(#cyan)" transform="translate(45 33) skewX(-27)"><path d="M0 0h13v30H0zm20 0h13v30H20zm20 0h13v30H40z"/></g>
+<text x="107" y="57" font-weight="bold" font-size="23" letter-spacing="4">RAILGUN</text>
+<text x="1077" y="55" font-size="17" text-anchor="end" fill="#92a9c4" letter-spacing="2">AMNI-SCIENT  /  VULKAN</text>
+<text x="37" y="129" font-size="51" font-weight="bold" letter-spacing="-2">One model. <tspan fill="url(#cyan)">Two memory pools.</tspan></text>
+<text x="40" y="171" font-size="23" fill="#b9c9de">Keep the GGUF on disk. Change where the GPU reads its weights.</text>
+<path d="M40 201H1080" stroke="#35435b"/>
+<g fill="none" stroke-width="3">
+<path d="M197 333H245" stroke="#b9c9de"/>
+<path d="M483 333H509Q524 333 524 318V293Q524 279 538 279H577M845 279H887Q900 279 900 293V318Q900 333 913 333H935" stroke="#61e7d1"/>
+<path d="M483 353H509Q524 353 524 369V390Q524 405 538 405H577M845 405H887Q900 405 900 390V369Q900 353 913 353H935" stroke="#b8a5ff"/>
+</g>
+<path d="M235 325l12 8-12 8z" fill="#b9c9de"/><path d="M565 271l12 8-12 8zM923 325l12 8-12 8z" fill="#61e7d1"/><path d="M565 397l12 8-12 8zM923 345l12 8-12 8z" fill="#b8a5ff"/>
+<rect x="39" y="259" width="157" height="155" rx="17" fill="#14263b" stroke="#465a74"/>
+<path d="M97 281h27l17 17v33H97zM124 281v17h17M107 309h23m-23 10h17" fill="none" stroke="#d1e0f4" stroke-width="3" stroke-linejoin="round"/>
+<text x="118" y="367" text-anchor="middle" font-size="25" font-weight="bold">GGUF</text>
+<text x="118" y="393" text-anchor="middle" font-size="18" fill="#b9c9de">Original file</text>
+<rect x="248" y="259" width="235" height="155" rx="17" fill="#102034" stroke="#465a74"/>
+<text x="365" y="297" font-size="21" font-weight="bold" text-anchor="middle">Weight buffer</text>
+<g transform="translate(270 318)" fill="#67e9d1"><rect width="41" height="45" rx="7"/><rect x="100" width="41" height="45" rx="7"/></g>
+<g transform="translate(320 318)" fill="#b8a5ff"><rect width="41" height="45" rx="7"/><rect x="100" width="41" height="45" rx="7"/></g>
+<text fill="#0c1830" font-size="23" font-weight="bold" text-anchor="middle" y="349"><tspan x="290">A</tspan><tspan x="340">B</tspan><tspan x="390">C</tspan><tspan x="440">D</tspan></text>
+<text x="365" y="393" font-size="18" text-anchor="middle" fill="#b9c9de">One address range</text>
+<rect x="579" y="230" width="270" height="99" rx="17" fill="#0e3037" stroke="#50d4bf"/>
+<rect x="579" y="355" width="270" height="99" rx="17" fill="#221f41" stroke="#aa94e9"/>
+<g font-size="22" font-weight="bold"><text x="597" y="272" fill="#71f5d8">VRAM</text><text x="597" y="397" fill="#cbbdff">Host RAM</text></g>
+<g fill="#becee5" font-size="17"><text x="597" y="301">On the card</text><text x="597" y="427">Via PCIe</text></g>
+<path fill="#67e9d1" d="M746 257h38v45h-38zM793 257h38v45h-38z"/>
+<path fill="#b8a5ff" d="M746 383h38v45h-38zM793 383h38v45h-38z"/>
+<g font-size="22" text-anchor="middle" font-weight="bold" fill="#0c1830"><text y="287"><tspan x="765">A</tspan><tspan x="812">C</tspan></text><text y="413"><tspan x="765">B</tspan><tspan x="812">D</tspan></text></g>
+<rect x="938" y="259" width="142" height="155" rx="17" fill="#19243f" stroke="#7a92ba"/>
+<g transform="translate(985 283)" fill="none" stroke="#a9bfd9" stroke-width="3"><rect width="48" height="48" rx="7"/><rect x="12" y="12" width="24" height="24" rx="3"/><path d="M12 0v-7m12 7v-7m12 7v-7M12 48v7m12-7v7m12-7v7M0 12h-7m7 12h-7m7 12h-7M48 12h7m-7 12h7m-7 12h7"/></g>
+<text x="1009" y="367" text-anchor="middle" font-size="25" font-weight="bold">GPU</text>
+<text x="1009" y="393" text-anchor="middle" font-size="18" fill="#b9c9de">Compute</text>
+<path d="M40 483H1080" stroke="#35435b"/>
+<text x="40" y="527" fill="#c3d4eb" font-size="21">A–D are memory pages. The driver sets their size.</text>
+<text x="1080" y="527" text-anchor="end" fill="#74ebd7" font-weight="bold" font-size="21">Zero extra weight files</text>
+</g>
+</svg>

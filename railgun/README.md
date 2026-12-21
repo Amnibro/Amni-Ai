@@ -1,69 +1,88 @@
-# Railgun for DeepSeek Flash
+# Railgun
 
-**1.66 tokens/s with Railgun vs 1.03 tokens/s with ordinary CPU offload.** All five runs returned the same UTF-8 text and the same 68 token IDs across four prompts. This result covers one machine, a 217 GiB quantized model and short greedy continuations. [Read the experiment](https://amni-scient.com/research/amnitex-railgun#flash) or [inspect the token IDs and timing data](proof_9_deepseek_flash.json).
+[![One GGUF weight buffer with alternating pages in VRAM and GPU-visible host RAM](figures/placement.svg)](GUIDE.md)
 
-## What changes
+**[Download the Linux x86-64 kit](https://github.com/Amnibro/Amni-Ai/releases/download/railgun-v0.2.0/railgun-0.2.0-linux-x86_64.tar.gz)** · [Checksums](https://github.com/Amnibro/Amni-Ai/releases/tag/railgun-v0.2.0) · [MCP setup](#use-with-an-assistant) · [Experiments](#measurements)
 
-This profile uses the existing DeepSeek V4.1 Flash 1214 UD-IQ1_S backbone and IQ4_NL Engram file. The Radeon runs the last three expert layers with nine packed buffers split across local and host memory. The native module alternates 64 KiB pages using [Vulkan sparse binding](https://docs.vulkan.org/guide/latest/sparse_resources.html). The CPU still handles 37 expert layers. The existing GGUF files remain the only model files.
+Railgun runs a local A/B test for a GGUF that strains your GPU. It compares native `llama.cpp` placement with a Vulkan layer that splits selected weight buffers across VRAM and system RAM. The GPU can read both. Host reads cost bandwidth. **Keep the split only when your machine benefits.**
 
-The launcher defaults to the split on the tested setup with the evaluation module installed and at least 14,500 MiB of free VRAM. Otherwise it selects the ordinary CPU expert profile if there is enough GPU memory. This launcher is separate from the earlier one-bit codec. Its placement policy applies to the child process only.
+## Quick start
 
-## Local use
+Use Linux x86-64, a working Vulkan driver, `/usr/bin/curl`, your own GGUF and [llama.cpp b13001 with Vulkan](https://github.com/ggml-org/llama.cpp/releases/download/b13001/llama-b13001-bin-ubuntu-vulkan-x64.tar.gz). Keep each archive's libraries beside its executable. In the extracted Railgun directory, run
 
-The public files contain the launcher and comparison tools. The Vulkan module is distributed with the [Railgun evaluation package](https://amni-scient.com/research/amnitex-railgun#demo). Place its `layer/railvk.json` and `layer/librailvk.so` beside the executable under `layer/`. Use a trusted installation directory.
-
-This profile is for Linux x86-64, llama.cpp b13001 and the RX 7800 XT using Mesa RADV on card0. Confirm that `GGML_VK_VISIBLE_DEVICES=1` selects this card with `llama-server --list-devices`. A different device order or memory layout requires a separate test. The launcher checks the card and file sizes. Preserve the original shard names.
-
-Build locally with the Gold and Helium compilers.
-
-```
-gold build railgun.gold
-hc build railgun.amni -o railgun --offline
-gold build score.gold
-hc build score.amni -o score --offline
+```console
+./railkit selftest
+./railkit devices
+./railkit plan --server /absolute/path/llama-server --model /absolute/path/model.gguf
+./railkit compare --server /absolute/path/llama-server --model /absolute/path/model.gguf > result.json
 ```
 
-Pass absolute paths for the server, first backbone shard and Engram file. Run the preflight before loading the model.
+`devices` and `plan` load no weights. The harness selects a qualifying GPU by free memory. Use `--gpu 0` to choose an index from **its** inventory. Pause other inference work on that card before starting `compare`. A full test loads the model four times.
 
+```mermaid
+flowchart LR
+  A["Probe GPU + RAM"] --> B{"Split supported?"}
+  B -- Yes --> C["Native → Split\nSplit → Native"]
+  C --> D{"Exact tokens + text?\nRepeatable speed win?"}
+  D -- Yes --> E["Use split"]
+  B -- No --> F["Keep native"]
+  D -- No --> F
+  style E fill:#123a38,stroke:#71f3d6,color:#e5fffb
+  style F fill:#252243,stroke:#b8a5ff,color:#f5efff
 ```
-./railgun "$SERVER" "$FIRST" "$ENGRAM" --check
-./railgun "$SERVER" "$FIRST" "$ENGRAM" --host 127.0.0.1 --port 18877 --no-webui --no-warmup -cram 0
+
+Use `auto` to compare and then generate one answer with the selected placement. Use `run` for a native request without calibration. Selection stays local to that command or MCP session.
+
+```console
+./railkit auto --server /absolute/path/llama-server --model /absolute/path/model.gguf --prompt "Explain cache locality."
 ```
 
-The split requires the `rail bind` log entries for all nine buffers with result zero. The preflight reports the selected profile. It does not allocate the model. The optional first argument `cpu`, `tuned` or `split` forces a profile. Stop each server before starting the next.
+[Hardware checks and flags](GUIDE.md) · [DeepSeek Flash preset](GUIDE.md#deepseek-flash) · [Same-placement test](GUIDE.md#match-the-control)
 
-| Configuration | Expert placement | Decode tokens/s | Observed VRAM | Observed GPU-accessible host memory |
-| --- | --- | ---: | ---: | ---: |
-| CPU | All experts on CPU | 0.91, 1.18 | 8.5 GiB | 0.08 GiB |
-| Tuned | One expert layer on GPU | 1.34 | 11.8 GiB | 0.08 GiB |
-| Split | Three expert layers on GPU with mixed memory | 1.61, 1.70 | 12.8 GiB | 5.65 GiB |
+## Measurements
 
-The RX 7800 XT driver counters are device-wide snapshots after requests. They exclude ordinary CPU memory and file cache. The split uses more GPU and host memory than either control. The runs compare complete configurations, including different expert placement. They cannot isolate the effect of striping alone.
+![Qwen3.6 35B, RX 9060 XT. Additional VRAM fell from 8.21 to 4.37 GiB while decode fell from 33.20 to 18.84 tokens per second. Native won.](figures/qwen.svg)
 
-A [separate post-install check](installed-check.json) matched the five warmup tokens and the first 21-token continuation. That continuation ran at 1.00 token/s. It used one scored prompt instead of three and has no paired control. The five complete launches above remain the comparison set.
+The 20.61 GiB Qwen GGUF exceeded the card's 16 GB of VRAM. Holding expert placement constant reduced the observed increase in VRAM use by **47%**. Railgun mapped 3.86 GiB of weight pages into host RAM. Every launch returned the same 68 token IDs and text, including warmup.
 
-## Reproduce the comparison
+| Workload | Native tokens/s | Split tokens/s | What happened |
+| --- | ---: | ---: | --- |
+| [DeepSeek Flash · paired retest](results/flash-paired.json) | 1.35 | 1.24 | No repeatable win · kept native |
+| [35B · same layer counts](results/qwen-matched.json) | 33.20 | 18.84 | Native won on speed |
+| [35B · more GPU experts](results/qwen-expanded.json) | 31.80 | 17.62 | One continuation changed on both split runs |
+| [0.8B · fits in VRAM](results/qwen-small.json) | 205.87 | 77.58 | Native won on speed |
 
-Run one server at a time. Submit `prompt-0.json` through `prompt-3.json` in order to the local `/completion` endpoint. Save each response as `<run>-<case>.json`. The first request warms the server. Follow the recorded sequence of run names and profiles.
+**Why did DeepSeek look faster in the first test?** The [original comparison](flash.md) measured 1.66 tokens/s against 1.03 when the CPU ran every expert layer. A tuned native launch reached 1.34. The new four-launch test used tuned native in both control runs on the RX 7800 XT. All 68 tokens matched on every launch. The split scored 1.09 and 1.44 tokens/s. It failed the repeatability check. Hardware load and disk cache can change timings. The data do not isolate the cause of the slowdown.
 
-| Run | Profile |
+The Qwen tests used an RX 9060 XT. The graph averages the drop in free VRAM between launch and the lowest sampled value in each run. These are device-wide samples. Other applications and unsampled peaks can affect them. Rates pool predicted tokens over decode time. The logs separate load, prefill and decode. [Reproduce the runs](GUIDE.md#reproduce-the-qwen-tests).
+
+## Use with an assistant
+
+Add the entry below to a client that supports stdio MCP. Use absolute paths. `--allow-run` lets the assistant start a benchmark or one-shot generation. Omit it to inspect the device and plan without loading weights.
+
+```json
+{
+  "mcpServers": {
+    "railgun": {
+      "command": "/absolute/path/railkit",
+      "args": ["mcp", "--server", "/absolute/path/llama-server", "--model", "/absolute/path/model.gguf", "--allow-run"]
+    }
+  }
+}
+```
+
+> List my GPUs and explain the Railgun plan. If the split is supported, start the comparison and check its status. Report the token match, both speeds and which placement won.
+
+The MCP exposes `railgun_devices`, `railgun_plan`, `railgun_compare`, `railgun_generate`, `railgun_status` and `railgun_cancel`. It accepts one job at a time. Generation accepts a prompt. Paths and engine options stay in the operator's configuration. [Tool behavior and privacy](GUIDE.md#assistant-controls).
+
+## Compatibility
+
+| Hardware | Support |
 | --- | --- |
-| ds-base | cpu |
-| ds-rail | split |
-| ds-control | tuned |
-| ds-rail2 | split |
-| ds-retest | cpu |
+| RX 7800 XT and RX 9060 XT on Mesa RADV | Tested with real split bindings |
+| Other AMD, NVIDIA and Intel discrete Vulkan GPUs | Feature probe available. Split support and speed need a local test |
+| Integrated or shared-memory graphics | Native path. The split needs distinct memory pools |
+| No eligible Vulkan device | CPU mode with `--gpu cpu` |
+| Windows, macOS and ARM | No binary in this release |
 
-For example, the first request for the CPU baseline is
-
-```
-curl -fsS -H 'Content-Type: application/json' --data-binary @prompt-0.json http://127.0.0.1:18877/completion -o ds-base-0.json
-```
-
-Run the scorer in a scratch folder with the fresh responses. It writes a new `proof_9_deepseek_flash.json` in the current directory.
-
-```
-./score ds-base ds-rail ds-control ds-rail2 ds-retest
-```
-
-Each launch scored three 21-token completions. Throughput divides the total reported predicted tokens by their decode time, excluding prompt processing and startup. The 61% increase compares pooled rates for two runs per profile. Against the single tuned run it was 23%. Two interrupted attempts that shared the GPU with other applications were excluded. The machine was in use and the filesystem cache was left intact. Token parity on these four prompts does not establish identical logits or broader output quality.
+This kit includes the [Gold harness](railkit.gold), [generated Helium](railkit.amni) and a compiled proprietary placement layer in the release archive. The earlier [DeepSeek launcher](flash.md) documents the fixed-card experiment. Railgun placement uses existing weights without conversion. The proprietary compression codec and model files are separate.

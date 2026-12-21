@@ -1,0 +1,680 @@
+import os;
+import ffi;
+import json;
+extern "libc.so.6" {
+	fn lib(p uint,f i32) uint = "dlopen";
+	fn sym(p uint,k uint) uint = "dlsym";
+	fn child() i32 = "fork";
+	fn parent() i32 = "getppid";
+	fn ctl(k i32,s uint,a uint,b uint,c uint) i32 = "prctl";
+	fn install(k uint,v uint,o i32) i32 = "setenv";
+	fn unset(k uint) i32 = "unsetenv";
+	fn start(path uint,argv uint) i32 = "execv";
+	fn stream(path uint,flags i32,mode i32) i32 = "open";
+	fn redirect(fd i32,to i32) i32 = "dup2";
+	fn closefd(fd i32) i32 = "close";
+	fn reap(pid i32,status uint,flags i32) i32 = "waitpid";
+	fn signalto(pid i32,s i32) i32 = "kill";
+	fn tempdir(buf uint) uint = "mkdtemp";
+	fn stamp(p uint,s uint) i32 = "stat";
+}
+struct GPU { name byte[>..]=[], pd uint=0, driver uint=0, card int=-1, slot int=-1, cap int=0, sparse bool=false, heaps bool=false, queue bool=false, discrete bool=false }
+var cards GPU[32];
+var total int=0;
+var chosen int=-1;
+var vk uint=0;
+var inst uint=0;
+var getmem uint=0;
+var modeltag byte[>..]=[];
+var enginekey byte[>..]=[];
+var layer byte[>..]=[];
+var module bool=false;
+var server byte[>..]=[];
+var model byte[>..]=[];
+var ple byte[>..]=[];
+var scratch byte[>..]=[];
+var issue byte[>..]=[];
+var native int=-1;
+var striped int=999;
+var cpuA int=-1;
+var cpuB int=-1;
+var threshold int=177;
+var prefix int=0;
+var ctx int=2048;
+var jobs int=0;
+var tokens int=49;
+var margin int=1024;
+var deadline int=900;
+var rounds int=2;
+var forced bool=false;
+var warmfree int=-1;
+var planned bool=false;
+var allowrun bool=false;
+var flash bool=false;
+var prompt byte[>..]=[];
+fn fail(why const byte[:]) bool { issue.clear(); issue.append(why); false }
+fn quote(s const byte[:]) byte[>..] { var b byte[>..]=[]; json::format_string(b,s); b }
+fn num(s const byte[:]) int { let v,ok=parse_int(trim(s),10); if ok {v} else {-1} }
+fn u32at(p uint) u32 { var v u32=0; ffi::read(p,bytes_of(v)); v }
+fn u64at(p uint) uint { var v uint=0; ffi::read(p,bytes_of(v)); v }
+fn proc(name const byte[:]) uint { sym(vk,ffi::ptr(name)) }
+fn available() int {
+	var b byte[>..]=[];
+	if read_file("/proc/meminfo",b) { for line in split(b[..],'\n') { if starts_with(line,"MemAvailable:") { return num(line[13..line.len-2])/1024; } } }
+	-1
+}
+fn sensor(card int,name const byte[:]) int {
+	var b byte[>..]=[];
+	if card<0 || !read_file(str("/sys/class/drm/card",card,"/device/",name),b) { return -1; }
+	num(b[..])
+}
+fn headroom(i int) int {
+	if i<0 { return -1; }
+	let g=cards[i];
+	let used=sensor(g.card,"mem_info_vram_used");
+	let cap=sensor(g.card,"mem_info_vram_total");
+	if used>=0 && cap>0 { return (cap-used)/1048576; }
+	if getmem==0 || g.slot<0 { return -1; }
+	var stats uint[34]=[0;34]; stats[0]=1000237000;
+	var mem uint[100]=[0;100]; mem[0]=1000059006; mem[1]=ffi::ptr(bytes_of(stats[..]));
+	c_call(getmem,g.pd,ffi::ptr(bytes_of(mem[..])));
+	let limit=stats[2+g.slot];
+	let consumed=stats[18+g.slot];
+	if limit==0 {-1} else if limit<consumed {0} else {((limit-consumed)/1048576) as int}
+}
+fn capable(i int) bool { i>=0 && cards[i].discrete && cards[i].sparse && cards[i].heaps && cards[i].queue && headroom(i)>=0 }
+fn inspectgpu(g GPU&,pd uint) {
+	g.pd=pd;
+	var drm uint[7]=[0;7]; drm[0]=1000353000;
+	var p uint[257]=[0;257]; p[0]=1000059001; p[1]=ffi::ptr(bytes_of(drm[..]));
+	let pp=ffi::ptr(bytes_of(p[..]));
+	c_call(proc("vkGetPhysicalDeviceProperties2\0"),pd,pp);
+	g.name=ffi::cstr(pp+36);
+	g.driver=u32at(pp+20) as uint;
+	g.discrete=u32at(pp+32)==2;
+	g.card=if (drm[2]&1)==1 {drm[4] as int} else {-1};
+	var features u32[77]=[0;77];
+	c_call(proc("vkGetPhysicalDeviceFeatures\0"),pd,ffi::ptr(bytes_of(features[..])));
+	g.sparse=features[44]!=0;
+	var queues u32[384]=[0;384]; var count u32=64;
+	c_call(proc("vkGetPhysicalDeviceQueueFamilyProperties\0"),pd,ffi::ptr(bytes_of(count)),ffi::ptr(bytes_of(queues[..])));
+	for j in count as int { if (queues[j*6]&8)!=0 && queues[j*6+1]>0 { g.queue=true; } }
+	var mem byte[1024]=[0;1024]; let m=ffi::ptr(mem[..]);
+	c_call(proc("vkGetPhysicalDeviceMemoryProperties\0"),pd,m);
+	var host=false;
+	for j in u32at(m) as int {
+		let a=m+4+8*(j as uint);
+		let flags=u32at(a);
+		let h=u32at(a+4);
+		if h>=u32at(m+260) || (flags&48)!=0 { continue; }
+		let heap=m+264+(h as uint)*16;
+		let local=(u32at(heap+8)&1)!=0;
+		let size=(u64at(heap)/1048576) as int;
+		if (flags&3)==1 && local && size>g.cap { g.slot=h as int; g.cap=size; }
+		if (flags&7)==6 && !local { host=true; }
+	}
+	g.heaps=host && g.cap>0;
+}
+fn discover() {
+	if resource_dir(layer) { layer.append("/layer"); module=file_exists(str(layer[..],"/librailvk.so")) && file_exists(str(layer[..],"/railvk.json")); }
+	vk=lib(ffi::ptr("libvulkan.so.1\0"),1);
+	if vk==0 || proc("vkGetPhysicalDeviceProperties2\0")==0 { return; }
+	var app u32[12]=[0;12]; app[11]=4198400;
+	var ci uint[8]=[0;8]; ci[0]=1; ci[3]=ffi::ptr(bytes_of(app[..]));
+	if c_call<i32>(proc("vkCreateInstance\0"),ffi::ptr(bytes_of(ci[..])),0,ffi::ptr(bytes_of(inst)))!=0 { return; }
+	var ds uint[32]=[0;32]; var n u32=32;
+	if c_call<i32>(proc("vkEnumeratePhysicalDevices\0"),inst,ffi::ptr(bytes_of(n)),ffi::ptr(bytes_of(ds[..])))<0 { return; }
+	getmem=proc("vkGetPhysicalDeviceMemoryProperties2\0");
+	total=n as int;
+	var best int=-1;
+	for i in total {
+		inspectgpu(cards[i],ds[i]);
+		let rank=if capable(i) {headroom(i)+1000000} else if cards[i].discrete {headroom(i)} else {-1};
+		if !forced && rank>best { chosen=i; best=rank; }
+	}
+}
+fn inventory() byte[>..] {
+	var b byte[>..]=[];
+	format(b,"{\"module\":",module,",\"selected\":",chosen,",\"ram_available_mib\":",available(),",\"devices\":[");
+	for i in total {
+		let g=cards[i];
+		if i>0 { b.push(','); }
+		format(b,"{\"id\":",i,",\"name\":",quote(g.name[..]),",\"driver\":",g.driver,",\"discrete\":",g.discrete,",\"sparse_binding\":",g.sparse,",\"sparse_queue\":",g.queue,",\"separate_heaps\":",g.heaps,",\"local_mib\":",g.cap,",\"free_mib\":",headroom(i),",\"busy_pct\":",sensor(g.card,"gpu_busy_percent"),",\"candidate\":",capable(i),"}");
+	}
+	b.append("]}"); b
+}
+var splitneed int=0;
+var ramneed int=0;
+var peakfree int=0;
+var lowram int=0;
+var report byte[>..]=[];
+var curl const byte[:]="/usr/bin/curl";
+fn filesize(name const byte[:]) int {
+	let file=str(name,"\0");
+	var s uint[32]=[0;32];
+	if stamp(ffi::ptr(file[..]),ffi::ptr(bytes_of(s[..])))!=0 || (s[3]&61440)!=32768 { return -1; }
+	s[6] as int
+}
+fn identity() byte[>..] {
+	str(chosen,"/",filesize(server[..]),"/",file_mtime(server[..]),"/",filesize(model[..]),"/",file_mtime(model[..]),"/",file_mtime(ple[..]),"/",file_mtime(str(layer[..],"/librailvk.so")))
+}
+fn settings() bool {
+	if chosen>=total { return fail("Vulkan device index unavailable"); }
+	if server.len==0 || server[0]!='/' || !endswith(server[..],"/llama-server") || filesize(server[..])<=0 { return fail("Set --server to an absolute llama-server executable"); }
+	if model.len==0 || model[0]!='/' || filesize(model[..])<=0 { return fail("Set --model to an absolute GGUF path"); }
+	if !file_exists(curl) { return fail("Install /usr/bin/curl"); }
+	if ple.len>0 && (ple[0]!='/' || filesize(ple[..])<=0) { return fail("Missing absolute --ple file"); }
+	var header byte[>..]=[];
+	if !read_file_range(model[..],0,1048576,header) || !starts_with(header[..],"GGUF") { return fail("Missing GGUF header"); }
+	modeltag.clear();
+	for part in split(model[..],'/') { modeltag.clear(); modeltag.append(part); }
+	let size=filesize(model[..])/1048576;
+	let pos=find(header[..],".block_count");
+	let blocks=if pos>=0 && pos+20<=header.len && u32at(ffi::ptr(header[..])+(pos as uint)+12)==4 {u32at(ffi::ptr(header[..])+(pos as uint)+16) as int} else {0};
+	if flash {
+		let suffix="00001-of-00005.gguf";
+		if !endswith(model[..],"DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf") || filesize(ple[..])!=110595290592 { return fail("Flash preset requires the 1214 UD-IQ1_S backbone and IQ4_NL Engram"); }
+		let sizes int[4]=[5782365,49120285760,48899707968,24358546240];
+		for n,j in sizes { if filesize(str(model[..model.len-suffix.len],"0000",j+1,"-of-00005.gguf"))!=n { return fail("Missing or unexpected Flash shard"); } }
+		splitneed=14500; ramneed=12288;
+	} else {
+		if contains(model[..],"-of-") && (native<0 || striped==999) { return fail("Set --native and --split layer counts for a sharded model"); }
+		let free=headroom(chosen);
+		if !planned && striped==999 && cpuB<0 && blocks>0 && blocks<1000 && free>margin && size>0 && size*3>4*(free-margin) {
+			striped=((free-margin)*4*blocks)/(3*size);
+			if striped<1 { striped=1; }
+		}
+		planned=true;
+		let target=if blocks>0 && striped<blocks {size*striped/blocks} else {size};
+		splitneed=(target+prefix)/2+margin;
+		if prefix>target { splitneed=target+margin; }
+		ramneed=target/2+2048;
+	}
+	true
+}
+fn eligible() bool {
+	if chosen<0 { return fail("CPU mode selected or no discrete Vulkan GPU"); }
+	if !capable(chosen) { return fail("Discrete Vulkan GPU with sparse binding, sparse queue, separate heaps and memory telemetry required"); }
+	if !module { return fail("Missing layer/railvk.json or layer/librailvk.so"); }
+	if headroom(chosen)<splitneed { return fail("Insufficient GPU headroom for the proposed split"); }
+	if available()<ramneed { return fail("Insufficient available system RAM"); }
+	true
+}
+fn quiet() bool {
+	if chosen<0 { return true; }
+	for i in 3 { if sensor(cards[chosen].card,"gpu_busy_percent")<77 { return true; } sleep_ms(177); }
+	fail("Other GPU work is active. Try an idle device")
+}
+fn plan() byte[>..] {
+	issue.clear();
+	let valid=settings();
+	let ready=valid && eligible() && quiet();
+	str("{\"kit\":\"0.2.0\",\"model\":",quote(modeltag[..]),",\"threads\":",jobs,",\"reserve_mib\":",margin,",\"hardware\":",inventory(),",\"configured\":",valid,",\"split_candidate\":",ready,",\"reason\":",quote(issue[..]),",\"native_ngl\":",native,",\"split_ngl\":",striped,",\"native_cpu_moe\":",cpuA,",\"split_cpu_moe\":",cpuB,",\"min_mib\":",threshold,",\"prefix_mib\":",prefix,",\"split_preflight_mib\":",splitneed,",\"ram_preflight_mib\":",ramneed,",\"context\":",ctx,",\"tokens\":",tokens,",\"pairs\":",rounds,"}")
+}
+fn option(k const byte[:],v const byte[:]) {
+	let key=str(k,"\0"); let value=str(v,"\0");
+	if install(ffi::ptr(key[..]),ffi::ptr(value[..]),1)!=0 { exit(125); }
+}
+fn spawn(av const byte[:][>..]&,path const byte[:],engine bool,rail bool) i32 {
+	var data byte[>..]=[]; var addr uint[>..]=[];
+	for arg in av { addr.push(data.len as uint); data.append(arg); data.push(0); }
+	let head=ffi::ptr(data[..]);
+	for j in addr.len { addr[j]+=head; }
+	addr.push(0);
+	let file=str(path,"\0");
+	let pid=child();
+	if pid!=0 { return pid; }
+	if ctl(1,9,0,0,0)!=0 || parent()==1 { exit(125); }
+	let fd=stream(ffi::ptr(file[..]),577,384);
+	let nil=stream(ffi::ptr("/dev/null\0"),0,0);
+	if fd<0 || nil<0 || redirect(fd,1)<0 || redirect(fd,2)<0 || redirect(nil,0)<0 { exit(125); }
+	closefd(fd); closefd(nil);
+	if engine {
+		for key in split("VK_INSTANCE_LAYERS VK_LAYER_PATH VK_ADD_LAYER_PATH GGML_VK_VISIBLE_DEVICES GGML_VK_PREFER_HOST_MEMORY GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM LLAMA_ARG_HOST LLAMA_ARG_PORT LLAMA_ARG_MODEL LLAMA_ARG_MODEL_URL LLAMA_ARG_API_KEY",' ') { let k=str(key,"\0"); unset(ffi::ptr(k[..])); }
+		option("LD_LIBRARY_PATH",server[..server.len-13]);
+		if chosen>=0 { option("GGML_VK_VISIBLE_DEVICES",str(chosen)); option("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM","1"); }
+		if rail {
+			option("VK_LAYER_PATH",layer[..]); option("VK_INSTANCE_LAYERS","VK_LAYER_AMNI_railgun");
+			option("RAIL_MIN_MIB",str(threshold)); option("RAIL_LOCAL_MIB",str(prefix)); option("RAIL_EXPECT",cards[chosen].name[..]);
+		}
+	}
+	start(head,ffi::ptr(bytes_of(addr[..])));
+	exit(127);
+	-1
+}
+fn stop(pid i32) {
+	if pid<=0 { return; }
+	var status i32=0;
+	let p=ffi::ptr(bytes_of(status));
+	if reap(pid,p,1)!=0 { return; }
+	signalto(pid,15);
+	for j in 37 { if reap(pid,p,1)!=0 { return; } sleep_ms(50); }
+	signalto(pid,9); reap(pid,p,0);
+}
+fn monitor() bool {
+	let v=headroom(chosen);
+	let r=available();
+	if v>=0 && v<peakfree { peakfree=v; }
+	if r>=0 && r<lowram { lowram=r; }
+	if warmfree>=0 && (v<warmfree-777 || v>warmfree+777) { return fail("GPU memory changed during timed requests"); }
+	if (warmfree>=0 && v<0) { return fail("GPU telemetry unavailable during scoring"); }
+	if v>=0 && v<margin { return fail(str("GPU memory reserve breached during load or decode, ",v," MiB free")); }
+	if r>=0 && r<1777 { return fail(str("System RAM reserve breached during load or decode, ",r," MiB available")); }
+	true
+}
+fn request(endpoint const byte[:],payload const byte[:],data byte[>..]&) bool {
+	let file=str(scratch[..],"/response"); let socket=str(scratch[..],"/model.sock");
+	let url=str("http://localhost/",endpoint);
+	let limit=str(if payload.len==0 {2} else {deadline});
+	var av const byte[:][>..]=[];
+	av.push(curl);
+	for a in split("-q -fsS --noproxy * --unix-socket",' ') { av.push(a); }
+	av.push(socket[..]); av.push("--max-time"); av.push(limit[..]); av.push(url[..]);
+	if payload.len>0 { av.push("-H"); av.push("Content-Type: application/json"); av.push("--data-binary"); av.push(payload); }
+	let pid=spawn(av,file[..],false,false);
+	if pid<1 { return fail("Cannot start local HTTP client"); }
+	var status i32=0;
+	while reap(pid,ffi::ptr(bytes_of(status)),1)==0 {
+		if !monitor() { stop(pid); return false; }
+		sleep_ms(25);
+	}
+	status==0 && read_file(file[..],data)
+}
+fn begin(rail bool) i32 {
+	var av const byte[:][>..]=[];
+	av.push(server[..]); av.push("-m"); av.push(model[..]);
+	if ple.len>0 { av.push("--ple"); av.push(ple[..]); }
+	for a in split("--no-webui --no-warmup --offline -cram 0 -np 1 --host",' ') { av.push(a); }
+	let socket=str(scratch[..],"/model.sock"); delete_file(socket[..]); av.push(socket[..]);
+	let context=str(ctx); let threads=str(jobs); let target=str(margin+577);
+	av.push("-c"); av.push(context[..]);
+	if jobs>0 { av.push("-t"); av.push(threads[..]); }
+	if flash { for a in split("--load-mode mmap --lazy-mode on -nr -fa on",' ') { av.push(a); } }
+	let ngl=if chosen<0 {0} else if rail {striped} else {native};
+	let count=str(ngl);
+	let moe=if rail {cpuB} else {cpuA};
+	let cpu=str(moe);
+	av.push("-dev"); av.push(if chosen<0 {"none"} else {"Vulkan0"});
+	if ngl>=0 { av.push("--fit"); av.push("off"); av.push("-ngl"); av.push(count[..]); }
+	else { av.push("--fit"); av.push("on"); av.push("-fitt"); av.push(target[..]); }
+	if chosen>=0 && moe>=0 { av.push("-ncmoe"); av.push(cpu[..]); }
+	spawn(av,str(scratch[..],"/engine"),true,rail)
+}
+fn ready(pid i32) bool {
+	let until=clock()+deadline as real;
+	var status i32=0;
+	while clock()<until {
+		if reap(pid,ffi::ptr(bytes_of(status)),1)!=0 { return fail("llama-server stopped before readiness. Check backend, model and memory"); }
+		if !monitor() { return false; }
+		if file_exists(str(scratch[..],"/model.sock")) {
+			var b byte[>..]=[];
+			if request("health","",b) && contains(b[..],"\"ok\"") { return true; }
+			if issue.len>0 { return false; }
+		}
+		sleep_ms(177);
+	}
+	fail("Server readiness deadline exceeded")
+}
+fn workspace() bool {
+	var b=str("/tmp/railkit-XXXXXX\0");
+	if tempdir(ffi::ptr(b[..]))==0 { return fail("Cannot create private work directory"); }
+	scratch.append(b[..b.len-1]); true
+}
+fn cleanup() {
+	if scratch.len==0 { return; }
+	for name in split("model.sock response engine result pending",' ') { delete_file(str(scratch[..],"/",name)); }
+	delete_dir(scratch[..]); scratch.clear();
+}
+struct Result { data byte[>..]=[], count int=0, ms real=0.0, pre real=0.0, load real=0.0, exact bool=true, binds int=0, local int=0, host int=0 }
+var baseline byte[>..][4];
+var winner bool=false;
+var firstbind int=0;
+var firsthost int=0;
+var allmatch bool=true;
+var measured int=0;
+var firstbefore int=0;
+var priorfree int=0;
+fn value(d json::Doc&,root int,key const byte[:]) real {
+	let v,ok=json::as_f64(d,json::member(d,root,key));
+	if ok {v} else {-1.0}
+}
+fn cases(i int) const byte[:] {
+	if i==0 { return "One, two, three,"; }
+	if i==1 { return "The first seven prime numbers are"; }
+	if i==2 { return "Water freezes at sea level when"; }
+	"In a binary search, the next step is"
+}
+fn complete(r Result&,i int,input const byte[:],limit int,bench bool) bool {
+	let payload=str("{\"prompt\":",quote(input),",\"n_predict\":",limit,",\"temperature\":0,\"seed\":77,\"cache_prompt\":false,\"return_tokens\":true,\"stream\":false,\"id_slot\":0}");
+	var b byte[>..]=[];
+	if !request("completion",payload[..],b) { if issue.len==0 { fail("Completion failed or timed out"); } return false; }
+	var d json::Doc;
+	let root,e=json::parse(b[..],d);
+	if root<0 { return fail("Invalid JSON from llama-server"); }
+	let timing=json::member(d,root,"timings");
+	let ids=json::member(d,root,"tokens");
+	let result,ok=json::as_string(d,json::member(d,root,"content"));
+	let reason,has=json::as_string(d,json::member(d,root,"stop_type"));
+	let got,valid=json::as_string(d,json::member(d,root,"prompt"));
+	let truncated,present=json::as_bool(d,json::member(d,root,"truncated"));
+	let cfg=json::member(d,root,"generation_settings");
+	let n=json::count(d,ids);
+	let ms=value(d,timing,"predicted_ms");
+	let pre=value(d,timing,"prompt_ms");
+	let np=value(d,timing,"prompt_n") as int;
+	if !ok || !has || !valid || got!=input || !present || truncated || n<1 || n>limit || value(d,timing,"predicted_n")!=n as real || value(d,timing,"cache_n")!=0.0 || ms<=0 || pre<0 || np<1 || value(d,cfg,"temperature")!=0.0 || value(d,cfg,"seed")!=77.0 { return fail("Invalid, truncated, cached or incomplete generation"); }
+	var signature byte[>..]=[];
+	format(signature,"\"prompt_tokens\":",np,",\"stop\":",quote(reason),",\"text\":",quote(result),",\"ids\":[");
+	for j in n {
+		let id,yes=json::as_i64(d,json::element(d,ids,j));
+		if !yes || id<0 { return fail("Invalid token ID"); }
+		if j>0 { signature.push(','); } format(signature,id);
+	}
+	signature.push(']');
+	if bench && baseline[i].len==0 { baseline[i].append(signature[..]); }
+	let same=!bench || signature[..]==baseline[i][..];
+	r.exact=r.exact && same;
+	if i>0 || !bench { r.count+=n; r.ms+=ms; r.pre+=pre; }
+	if r.data.len>0 { r.data.push(','); }
+	format(r.data,"{\"warmup\":",bench && i==0,",\"prompt\":",quote(input),",\"n\":",n,",\"prompt_ms\":",pre,",\"decode_ms\":",ms,",\"matches_first\":",if bench {str(same)} else {str("null")},",",signature[..],"}");
+	true
+}
+fn binds(r Result&,rail bool) bool {
+	var log byte[>..]=[];
+	if !read_file(str(scratch[..],"/engine"),log) { return fail("Server log unavailable"); }
+	for line in split(log[..],'\n') {
+		if starts_with(line,"rail:") { return fail(line); }
+		if !starts_with(line,"rail bind ") { continue; }
+		let p=split(line,' ');
+		if p.len!=11 || num(p[2])!=r.binds+1 || num(p[4])<1 || num(p[6])<1 || num(p[8])<1 || num(p[10])!=0 { return fail("Unexpected sparse binding record"); }
+		r.binds++; r.local+=num(p[6]); r.host+=num(p[8]);
+	}
+	if rail && (r.binds==0 || (flash && r.binds!=9)) { return fail("No verified split or wrong Flash buffer count"); }
+	if !rail && r.binds!=0 { return fail("Native control unexpectedly used Railgun"); }
+	true
+}
+fn runone(rail bool,bench bool,input const byte[:],r Result&) bool {
+	issue.clear();
+	if rail && !eligible() { return false; }
+	if bench && (!quiet() || identity()[..]!=enginekey[..]) { if issue.len==0 { fail("Input files changed"); } return false; }
+	let free=headroom(chosen); let ram=available();
+	if chosen>=0 && free>=0 && free<margin+177 { return fail("GPU busy at launch"); }
+	if flash && chosen>=0 && !rail && free<13300 { return fail("Insufficient memory for tuned Flash control"); }
+	if ram>=0 && ram<2048 { return fail("Low available system RAM"); }
+	if bench && (free<0 || ram<0) { return fail("Memory telemetry unavailable"); }
+	if bench && measured==0 { firstbefore=free; }
+	if bench && (free<firstbefore-377 || free>firstbefore+377) { return fail("External GPU usage changed between launches"); }
+	warmfree=-1; peakfree=free; lowram=ram;
+	let beginat=clock();
+	let pid=begin(rail);
+	if pid<1 { return fail("Cannot start llama-server"); }
+	var good=ready(pid);
+	r.load=(clock()-beginat)*1000.0;
+	if good { good=binds(r,rail); }
+	if good && bench {
+		for i in 4 { if !complete(r,i,cases(i),if i==0 {5} else {tokens},true) { good=false; break; } if i==0 { warmfree=headroom(chosen); } }
+	} else if good { good=complete(r,0,input,tokens,false); }
+	stop(pid);
+	if !good {
+		if starts_with(issue[..],"llama-server stopped") { var log byte[>..]=[]; if read_file(str(scratch[..],"/engine"),log) { for line in split(log[..],'\n') { if starts_with(line,"rail:") { return fail(line); } } } }
+		return false;
+	}
+	if bench && rail {
+		if firstbind==0 { firstbind=r.binds; firsthost=r.host; }
+		if r.binds!=firstbind || r.host!=firsthost { return fail("Split layout changed on repeat"); }
+	}
+	let tps=1000.0*(r.count as real)/r.ms;
+	var b byte[>..]=[];
+	format(b,"{\"profile\":\"",if rail {"split"} else {"native"},"\",\"binds\":",r.binds,",\"bound_local_bytes\":",r.local,",\"bound_host_bytes\":",r.host,",\"before_gpu_mib\":",free,",\"min_free_gpu_mib\":",peakfree,",\"min_ram_mib\":",lowram,",\"load_ms\":",r.load,",\"tokens\":",r.count,",\"prompt_ms\":",r.pre,",\"decode_ms\":",r.ms,",\"tokens_per_s\":",tps,",\"exact\":",if bench {str(r.exact)} else {str("null")},",\"cases\":[",r.data[..],"]}");
+	if report.len>0 { report.push(','); }
+	report.append(b[..]);
+	write_stderr(str(if rail {"split"} else {"native"}," | ",r.binds," binds | ",r.count," tokens | ",tps," t/s",if bench {str(" | parity ",r.exact)} else {str("")},"\n"));
+	true
+}
+fn verdict(ok bool,exact bool,enough bool,slow real,fast real,latency bool) const byte[:] {
+	if !ok { return "incomplete"; }
+	if !exact { return "token_or_text_mismatch"; }
+	if !enough { return "insufficient_samples"; }
+	if slow<=fast*1.05 { return "no_repeatable_decode_win"; }
+	if !latency { return "no_repeatable_request_win"; }
+	"repeatable_win"
+}
+fn compare() byte[>..] {
+	var sums int[2]=[0;2]; var ms real[2]=[0.0;2];
+	var slow=1.0e30; var fast=0.0; var maxrail=0.0; var minbase=1.0e30;
+	report.clear(); winner=false; measured=0; allmatch=true; firstbind=0; firsthost=0; issue.clear();
+	for i in 4 { baseline[i].clear(); }
+	let config=plan();
+	enginekey=identity();
+	var enough=rounds>=2;
+	for j in rounds*2 {
+		if issue.len>0 { break; }
+		let rail=j%4==1 || j%4==2;
+		let k=if rail {1} else {0};
+		var r Result;
+		if !runone(rail,true,"",r) { break; }
+		measured++;
+		allmatch=allmatch && r.exact;
+		enough=enough && r.count>=63;
+		sums[k]+=r.count; ms[k]+=r.ms;
+		let rate=1000.0*(r.count as real)/r.ms;
+		if rail { if rate<slow { slow=rate; } if r.pre+r.ms>maxrail { maxrail=r.pre+r.ms; } }
+		else { if rate>fast { fast=rate; } if r.pre+r.ms<minbase { minbase=r.pre+r.ms; } }
+	}
+	let done=measured==rounds*2 && issue.len==0;
+	let why=verdict(done,allmatch,enough,slow,fast,maxrail<minbase);
+	winner=why=="repeatable_win";
+	if winner { priorfree=firstbefore; }
+	let a=if ms[0]>0 {1000.0*(sums[0] as real)/ms[0]} else {0.0};
+	let b=if ms[1]>0 {1000.0*(sums[1] as real)/ms[1]} else {0.0};
+	str("{\"ok\":",done,",\"selected\":\"",if winner {"split"} else {"native"},"\",\"decision\":\"",why,"\",\"error\":",quote(issue[..]),",\"exact\":",done && allmatch,",\"control_ngl_matched\":",native==striped && cpuA==cpuB,",\"native_tps\":",a,",\"split_tps\":",b,",\"plan\":",config[..],",\"runs\":[",report[..],"]}")
+}
+fn generate(input const byte[:]) byte[>..] {
+	report.clear(); issue.clear();
+	let valid=settings();
+	let attempt=winner && valid && identity()[..]==enginekey[..] && headroom(chosen)>=priorfree-377 && quiet();
+	var r Result; var fallback byte[>..]=[];
+	var ok=valid && runone(attempt,false,input,r);
+	if winner && !attempt { fallback.append("Conditions changed since calibration"); winner=false; }
+	if attempt && !ok {
+		fallback.append(issue[..]); winner=false;
+		var another Result; ok=runone(false,false,input,another);
+	}
+	str("{\"ok\":",ok,",\"error\":",quote(issue[..]),",\"fallback\":",quote(fallback[..]),",\"runs\":[",report[..],"]}")
+}
+var worker i32=0;
+var benchmark bool=false;
+var last byte[>..]=[];
+var modern bool=false;
+var tools const byte[:]="{\"tools\":[{\"name\":\"railgun_devices\",\"description\":\"Read Vulkan features, GPU budgets and the selected index. No model load.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}},{\"name\":\"railgun_plan\",\"description\":\"Inspect the operator's configured GGUF and preflight memory. No model load.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}},{\"name\":\"railgun_compare\",\"description\":\"Start a local paired benchmark using the configured GGUF. Uses GPU and RAM. Poll railgun_status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}},{\"name\":\"railgun_generate\",\"description\":\"Generate once locally. Uses native placement unless a completed comparison selected split. Poll railgun_status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":7744}},\"required\":[\"prompt\"],\"additionalProperties\":false}},{\"name\":\"railgun_status\",\"description\":\"Read current job, placement and latest result. Set detail for full traces.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"detail\":{\"type\":\"boolean\"}},\"additionalProperties\":false}},{\"name\":\"railgun_cancel\",\"description\":\"Stop this session's active benchmark or generation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}]}";
+fn failure(s const byte[:]) byte[>..] { str("{\"ok\":false,\"error\":",quote(s),"}") }
+fn update() {
+	if worker==0 { return; }
+	var status i32=0;
+	if reap(worker,ffi::ptr(bytes_of(status)),1)==0 { return; }
+	worker=0; last.clear();
+	if status!=0 || !read_file(str(scratch[..],"/result"),last) { last=failure("Worker stopped before writing a result"); winner=false; return; }
+	delete_file(str(scratch[..],"/result"));
+	var d json::Doc;
+	let root,err=json::parse(last[..],d);
+	let selected,_=json::as_string(d,json::member(d,root,"selected"));
+	if benchmark {
+		winner=selected=="split";
+		let runs=json::member(d,root,"runs");
+		priorfree=value(d,json::element(d,runs,0),"before_gpu_mib") as int;
+	} else {
+		let fallback,_=json::as_string(d,json::member(d,root,"fallback"));
+		if fallback.len>0 { winner=false; }
+	}
+}
+fn job(comparejob bool,input const byte[:]) byte[>..] {
+	if worker>0 { return failure("Job already running"); }
+	if !allowrun { return failure("Start MCP with --allow-run to enable model loads"); }
+	if !settings() || (comparejob && (!eligible() || !quiet())) { return failure(issue[..]); }
+	benchmark=comparejob;
+	if benchmark { winner=false; enginekey=identity(); }
+	last.clear();
+	let pid=child();
+	if pid<0 { return failure("Cannot start worker"); }
+	if pid==0 {
+		if ctl(1,9,0,0,0)!=0 || parent()==1 { exit(125); }
+		let result=if benchmark {compare()} else {generate(input)};
+		if !write_file(str(scratch[..],"/result"),result[..]) { exit(1); }
+		exit(0);
+	}
+	worker=pid;
+	str("{\"state\":\"running\",\"job\":\"",if benchmark {"compare"} else {"generate"},"\"}")
+}
+fn statusinfo(detail bool) byte[>..] {
+	if worker>0 { return str("{\"state\":\"running\",\"job\":\"",if benchmark {"compare"} else {"generate"},"\"}"); }
+	if last.len==0 { return str("{\"state\":\"idle\",\"selected\":\"",if winner {"split"} else {"native"},"\"}"); }
+	if detail || !benchmark { return str(last[..]); }
+	var d json::Doc;
+	let root,err=json::parse(last[..],d);
+	if root<0 { return failure("Invalid job report"); }
+	json::drop_member(d,root,"plan"); json::drop_member(d,root,"runs");
+	var b byte[>..]=[]; json::format_node(b,d,root); b
+}
+fn dispatch(d json::Doc&,params int) byte[>..] {
+	update();
+	let name,_=json::as_string(d,json::member(d,params,"name"));
+	let a=json::member(d,params,"arguments");
+	let count=json::count(d,a);
+	if a>=0 && json::kind(d,a)!=json::K_OBJ { return failure("Expected an arguments object"); }
+	if name=="railgun_generate" {
+		let input,ok=json::as_string(d,json::member(d,a,"prompt"));
+		if !ok || count!=1 || input.len<1 || input.len>7744 { return failure("Expected one prompt of 1 to 7744 UTF-8 bytes"); }
+		return job(false,input);
+	}
+	if name=="railgun_status" {
+		let full,valid=json::as_bool(d,json::member(d,a,"detail"));
+		if count>1 || (count==1 && !valid) { return failure("Expected optional detail boolean"); }
+		return statusinfo(full);
+	}
+	if count!=0 { return failure("This tool takes no arguments"); }
+	if name=="railgun_devices" { return inventory(); }
+	if name=="railgun_plan" { return plan(); }
+	if name=="railgun_compare" { return job(true,""); }
+	if name=="railgun_cancel" {
+		if worker==0 { return statusinfo(false); }
+		stop(worker); worker=0; last.clear(); delete_file(str(scratch[..],"/result"));
+		return str("{\"state\":\"cancelled\"}");
+	}
+	failure("Unknown Railgun tool")
+}
+fn rpc(line const byte[:]) {
+	var d json::Doc;
+	let root,e=json::parse(line,d);
+	let id=json::member(d,root,"id");
+	let m,has=json::as_string(d,json::member(d,root,"method"));
+	let ver,_=json::as_string(d,json::member(d,root,"jsonrpc"));
+	if id<0 && has && ver=="2.0" { return; }
+	let params=json::member(d,root,"params");
+	let meta=json::member(d,params,"_meta");
+	let version,_=json::as_string(d,json::member(d,meta,"io.modelcontextprotocol/protocolVersion"));
+	modern=version.len>0 || m=="server/discover";
+	var b byte[>..]=[]; b.append("{\"jsonrpc\":\"2.0\",\"id\":");
+	if id<0 { b.append("null"); } else { json::format_node(b,d,id); }
+	let info="{\"name\":\"railgun\",\"version\":\"0.2.0\"}";
+	let marker=if modern {"\"resultType\":\"complete\","} else {""};
+	if root<0 { b.append(",\"error\":{\"code\":-32700,\"message\":\"Parse error\"}"); }
+	else if !has || ver!="2.0" { b.append(",\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}"); }
+	else if version.len>0 && version!="2026-07-28" { format(b,",\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\"],\"requested\":",quote(version),"}}"); }
+	else if m=="server/discover" { format(b,",\"result\":{",marker,"\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}},\"_meta\":{\"io.modelcontextprotocol/serverInfo\":",info,"}}"); }
+	else if m=="initialize" {
+		let wanted,_=json::as_string(d,json::member(d,params,"protocolVersion"));
+		let proto=if wanted=="2024-11-05" || wanted=="2025-03-26" || wanted=="2025-06-18" {wanted} else {"2025-11-25"};
+		format(b,",\"result\":{\"protocolVersion\":",quote(proto),",\"capabilities\":{\"tools\":{}},\"serverInfo\":",info,"}");
+	}
+	else if m=="ping" { b.append(",\"result\":{}"); }
+	else if m=="tools/list" { format(b,",\"result\":{",marker,tools[1..]); }
+	else if m=="tools/call" {
+		let out=dispatch(d,params);
+		let bad=starts_with(out[..],"{\"ok\":false") || starts_with(out[..],"{\"ok\": false");
+		format(b,",\"result\":{",marker,"\"content\":[{\"type\":\"text\",\"text\":",quote(out[..]),"}],\"isError\":",bad,"}");
+	}
+	else { b.append(",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}"); }
+	b.append("}\n"); write_stdout(b[..]); flush_stdout();
+}
+fn listen() {
+	var line byte[>..]=[];
+	while read_line(line) { if trim(line[..]).len>0 { rpc(line[..]); } line.clear(); }
+	stop(worker);
+}
+fn usage() {
+	write_stderr("railkit devices | plan | compare | run | auto | mcp | selftest\n  --server /absolute/llama-server --model /absolute/model.gguf [--ple /absolute/engram] [--flash]\n  --gpu INDEX|cpu --native N --split N --native-moe N --split-moe N --min-mib N --local-mib N\n  --tokens N --pairs N --context N --threads N --reserve-mib N --timeout N --prompt TEXT --allow-run\n");
+}
+fn parseargs() bool {
+	let av=args();
+	var j=2;
+	while j<av.len { if av[j]=="--flash" { flash=true; } j+=if av[j]=="--flash" || av[j]=="--allow-run" {1} else {2}; }
+	if flash { native=99; striped=99; cpuA=39; cpuB=37; threshold=700; prefix=5900; ctx=8192; jobs=16; tokens=21; }
+	var i=2;
+	while i<av.len {
+		let key=av[i]; i++;
+		if key=="--flash" { continue; }
+		if key=="--allow-run" { allowrun=true; continue; }
+		if i>=av.len { return false; }
+		let v=av[i]; i++;
+		if key=="--server" { server.append(v); continue; }
+		if key=="--model" { model.append(v); continue; }
+		if key=="--ple" { ple.append(v); continue; }
+		if key=="--prompt" { prompt.append(v); continue; }
+		if key=="--gpu" && v=="cpu" { chosen=-1; forced=true; continue; }
+		let n=num(v);
+		if n<0 || n>99999 { return false; }
+		if key=="--gpu" && n<32 { chosen=n; forced=true; }
+		else if key=="--native" && n<=999 { native=n; }
+		else if key=="--split" && n>0 && n<=999 { striped=n; }
+		else if key=="--native-moe" && n<=999 { cpuA=n; }
+		else if key=="--split-moe" && n<=999 { cpuB=n; }
+		else if key=="--min-mib" && n>=17 { threshold=n; }
+		else if key=="--local-mib" { prefix=n; }
+		else if key=="--tokens" && n>=2 && n<=2048 { tokens=n; }
+		else if key=="--pairs" && n>=1 && n<=7 { rounds=n; }
+		else if key=="--threads" && n>0 && n<=1024 { jobs=n; }
+		else if key=="--context" && n>=257 { ctx=n; }
+		else if key=="--reserve-mib" && n>=257 { margin=n; }
+		else if key=="--timeout" && n>=7 && n<=7200 { deadline=n; }
+		else { return false; }
+	}
+	ctx>tokens && prompt.len<=7744
+}
+fn selftest() {
+	assert(verdict(true,true,true,105.1,100.0,true)=="repeatable_win");
+	assert(verdict(true,true,true,105.0,100.0,true)=="no_repeatable_decode_win");
+	assert(verdict(true,true,true,130.0,100.0,false)=="no_repeatable_request_win");
+	assert(verdict(false,true,true,130.0,100.0,true)=="incomplete");
+	assert(verdict(true,false,true,130.0,100.0,true)=="token_or_text_mismatch");
+	assert(verdict(true,true,false,130.0,100.0,true)=="insufficient_samples");
+	var d json::Doc;
+	let root,err=json::parse(tools,d);
+	assert(root>=0 && json::count(d,json::member(d,root,"tools"))==6);
+	print("{\"ok\":true,\"checks\":\"decision gates and MCP tool catalog\"}");
+}
+fn main() {
+	let av=args();
+	if av.len<2 || !parseargs() { usage(); exit(2); }
+	let command=av[1];
+	if command=="selftest" { selftest(); return; }
+	if command=="--help" || command=="help" { usage(); return; }
+	discover();
+	if command=="devices" { print(inventory()); return; }
+	if command=="plan" { print(plan()); if issue.len>0 { exit(2); } return; }
+	if command!="mcp" && command!="compare" && command!="run" && command!="auto" { usage(); exit(2); }
+	if !workspace() { print(failure(issue[..])); exit(1); }
+	var bad=false;
+	if command=="mcp" { listen(); }
+	else if command=="compare" { print(compare()); bad=issue.len>0; }
+	else if prompt.len==0 { print(failure("Specify --prompt")); bad=true; }
+	else {
+		if command=="auto" {
+			let summary=compare();
+			let response=generate(prompt[..]);
+			print("{\"comparison\":",summary,",\"generation\":",response,"}");
+		} else { print(generate(prompt[..])); }
+		bad=issue.len>0;
+	}
+	cleanup();
+	if bad { exit(1); }
+}

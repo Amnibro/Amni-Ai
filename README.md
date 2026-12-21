@@ -39,12 +39,16 @@ AMNI_BUDGET_MB=11000 python scripts/amni_serve.py --bake <palette_bake_dir> --po
 
 ---
 
+## Railgun · Test a GGUF that exceeds VRAM
+
+[![Railgun maps pages from one weight buffer into VRAM and GPU-visible host RAM](railgun/figures/placement.svg)](railgun/)
+
+[**Get the Linux kit**](https://github.com/Amnibro/Amni-Ai/releases/download/railgun-v0.2.0/railgun-0.2.0-linux-x86_64.tar.gz) · [Run the CLI or MCP](railgun/#quick-start) · [Compare the measurements](railgun/#measurements)
+
+Railgun can trade GPU memory for host traffic. Its local benchmark compares native llama.cpp with split placement on the same GGUF. It keeps native placement if the output changes or the split fails to win on repeat.
+
 <details>
 <summary>Model files and distillation tests</summary>
-
-## Railgun for DeepSeek Flash
-
-The [Railgun evaluation launcher](railgun/) runs the 217 GiB DeepSeek Flash checkpoint from its existing GGUF files. On a 16 GB RX 7800 XT the split profile generated 1.66 tokens/s against 1.03 for CPU expert offload. All four short greedy continuations matched. [View the measurements](https://amni-scient.com/research/amnitex-railgun#flash).
 
 ## What's in this repo
 
