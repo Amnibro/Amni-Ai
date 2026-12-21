@@ -1,0 +1,75 @@
+into score.amni
+```amni
+import os;
+import json;
+struct Trial { tokens int[>..]=[], text byte[>..]=[], input byte[>..]=[], model byte[>..]=[], reason byte[>..]=[], prompt int=0, pre real=0.0, ms real=0.0 }
+fn value(d json::Doc&,root int,name const byte[:]) real {
+	let x,ok=json::as_f64(d,json::member(d,root,name));
+	assert(ok);
+	x
+}
+fn readrun(stem const byte[:],i int,r Trial&) {
+	var p byte[>..]=[];
+	var data byte[>..]=[];
+	format(p,stem,"-",i,".json");
+	assert(read_file(p[..],data));
+	var d json::Doc;
+	let root,e=json::parse(data[..],d);
+	assert(e.len==0);
+	let t=json::member(d,root,"timings");
+	let tok=json::member(d,root,"tokens");
+	let s,ok=json::as_string(d,json::member(d,root,"content"));
+	assert(ok && value(d,t,"cache_n")==0.0 && value(d,t,"predicted_n") as int==json::count(d,tok));
+	let p,got=json::as_string(d,json::member(d,root,"prompt"));
+	let model,has=json::as_string(d,json::member(d,root,"model"));
+	let reason,stop=json::as_string(d,json::member(d,root,"stop_type"));
+	let settings=json::member(d,root,"generation_settings");
+	let trunc,valid=json::as_bool(d,json::member(d,root,"truncated"));
+	assert(got && has && stop && valid && !trunc && value(d,settings,"seed")==77.0 && value(d,settings,"temperature")==0.0);
+	r.text.append(s); r.input.append(p); r.model.append(model); r.reason.append(reason);
+	for j in json::count(d,tok) {
+		let v,yes=json::as_i64(d,json::element(d,tok,j));
+		assert(yes);
+		r.tokens.push(v);
+	}
+	r.ms=value(d,t,"predicted_ms"); r.pre=value(d,t,"prompt_ms"); r.prompt=value(d,t,"prompt_n") as int;
+	assert(r.ms>0 && r.tokens.len>0);
+}
+fn main() {
+	let av=args();
+	assert(av.len>2);
+	var a Trial[4];
+	for i in 4 { readrun(av[1],i,a[i]); }
+	var out byte[>..]=[];
+	out.append("{\"model\":\"DeepSeek-V4.1-Flash-1214\",\"backbone\":\"UD-IQ1_S\",\"engram\":\"IQ4_NL\",\"file_bytes\":232979612925,\"gpu\":\"RX 7800 XT 16 GB\",\"cpu\":\"Ryzen 9 9950X3D\",\"runner\":\"llama.cpp b13001\",\"settings\":\"-ngl 99 -lm mmap -lzm on -nr -c 8192 -np 1 -fa on -t 16 --no-warmup -cram 0\",\"seed\":77,\"temperature\":0,\"cache_prompt\":false,\"method\":\"One fresh server per run. Case 0 warms the model. Throughput is total predicted_n divided by total predicted_ms in seconds for cases 1 to 3. Compare token IDs, UTF-8 output and stop reason.\",\"runs\":[");
+	for f in 1..av.len {
+		let name=av[f];
+		let rail=starts_with(name,"ds-rail");
+		let tuned=name=="ds-control";
+		if f>1 { out.push(','); }
+		format(out,"\n{\"id\":\"",name,"\",\"placement\":\"",if rail {"Railgun 64 KiB striping on 9 buffers, -ncmoe 37"} else if tuned {"Tuned CPU offload, -ncmoe 39"} else {"CPU offload, --cpu-moe"},"\",\"cases\":[");
+		var n=0; var ok=0; var pre real=0.0; var ms real=0.0;
+		for i in 4 {
+			var b Trial;
+			readrun(av[f],i,b);
+			assert(b.input[..]==a[i].input[..] && b.model[..]==a[i].model[..]);
+			let same=b.reason[..]==a[i].reason[..] && b.tokens[..]==a[i].tokens[..] && b.text[..]==a[i].text[..] && a[i].prompt==b.prompt;
+			if i>0 { out.push(','); }
+			format(out,"\n{\"id\":",i,",\"prompt\":");
+			json::format_string(out,b.input[..]);
+			format(out,",\"prompt_n\":",b.prompt,",\"prompt_ms\":",b.pre,",\"predicted_n\":",b.tokens.len,",\"predicted_ms\":",b.ms,",\"text\":");
+			json::format_string(out,b.text[..]);
+			out.append(",\"tokens\":[");
+			for v,j in b.tokens { if j>0 { out.push(','); } format(out,v); }
+			format(out,"],\"stop\":\"",b.reason[..],"\",\"exact\":",same,"}");
+			if i>0 { n+=b.tokens.len; ms+=b.ms; pre+=b.pre; }
+			if same { ok++; }
+			print(av[f]," case ",i," exact ",same," predicted ",b.tokens.len," prefill ms ",b.pre," decode ms ",b.ms);
+		}
+		format(out,"],\"matches\":",ok,",\"timed_tokens\":",n,",\"prefill_ms\":",pre,",\"decode_ms\":",ms,",\"tokens_per_s\":",(n as real)*1000.0/ms,"}");
+		print(av[f]," matched ",ok,"/4 timed ",n," tokens/s ",(n as real)*1000.0/ms," prefill ",pre," decode ",ms," total ",pre+ms);
+	}
+	out.append("]}\n");
+	assert(write_file("proof_9_deepseek_flash.json",out[..]));
+}
+```

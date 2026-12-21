@@ -42,6 +42,10 @@ AMNI_BUDGET_MB=11000 python scripts/amni_serve.py --bake <palette_bake_dir> --po
 <details>
 <summary>Model files and distillation tests</summary>
 
+## Railgun for DeepSeek Flash
+
+The [Railgun evaluation launcher](railgun/) runs the 217 GiB DeepSeek Flash checkpoint from its existing GGUF files. On a 16 GB RX 7800 XT the split profile generated 1.66 tokens/s against 1.03 for CPU expert offload. All four short greedy continuations matched. [View the measurements](https://amni-scient.com/research/amnitex-railgun#flash).
+
 ## What's in this repo
 
 The complete source for a working Adam install (CC BY-NC 4.0).

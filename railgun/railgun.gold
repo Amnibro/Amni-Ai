@@ -1,0 +1,83 @@
+into railgun.amni
+```amni
+import os;
+import ffi;
+extern "libc.so.6" {
+	fn install(k uint,v uint,overwrite i32) i32 = "setenv";
+	fn start(path uint,argv uint) i32 = "execv";
+}
+fn option(key const byte[:],v const byte[:]) {
+	var k byte[>..]=[];
+	var val byte[>..]=[];
+	k.append(key); k.push(0); val.append(v); val.push(0);
+	assert(install(ffi::ptr(k[..]),ffi::ptr(val[..]),1)==0);
+}
+fn sensor(name const byte[:]) int {
+	var b byte[>..]=[];
+	if !read_file(str("/sys/class/drm/card0/device/",name),b) { return -1; }
+	let n,ok=parse_int(trim(b[..]),10);
+	if ok {n} else {-1}
+}
+fn checked(name const byte[:],n uint) bool {
+	var b byte[>..]=[];
+	read_file_range(name,(n-1) as int,2,b) && b.len==1
+}
+fn require(ok bool,why const byte[:]) {
+	if !ok { write_stderr(why); write_stderr("\n"); exit(2); }
+}
+fn main() {
+	let argsv=args();
+	require(argsv.len>=4,"Usage: railgun [split|cpu|tuned] /path/to/llama-server first-shard engram [server options]");
+	let explicit=argsv[1]=="cpu" || argsv[1]=="tuned" || argsv[1]=="split";
+	let i=if explicit {2} else {1};
+	require(argsv.len>=i+3,"Specify the server and both model paths.");
+	let engine=argsv[i];
+	let model=argsv[i+1];
+	let aux=argsv[i+2];
+	require(endswith(engine,"/llama-b13001/llama-server") && file_exists(engine),"This profile requires llama-server b13001.");
+	let suffix="00001-of-00005.gguf";
+	require(endswith(model,"DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf"),"This profile requires DeepSeek V4.1 Flash 1214 UD-IQ1_S.");
+	let sizes uint[4]=[5782365,49120285760,48899707968,24358546240];
+	for size,j in sizes { require(checked(str(model[..model.len-suffix.len],"0000",j+1,"-of-00005.gguf"),size),"Missing or unexpected backbone shard."); }
+	require(endswith(aux,"DeepSeek-V4.1-Flash-1214-engram-IQ4_NL.gguf_file") && checked(aux,110595290592),"Missing or unexpected Engram shard.");
+	var chip byte[>..]=[];
+	require(read_file("/sys/class/drm/card0/device/device",chip) && trim(chip[..])=="0x747e","This profile requires the RX 7800 XT on card0.");
+	let cap=sensor("mem_info_vram_total"); let used=sensor("mem_info_vram_used");
+	var path byte[>..]=[];
+	require(resource_dir(path),"Cannot resolve the Railgun installation.");
+	path.append("/layer");
+	let installed=file_exists(str(path[..],"/librailvk.so")) && file_exists(str(path[..],"/railvk.json"));
+	let mode=if explicit {argsv[1]} else if installed && cap-used>=14500*1048576 {"split"} else {"cpu"};
+	let need=if mode=="split" {14500} else if mode=="tuned" {13300} else {9500};
+	require(mode!="split" || installed,"Missing Railgun evaluation module.");
+	var extra byte[>..]=[];
+	require(!env("VK_INSTANCE_LAYERS",extra) && !env("MESA_VK_DEVICE_SELECT",extra) && !env("GGML_VK_PREFER_HOST_MEMORY",extra),"Use a clean Vulkan environment.");
+	write_stderr(str("Railgun Flash profile ",mode,"\n"));
+	if argsv.len==i+4 && argsv[i+3]=="--check" { return; }
+	require(used>=0 && cap-used>=need*1048576,"Insufficient free VRAM on card0.");
+	option("LD_LIBRARY_PATH",engine[..engine.len-13]);
+	option("GGML_VK_VISIBLE_DEVICES","1");
+	if mode=="split" {
+		option("VK_LAYER_PATH",path[..]);
+		option("VK_INSTANCE_LAYERS","VK_LAYER_AMNI_railgun");
+		option("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM","1");
+		option("RAIL_MIN_MIB","700");
+		option("RAIL_LOCAL_MIB","5900");
+	}
+	var av const byte[:][>..]=[];
+	av.push(engine); av.push("-m"); av.push(model); av.push("--ple"); av.push(aux);
+	av.push("-ngl"); av.push("99");
+	if mode=="cpu" { av.push("--cpu-moe"); } else { av.push("-ncmoe"); av.push(if mode=="split" {"37"} else {"39"}); }
+	for v in split("--load-mode mmap --lazy-mode on -nr -c 8192 -np 1 -fa on --offline -t 16",' ') { av.push(v); }
+	for j in i+3..argsv.len { av.push(argsv[j]); }
+	var data byte[>..]=[];
+	var addr uint[>..]=[];
+	for a in av { addr.push(data.len as uint); data.append(a); data.push(0); }
+	let head=ffi::ptr(data[..]);
+	for j in addr.len { addr[j]+=head; }
+	addr.push(0);
+	let result=start(head,ffi::ptr(bytes_of(addr[..])));
+	write_stderr("Cannot start llama-server\n");
+	exit(1);
+}
+```
