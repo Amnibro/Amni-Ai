@@ -40,6 +40,8 @@ The split requires the `rail bind` log entries for all nine buffers with result 
 
 The RX 7800 XT driver counters are device-wide snapshots after requests. They exclude ordinary CPU memory and file cache. The split uses more GPU and host memory than either control. The runs compare complete configurations, including different expert placement. They cannot isolate the effect of striping alone.
 
+A [separate post-install check](installed-check.json) matched the five warmup tokens and the first 21-token continuation. That continuation ran at 1.00 token/s. It used one scored prompt instead of three and has no paired control. The five complete launches above remain the comparison set.
+
 ## Reproduce the comparison
 
 Run one server at a time. Submit `prompt-0.json` through `prompt-3.json` in order to the local `/completion` endpoint. Save each response as `<run>-<case>.json`. The first request warms the server. Follow the recorded sequence of run names and profiles.

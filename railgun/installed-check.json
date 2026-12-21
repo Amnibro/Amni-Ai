@@ -1,0 +1,64 @@
+[
+  {
+    "prompt": "One, two, three,",
+    "content": " four, five, six",
+    "tokens": [
+      2689,
+      14,
+      3818,
+      14,
+      4104
+    ],
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 6,
+      "prompt_ms": 13847.766,
+      "prompt_per_token_ms": 2307.961,
+      "prompt_per_second": 0.4332828847627841,
+      "predicted_n": 5,
+      "predicted_ms": 4209.479,
+      "predicted_per_token_ms": 1052.36975,
+      "predicted_per_second": 0.9502363594164502
+    },
+    "stop_type": "limit"
+  },
+  {
+    "prompt": "The first seven prime numbers are",
+    "content": " 2, 3, 5, 7, 11, 13, 17.",
+    "tokens": [
+      223,
+      20,
+      14,
+      223,
+      21,
+      14,
+      223,
+      23,
+      14,
+      223,
+      25,
+      14,
+      223,
+      779,
+      14,
+      223,
+      907,
+      14,
+      223,
+      1002,
+      16
+    ],
+    "timings": {
+      "cache_n": 0,
+      "prompt_n": 6,
+      "prompt_ms": 11112.139,
+      "prompt_per_token_ms": 1852.0231666666666,
+      "prompt_per_second": 0.5399500492209466,
+      "predicted_n": 21,
+      "predicted_ms": 20011.505,
+      "predicted_per_token_ms": 1000.5752500000001,
+      "predicted_per_second": 0.9994250807223144
+    },
+    "stop_type": "limit"
+  }
+]
