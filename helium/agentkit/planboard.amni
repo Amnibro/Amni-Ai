@@ -1,7 +1,18 @@
 import os;
 import agentkit.sys;
+import agentkit.mcp;
+import agentkit.llm;
+import agentkit.tools;
 fn pb_file() byte[>..] { var o byte[>..] = []; o.append(getenv_or("AMNI_PLAN_FILE", "")); if o.len == 0 { o.clear(); o.append(home_path(".local/share/amni/plan.tsv")); } o }
 fn pb_add(text const byte[:]) { let p = pb_file(); make_dirs(parent_dir(p[..])); var l byte[>..] = []; l.append("todo\t"); for c in text { l.push(if c == '\n' || c == '\t' { ' ' } else { c }); } l.push('\n'); append_file(p[..], l[..]); }
 fn pb_list(out byte[>..]&) { let p = pb_file(); var t byte[>..] = []; if !read_file(p[..], t) { return; } var i = 1; for ln in split(t, '\n') { if ln.len == 0 { continue; } let tab = find(ln, "\t", 0); if tab < 0 { continue; } let st = ln[..tab]; out.append(str(i, ". [", if st == "done" { "x" } else { " " }, "] ", ln[tab + 1..], "\n")); i++; } }
 fn pb_done(n int, out byte[>..]&) bool { let p = pb_file(); var t byte[>..] = []; if !read_file(p[..], t) { out.append("no plan"); return false; } var nw byte[>..] = []; var i = 1; var hit = false; for ln in split(t, '\n') { if ln.len == 0 { continue; } let tab = find(ln, "\t", 0); let tx = if tab >= 0 { ln[tab + 1..] } else { ln[..] }; if i == n { nw.append("done\t"); nw.append(tx); hit = true; } else { nw.append(ln); } nw.push('\n'); i++; } write_file_atomic(p[..], nw[..]); if !hit { out.append("no such step"); } hit }
 fn pb_clear() { let p = pb_file(); delete_file(p[..]); }
+fn pl_plan(task const byte[:], out byte[>..]&) bool { let sys = "You are a software architect. Given a task, output a short numbered plan of concrete file edits. Do not write code."; var pp byte[>..] = []; env("AMNI_PLAN_URL", pp); if pp.len > 0 { return llm_chat(pp[..], sys, task, "", out); } var pu byte[>..] = []; env("AMNI_LLM_URL", pu); if pu.len > 0 { return llm_chat(pu[..], sys, task, "", out); } llm_chat(llm_url(), sys, task, "", out) }
+fn pl_run(task const byte[:], out byte[>..]&) bool {
+	var plan byte[>..] = []; if !pl_plan(task, plan) { out.append("planning failed"); return false; }
+	out.append(str("Plan:\n", plan, "\n"));
+	var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); var tr byte[>..] = []; var ans byte[>..] = [];
+	let ok = agent_chat(llm_url(), "You are the editor. Execute the approved plan step by step using tools and make the edits.", str(task, "\n\nApproved plan:\n", plan[..]), ms, 7, str("plan-", now_s()), tr, ans); mcp_close_all(ms);
+	out.append(str("Result:\n", ans)); ok
+}

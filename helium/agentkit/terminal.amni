@@ -63,9 +63,9 @@ fn grant_add(tier const byte[:], prog const byte[:], backend const byte[:]) {
 	append_file(if tier == "always" { grants_path() } else { session_path() }, o);
 }
 fn pending_path() byte[>..] { str(term_dir(), "/pending.jsonl") }
-fn term_pending_find(token const byte[:], backend byte[>..]&, cmd byte[>..]&) bool {
+fn term_pending_find(token const byte[:], backend byte[>..]&, cmd byte[>..]&, cwd byte[>..]&) bool {
 	var t byte[>..] = []; if !read_file(pending_path(), t) { return false; }
-	for ln in split(t, '\n') { if ln.len > 0 { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len == 0 && jstr(d, json::member(d, r, "token")) == token { backend.clear(); backend.append(jstr(d, json::member(d, r, "backend"))); cmd.clear(); cmd.append(jstr(d, json::member(d, r, "cmd"))); return true; } } }
+	for ln in split(t, '\n') { if ln.len > 0 { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len == 0 && jstr(d, json::member(d, r, "token")) == token { backend.clear(); backend.append(jstr(d, json::member(d, r, "backend"))); cmd.clear(); cmd.append(jstr(d, json::member(d, r, "cmd"))); cwd.clear(); cwd.append(jstr(d, json::member(d, r, "cwd"))); return true; } } }
 	false
 }
 fn term_pending_drop(token const byte[:]) {
@@ -74,31 +74,70 @@ fn term_pending_drop(token const byte[:]) {
 	for ln in split(t, '\n') { if ln.len > 0 { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 || jstr(d, json::member(d, r, "token")) != token { o.append(ln); o.push('\n'); } } }
 	write_file_atomic(pending_path(), o);
 }
+fn term_dec_path(token const byte[:]) byte[>..] { str(term_dir(), "/", token, ".dec") }
+fn term_emit_approval_event(token const byte[:], risk const byte[:], cmd const byte[:]) {
+	let evp = str(getenv_or("AMNI_MOBILE_DIR", home_path(".config/amni/mobile-gateway")), "/events.jsonl");
+	make_dirs(parent_dir(evp[..]));
+	var o byte[>..] = [];
+	o.append("{\"seq\":"); o.append(str(time_ns() / 1000000));
+	o.append(",\"ts\":"); o.append(str(now_s()));
+	o.append(",\"kind\":\"approval_needed\",\"title\":"); jq(o, str("Adam wants to run a command (", risk, " risk)"));
+	o.append(",\"body\":"); jq(o, cut_utf8(cmd, 240));
+	o.append(",\"ref\":"); jq(o, token);
+	o.append(",\"extra\":\"term\"}\n");
+	append_file(evp[..], o[..]);
+}
 fn term_run(backend const byte[:], cmd const byte[:], out byte[>..]&) bool {
 	out.clear();
 	let risk = risk_of(cmd);
 	if risk == "refuse" { out.append("refused: this command matches a destructive pattern and will not run even with confirmation"); return false; }
+	if getenv_or("AMNI_PLAN", "0") == "1" && risk != "low" { out.append("plan mode: command not run. Write the plan and wait for the owner to turn plan mode off.\n"); out.append(cut_utf8(cmd, 300)); return false; }
 	let prog = word0(cmd);
 	let dec = appr_decide(risk);
-	let auto = dec[..] == "allow" || covered(prog, backend);
+	let auto = dec[..] == "allow" || covered(prog, backend) || (dec[..] == "ask" && getenv_or("AMNI_TERM_AUTO", "0") == "1");
 	if auto { let rc = exec_capture(backend, cmd, out); if rc != 0 { out.append(str("\n[exit ", rc, "]")); } return rc == 0; }
 	if dec[..] == "deny" { out.append("blocked: approval mode never refuses "); out.append(risk); out.append(" risk without a standing grant"); return false; }
 	let token = str("term_", time_ns());
-	var p byte[>..] = []; p.append("{\"token\":"); jq(p, token); p.append(",\"backend\":"); jq(p, backend); p.append(",\"cmd\":"); jq(p, cmd); p.append(",\"risk\":"); jq(p, risk); p.append(",\"prog\":"); jq(p, prog); p.append("}\n");
+	var wd byte[>..] = []; if backend.len == 0 || backend == "local" { exec_capture(backend, "pwd", wd); }
+	var p byte[>..] = []; p.append("{\"token\":"); jq(p, token); p.append(",\"cwd\":"); jq(p, trim(wd)); p.append(",\"backend\":"); jq(p, backend); p.append(",\"cmd\":"); jq(p, cmd); p.append(",\"risk\":"); jq(p, risk); p.append(",\"prog\":"); jq(p, prog); p.append("}\n");
 	append_file(pending_path(), p);
+	let ws, wok = parse_int(getenv_or("AMNI_TERM_WAIT_S", "0"));
+	if wok && ws > 0 {
+		term_emit_approval_event(token[..], risk[..], cmd);
+		let decp = term_dec_path(token[..]);
+		let end_t = clock() + ws as real;
+		let cid = getenv_or("AMNI_CTX_ID", "");
+		let ctlp = if cid.len > 0 { str(getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")), "/", cid, ".ctl") } else { str("") };
+		while clock() < end_t {
+			if file_exists(decp[..]) {
+				var dec byte[>..] = []; read_file(decp[..], dec); delete_file(decp[..]);
+				let nl = find(dec[..], "\n", 0);
+				let ok_flag = dec.len > 0 && dec[0] == '1';
+				out.append(if nl >= 0 { dec[nl + 1..] } else { dec[..] });
+				return ok_flag;
+			}
+			if ctlp.len > 0 && file_exists(ctlp[..]) {
+				var ct byte[>..] = []; read_file(ctlp[..], ct);
+				if contains(ct[..], "stop") { term_pending_drop(token[..]); out.append("stopped while waiting for approval"); return false; }
+			}
+			sleep_ms(200);
+		}
+	}
 	out.append("needs approval ["); out.append(risk); out.append(" risk] on backend "); out.append(if backend.len > 0 { backend } else { "local" }); out.append(": "); out.append(cut_utf8(cmd, 300)); out.append("\nThe owner runs: agentkit term confirm "); out.append(token); out.append(" once|session|always");
 	false
 }
 fn term_confirm(token const byte[:], tier const byte[:], out byte[>..]&) bool {
 	out.clear();
-	var backend byte[>..] = []; var cmd byte[>..] = [];
-	if !term_pending_find(token, backend, cmd) { out.append("no such pending command"); return false; }
+	var backend byte[>..] = []; var cmd byte[>..] = []; var cwd byte[>..] = [];
+	if !term_pending_find(token, backend, cmd, cwd) { out.append("no such pending command"); return false; }
 	if tier != "once" && tier != "session" && tier != "always" { out.append("tier must be once, session or always"); return false; }
 	if tier != "once" { grant_add(tier, word0(cmd), backend); }
 	term_pending_drop(token);
-	let rc = exec_capture(backend, cmd, out); if rc != 0 { out.append(str("\n[exit ", rc, "]")); } rc == 0
+	let rc = exec_capture(backend, str(if cwd.len > 0 { str("cd ", shq(cwd), " || exit 1\n") } else { str("") }, cmd), out); if rc != 0 { out.append(str("\n[exit ", rc, "]")); }
+	write_file_atomic(term_dec_path(token)[..], str(if rc == 0 { "1\n" } else { "0\n" }, out[..]));
+	rc == 0
 }
-fn term_cancel(token const byte[:]) bool { var b byte[>..] = []; var c byte[>..] = []; let ok = term_pending_find(token, b, c); term_pending_drop(token); ok }
+fn term_cancel(token const byte[:]) bool { var b byte[>..] = []; var c byte[>..] = []; var w byte[>..] = []; let ok = term_pending_find(token, b, c, w); term_pending_drop(token); if ok { write_file_atomic(term_dec_path(token)[..], "0\n[denied by owner]"); } ok }
 fn term_list(path const byte[:], out byte[>..]&) {
 	var t byte[>..] = []; if !read_file(path, t) { return; }
 	for ln in split(t, '\n') { if ln.len > 0 { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len == 0 { out.append(jstr(d, json::member(d, r, "prog"))); out.append(" on "); out.append(jstr(d, json::member(d, r, "backend"))); out.push('\n'); } } }

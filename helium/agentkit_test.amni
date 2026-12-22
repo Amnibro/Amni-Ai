@@ -5,6 +5,7 @@ import agentkit.sessions;
 import agentkit.cron;
 import agentkit.tools;
 import agentkit.context;
+import agentkit.plan;
 import agentkit.terminal;
 import agentkit.subagents;
 import agentkit.oauth;
@@ -32,7 +33,6 @@ import agentkit.node;
 import agentkit.repomap;
 import agentkit.patch;
 import agentkit.gitwork;
-import agentkit.plan;
 import agentkit.fixloop;
 import agentkit.review;
 import agentkit.sandbox;
@@ -178,7 +178,11 @@ fn test_tools() {
 	var c Call[>..] = [];
 	check("fenced one", fenced_calls("Let me look.\n```tool_call\n{\"name\":\"skill_view\",\"arguments\":{\"name\":\"game-loop\"}}\n```\n", c) == 1 && c[0].name == "skill_view" && c[0].args == "{\"name\":\"game-loop\"}");
 	check("fenced many and json tag", fenced_calls("```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n```\nand\n```json\n{\"name\":\"b\",\"args\":{\"x\":1}}\n```", c) == 2 && c[1].name == "b" && c[1].args == "{\"x\":1}");
-	check("fenced string arguments", fenced_calls("```tool_call\n{\"name\":\"a\",\"arguments\":\"{\\\"q\\\":2}\"}\n```", c) == 1 && c[0].args == "{\"q\":2}");
+	check("function tag call", fenced_calls("<tool_call>\n<function=terminal>\n<parameter=command>\nls -1\n</parameter>\n</function>\n</tool_call>", c) == 1 && c[0].name == "terminal" && c[0].args == "{\"command\":\"ls -1\"}");
+	check("function tag typed values", fenced_calls("ok\n<function=video_make>\n<parameter=prompt>\na \"red\" kite\n</parameter>\n<parameter=mp4>true</parameter>\n<parameter=frames>17</parameter>\n</function>", c) == 1 && c[0].name == "video_make" && c[0].args == "{\"prompt\":\"a \\\"red\\\" kite\",\"mp4\":true,\"frames\":17}");
+	check("function tag many", fenced_calls("<function=skills_list>\n</function>\n<function=skill_view>\n<parameter=name>game-loop</parameter>\n</function>", c) == 2 && c[0].args == "{}" && c[1].name == "skill_view" && c[1].args == "{\"name\":\"game-loop\"}");
+	check("json tool_call tag", fenced_calls("<tool_call>\n{\"name\": \"terminal\", \"arguments\": {\"command\": \"pwd\"}}\n</tool_call>", c) == 1 && c[0].name == "terminal");
+	check("fenced string arguments",fenced_calls("```tool_call\n{\"name\":\"a\",\"arguments\":\"{\\\"q\\\":2}\"}\n```", c) == 1 && c[0].args == "{\"q\":2}");
 	check("fenced ignores code", fenced_calls("```python\nprint({\"name\":1})\n```\nplain answer", c) == 0);
 	check("inline json fallback", fenced_calls("I will call {\"name\":\"mcp_search\",\"arguments\":{\"query\":\"a {b} \\\"}\\\"\"}} now", c) == 1 && c[0].name == "mcp_search");
 	check("malformed skipped", fenced_calls("```tool_call\n{\"name\":\"a\",\n```", c) == 0);
@@ -274,7 +278,7 @@ fn test_context() {
 	var rb byte[>..] = []; check("ref resolve file", ref_resolve("file", str(tb(), "/ctx/f1.txt"), rb) && rb == "hello from a file");
 	check("ref resolve caches", file_exists(ref_cache_path("file", str(tb(), "/ctx/f1.txt"))));
 	write_file(str(tb(), "/ctx/f1.txt"), "changed on disk");
-	var rc2 byte[>..] = []; check("ref lazy cache hit", ref_resolve("file", str(tb(), "/ctx/f1.txt"), rc2) && rc2 == "hello from a file");
+	var rc2 byte[>..] = []; check("ref file is always fresh", ref_resolve("file", str(tb(), "/ctx/f1.txt"), rc2) && rc2 == "changed on disk");
 	make_dirs(str(tb(), "/ctx/refdir/sub"));
 	write_file(str(tb(), "/ctx/refdir/a.txt"), "x");
 	var rd2 byte[>..] = []; check("ref resolve dir", ref_resolve("dir", str(tb(), "/ctx/refdir"), rd2) && contains(rd2, "a.txt") && contains(rd2, "sub/"));
@@ -332,6 +336,7 @@ fn test_terminal() {
 	check("term bad tier refused", term_run("", str("chmod 700 ", tb(), "/term/a"), o) == false);
 	tk.clear(); read_file(pending_path(), tk); var td2 = json::Doc{}; let r3, e3 = json::parse(split(tk, '\n')[0], td2); var t3 byte[>..] = []; t3.append(jstr(td2, json::member(td2, r3, "token")));
 	check("term tier validated", !term_confirm(t3, "forever", o) && contains(o, "tier must be"));
+	make_dirs(str(tb(), "/term/there")); append_file(pending_path(), str("{\"token\":\"term_wd\",\"backend\":\"\",\"cwd\":\"", tb(), "/term/there\",\"cmd\":\"touch here\"}\n")); check("an approved command runs in its own folder", term_confirm("term_wd", "once", o) && file_exists(str(tb(), "/term/there/here")));
 	check("term cancel", term_cancel(t3) && !term_cancel(t3));
 	check("term confirm unknown token", !term_confirm("term_nope", "once", o) && contains(o, "no such pending"));
 	check("term session grant isolated", term_run("", str("mv ", tb(), "/term/a ", tb(), "/term/c"), o) == false);
@@ -624,6 +629,19 @@ fn test_cowork() {
 	let aj = cw_annotate_js(100, 200, "Click buy"); check("cowork annotate js", contains(aj[..], "left:100px") && contains(aj[..], "top:200px") && contains(aj[..], "pointer-events:none") && contains(aj[..], "Click buy"));
 	let bj = cw_banner_js("Agent is driving"); check("cowork banner js", contains(bj[..], "position:fixed") && contains(bj[..], "Agent is driving"));
 }
+fn test_video() {
+	var ms Mcp[>..] = []; var o byte[>..] = [];
+	check("video tool listed", contains(tool_spec(ms), "\"video_make\""));
+	check("video tool saves a gif", tool_run(ms, "video_make", "{\"prompt\":\"a red kite over a field\",\"mp4\":false}", o) && starts_with(o, "saved ") && ends_with(o, ".gif") && file_exists(o[6..]));
+	check("video tool saves an mp4", tool_run(ms, "video_make", "{\"prompt\":\"waves\",\"mp4\":true,\"frames\":17}", o) && ends_with(o, ".mp4"));
+	check("video tool needs a prompt", !tool_run(ms, "video_make", "{}", o) && contains(o, "prompt is required"));
+	check("video tool reports a missing image", !tool_run(ms, "video_make", "{\"prompt\":\"x\",\"image\":\"/nonexistent.png\"}", o) && contains(o, "image not found"));
+	check("video tool runs only for a named subject", video_intent("make a gif of a cat chasing a laser pointer") == 2 && video_intent("make me a vertical video of rain on a window") == 2 && video_intent("animate /home/me/kite.png so it flies") == 2 && video_intent("can you make videos?") == 1 && video_intent("make me a video") == 0 && video_intent("what is the capital of France") == 0 && video_done("saved /v/a.mp4\nclip 352x640 97f@24fps") == "Here's your video: /v/a.mp4 (352x640 97f@24fps)");
+	check("final answers drop unexecuted tool calls", drop_calls("Here you go!\n<tool_call>\n<function=video_make>\n<parameter=prompt>\nx\n</parameter>\n</function>\n</tool_call>") == "Here you go!" && drop_calls("a <function=x><parameter=y>1</parameter></function> b") == "a  b" && drop_calls("plain") == "plain");
+	check("video tool reports the generator error", video_fail("\r  |####| 3/7\rAMNI_GIF_ERR: ltx-2.5 vid_gen failed rc=143\n") == "video generation failed: ltx-2.5 vid_gen failed rc=143. The video run stopped before finishing. Low free memory or a busy graphics card is the usual cause.");
+	check("video tool keeps clips long enough to show motion", video_frames(0) == 97 && video_frames(2) == 49 && video_frames(5) == 121 && video_frames(30) == 97);
+	check("video tool strips progress noise", video_fail("a\rb\n") == "video generation failed: a b\n");
+}
 fn test_node() {
 	check("node default wake word", node_wake()[..] == "hey amni");
 	check("node set wake", node_set_wake("hey rikku") && node_wake()[..] == "hey rikku");
@@ -634,6 +652,64 @@ fn test_node() {
 	var d3 byte[>..] = []; check("node dispatch hello", node_dispatch("{\"kind\":\"hello\",\"node\":\"watch\",\"body\":\"\"}", d3) && contains(d3[..], "\"kind\":\"ack\"") && contains(d3[..], "yo amni"));
 	var d4 byte[>..] = []; check("node dispatch bad json", !node_dispatch("not json", d4));
 	var d5 byte[>..] = []; check("node dispatch unknown kind", !node_dispatch("{\"kind\":\"boom\",\"node\":\"x\",\"body\":\"\"}", d5));
+}
+fn test_plan_compact() {
+	check("policy always reviews one low-risk file", plan_needs_review("always", 1, 0));
+	check("policy skip never reviews", !plan_needs_review("skip", 5, 3));
+	check("worthwhile: one low-risk file skips review", !plan_needs_review("worthwhile", 1, 0));
+	check("worthwhile: two files review", plan_needs_review("worthwhile", 2, 0));
+	check("worthwhile: one file high-risk tool reviews", plan_needs_review("worthwhile", 1, 2));
+	var files byte[>..][>..] = [];
+	plan_scan(tb(), "sed -i 's/a/b/' src/app.amni && cp src/app.amni src/app2.amni; cat README.md | wc -l; echo 3.14 > /dev/null", files);
+	check("scan finds three distinct files", files.len == 3);
+	check("terminal high risk maps to 2", plan_tool_risk("terminal", "{\"command\":\"rm -r build\"}") == 2);
+	check("read tool risk 0", plan_tool_risk("session_search", "{}") == 0);
+	var p = Plan{}; let v = plan_decide("plantest", "Steps:\n1. Edit src/app.amni\n\nFiles:\n- src/app.amni\n- src/app2.amni\n\nRisks:\n- none", 2, 0);
+	check("decide with default worthwhile policy waits on two files", v == 2 && plan_load("plantest", p) && p.state == "pending" && contains(p.why, "2 files"));
+	var files2 byte[>..][>..] = []; plan_text_files(tb(), p.text, files2);
+	check("files parsed back from plan text", files2.len == 2);
+	var o byte[>..] = []; var g = plan_gate("plantest", "terminal", "{\"command\":\"mv src/app.amni src/app2.amni\"}", tb(), files2, v, o);
+	check("gate holds edits while plan pending", g == 2 && contains(o, "waiting for the owner"));
+	p.state = str("approved"); plan_save("plantest", p);
+	g = plan_gate("plantest", "terminal", "{\"command\":\"mv src/app.amni src/app2.amni\"}", tb(), files2, v, o);
+	check("gate lets edits through after approval", g == 0);
+	var notes byte[>..] = []; check("plan note written", read_file(note_path("plantest"), notes) && contains(notes, "\"kind\":\"plan\"") && contains(notes, "\"at\":"));
+	var c = Ctx{}; ctx_open("cptest", "sys", c);
+	ctx_add(c, msg("user", "task"));
+	for i in 0..9 { ctx_add(c, msg("assistant", str("step ", i, " ", "padding padding padding padding padding padding padding padding padding padding"))); }
+	let upto0 = c.upto;
+	let folded = ctx_compress(c, 120, 3) { p, t => str(p, "summary of ", t.len, " bytes") };
+	check("compaction folds and saves a checkpoint", folded > 0 && CKPT_LAST == 1 && file_exists(str(ctx_cp_dir(c), "/1.sum")));
+	let upto1 = c.upto;
+	check("checkpoint restores earlier summary pointer", ctx_ckpt_restore(c, 1) && c.upto == upto0 && upto1 > upto0);
+	c.upto = upto1; write_file_atomic(ctx_file(c, ".sum"), str(c.upto, "\n", c.sum));
+	var c2 = Ctx{}; ctx_open("cpfail", "sys", c2);
+	ctx_add(c2, msg("user", "task"));
+	for i in 0..9 { ctx_add(c2, msg("assistant", str("step ", i, " ", "padding padding padding padding padding padding padding padding padding padding"))); }
+	SUM_FAILED = false;
+	let f2 = ctx_compress(c2, 60, 3) { p, t => str("") };
+	check("failed summary does not fold or drop turns", f2 == 0 && SUM_FAILED && c2.upto == 1 && c2.sum.len == 0);
+}
+fn test_mini() {
+	check("mini takes math", mini_fit("what is 17*23?") == 1 && mini_sum("what is 12 x 12?") == "12 * 12" && mini_sum("room 12") == "");
+	check("mini takes lookups", mini_fit("What is photosynthesis?") == 2 && mini_fit("who was Albert Einstein?") == 2 && mini_fit("define gravity") == 2);
+	check("mini leaves coding to the big model", mini_fit("what is docker") == 0 && mini_fit("what is git?") == 0 && mini_fit("fix the bug in calc.py") == 0 && mini_fit("what does calc.py do?") == 0);
+	check("mini leaves context questions alone", mini_fit("what is the capital of france") == 0 && mini_fit("what is @file:a.txt") == 0 && mini_fit("") == 0);
+	check("tasks are told apart from questions", task_like("fix the failing test in calc.py") && !task_like("why is the sky blue?"));
+}
+fn test_honest() {
+	check("a run claim after an edit needs a real run", unproven("fix add() in calc.py", "Fixed. `python calc.py` now prints `5`.", 1, 0, false) && !unproven("fix add() in calc.py", "Fixed. `python calc.py` now prints `5`.", 1, 1, false));
+	check("a request to run needs a real run", unproven("fix it and run the file", "Fixed the sign.", 1, 0, false) && !unproven("fix it and run the file", "Fixed the sign.", 1, 2, false));
+	check("plain answers stay as they are", !unproven("what does calc.py do?", "It prints 5.", 0, 0, false) && !unproven("rename the helper", "Renamed it.", 1, 0, false) && !unproven("how do I run the tests?", "Use make test.", 0, 0, false));
+	let ap = "needs approval [medium risk] on backend local: python3 calc.py\nThe owner runs: agentkit term confirm term_1 once|session|always\n"; check("a held command is not a run", needs_ok(ap) && pending_cmd(ap) == "python3 calc.py" && !needs_ok("5 6"));
+	check("a failed run cannot be called a success", unproven("fix it", "Fixed. `python calc.py` now prints `5 6`.", 1, 1, true) && !unproven("fix it", "It failed: the file is missing.", 1, 1, true) && !unproven("fix it", "Done, it prints 5.", 1, 1, false));
+	check("lesson lines are dropped", no_lesson("Done.\n\nlesson: keep tests close") == "Done." && no_lesson("lesson: x") == "lesson: x");
+	let gw = str(tb(), "/ground"); make_dirs(gw); write_file(str(gw, "/calc.py"), "def add(a, b):\n    return a - b\n"); let gf = ground(gw, "fix add() in calc.py"); check("thinking starts from the real files", contains(gf, "FILES: calc.py") && contains(gf, "return a - b") && ground("", "x").len == 0);
+	check("a question for the person reads as text", ask_text("{\"question\":\"Which file?\",\"options\":[\"a.py\",\"b.py\"]}") == "Which file?\n\n- a.py\n- b.py" && ask_text("{\"question\":\"Why?\"}") == "Why?" && ask_text("x").len == 0);
+	check("a reread of known lines is spotted", known_lines("\nL1: a\nL2: b\n", "L1: a\n") && known_lines("\nL1: a\nL2: b\n", "L2: b") && !known_lines("\nL1: a\nL2: b\n", "L3: c\n") && !known_lines("", "L1: a"));
+	let at = tools_ask(builtin_tools()); check("ask mode offers no editing tools", !contains(at, "\"file_edit\"") && !contains(at, "\"file_write\"") && !contains(at, "\"propose_plan\"") && contains(at, "\"file_read\"") && contains(at, "\"terminal\"") && ends_with(at, "}]"));
+	check("ask mode is read only", ask_blocks("ask", "file_write", 0) && ask_blocks("ask", "terminal", 1) && ask_blocks("ask", "propose_plan", 0) && !ask_blocks("ask", "file_read", 0) && !ask_blocks("ask", "terminal", 0) && !ask_blocks("", "file_write", 1));
+	make_dirs(ctx_root()); note_add("honest", "compact", "{\"before\":9}"); note_add("honest", "files", "{\"summary\":\"\"}"); note_add("honest", "brain", "{\"who\":\"mini\"}"); check("file and model notes stay quiet", note_last_is("honest", "compact"));
 }
 fn test_repomap() {
 	run_command(str("rm -rf ", tb(), "/repo"));
@@ -755,7 +831,9 @@ fn main() {
 	test_sessions();
 	test_cron();
 	test_tools();
+	test_honest();
 	test_context();
+	test_plan_compact();
 	test_control();
 	test_terminal();
 	test_subagents();
@@ -795,6 +873,8 @@ fn main() {
 	test_research();
 	test_traj();
 	test_browser();
+	test_video();
+	test_mini();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }

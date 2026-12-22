@@ -1,0 +1,1385 @@
+import os;
+import ffi;
+import json;
+import net.http;
+import net.sock;
+import net.udp;
+import net.wsproto;
+import crypto.pqc;
+import crypto.aead;
+import crypto.hash;
+import crypto.rand;
+import agentkit.sys;
+import mobile_pqc;
+import asimov_gf17;
+extern "libc.so.6?" { fn c_fork() i32 = "fork"; fn c_spair(d i32, t i32, p i32, sv uint) i32 = "socketpair"; fn c_shut(fd i32, how i32) i32 = "shutdown"; }
+var GW_PUB byte[>..] = [];
+var GW_PRIV byte[>..] = [];
+var GW_FP byte[>..] = [];
+var GW_CODE byte[>..] = [];
+var GW_PORT = 7887;
+var GW_HOST byte[>..] = [];
+var GW_IP byte[>..] = [];
+var GW_MESH byte[>..] = [];
+var GW_SEQ = 0;
+fn gw_shq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for ch in s { if ch == '\'' { o.append("'\\''"); } else { o.push(ch); } } o.push('\''); o }
+fn gw_cap(cmd const byte[:]) byte[>..] {
+	let f = str("/tmp/amni-mgw-", time_ns(), ".out");
+	run_command(str(cmd, " > ", gw_shq(f), " 2>&1"));
+	var o byte[>..] = []; read_file(f, o); delete_file(f); o
+}
+fn gw_agent_bin() byte[>..] {
+	let e = getenv_or("AMNI_AGENT_BIN", "");
+	if e.len > 0 && file_exists(e) { return e; }
+	let p1 = home_path(".local/lib/amni-ai-desktop/amni-ai-agent");
+	if file_exists(p1) { return p1; }
+	let p2 = home_path("ai/amni-ai-restore-wt/helium/agentkit");
+	if file_exists(p2) { return p2; }
+	str("amni-ai")
+}
+fn gw_ctx_dir() byte[>..] { let d = getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")); make_dirs(d); d }
+fn gw_term_dir() byte[>..] { let d = getenv_or("AMNI_TERM_DIR", home_path(".local/share/ami-atex/term")); make_dirs(d); d }
+fn gw_upload_dir() byte[>..] { let d = home_path(".local/share/ami-atex/uploads"); make_dirs(d); d }
+fn gw_events_path() byte[>..] { str(mpqc_dir(), "/events.jsonl") }
+fn gw_cfg_path() byte[>..] { getenv_or("AMNI_DESKTOP_CONFIG", home_path(".config/amni/desktop.toml")) }
+fn gw_map_path() byte[>..] { home_path(".config/amni/thought.map") }
+fn gw_safe_id(s const byte[:]) bool { if s.len == 0 || s.len > 96 { return false; } for c in s { if !(isalnum(c) || c == '-' || c == '_') { return false; } } true }
+fn gw_detect_net() {
+	GW_MESH = gw_mesh_ip();
+	var hn byte[>..] = [];
+	if read_file("/proc/sys/kernel/hostname", hn) && trim(hn[..]).len > 0 { GW_HOST = str(trim(hn[..])); }
+	else if read_file("/etc/hostname", hn) && trim(hn[..]).len > 0 { GW_HOST = str(trim(hn[..])); }
+	else { GW_HOST = str("amni-host"); }
+	let env_ip = getenv_or("AMNI_MOBILE_ADVERTISE_IP", "");
+	if env_ip.len > 0 { GW_IP = copy(env_ip); return; }
+	let ips = gw_cap("ip -4 -o addr show | awk '!/127\\.0\\.0\\.1/ {split($4,a,\"/\"); print $2\" \"a[1]}'");
+	var fallback byte[>..] = [];
+	for ln in split(ips[..], '\n') {
+		let sp = find(ln, " ", 0); if sp <= 0 { continue; }
+		let iface = ln[..sp]; let ip = trim(ln[sp + 1..]);
+		if ip.len == 0 { continue; }
+		if fallback.len == 0 { fallback = str(ip); }
+		if starts_with(ip, "192.168.") || starts_with(ip, "10.") || starts_with(ip, "172.") { GW_IP = str(ip); return; }
+		if starts_with(iface, "en") || starts_with(iface, "wl") { GW_IP = str(ip); return; }
+	}
+	GW_IP = if fallback.len > 0 { copy(fallback) } else { str("127.0.0.1") };
+}
+fn gw_mesh_ip() byte[>..] {
+	let ips = gw_cap("ip -4 -o addr show | awk '{split($4,a,\"/\"); print a[1]}'");
+	for ln in split(ips[..], '\n') {
+		let ip = trim(ln);
+		if starts_with(ip, "100.") { return str(ip); }
+	}
+	str("")
+}
+fn gw_emit_event(kind const byte[:], title const byte[:], body const byte[:], ref_id const byte[:], extra const byte[:]) {
+	let seq = time_ns() / 1000000;
+	GW_SEQ = seq;
+	var o byte[>..] = [];
+	o.append("{\"seq\":"); o.append(str(seq));
+	o.append(",\"ts\":"); o.append(str(now_s()));
+	o.append(",\"kind\":"); jq(o, kind);
+	o.append(",\"title\":"); jq(o, title);
+	o.append(",\"body\":"); jq(o, cut_utf8(body, 280));
+	o.append(",\"ref\":"); jq(o, ref_id);
+	o.append(",\"extra\":"); jq(o, extra);
+	o.append("}\n");
+	append_file(gw_events_path(), o);
+}
+fn gw_url_dec(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < s.len {
+		if s[i] == '+' { o.push(' '); i += 1; }
+		else if s[i] == '%' && i + 2 < s.len {
+			let a = mpqc_hv(s[i + 1]); let b = mpqc_hv(s[i + 2]);
+			if a >= 0 && b >= 0 { o.push(((a << 4) | b) as! byte); i += 3; } else { o.push(s[i]); i += 1; }
+		} else { o.push(s[i]); i += 1; }
+	}
+	o
+}
+fn gw_qparam(full_path const byte[:], key const byte[:]) byte[>..] {
+	let q = find(full_path, "?", 0); if q < 0 { return str(""); }
+	for part in split(full_path[q + 1..], '&') {
+		let eq = find(part, "=", 0);
+		if eq > 0 && part[..eq] == key { return gw_url_dec(part[eq + 1..]); }
+	}
+	str("")
+}
+fn gw_base_path(full_path const byte[:]) const byte[:] {
+	let q = find(full_path, "?", 0);
+	if q >= 0 { full_path[..q] } else { full_path }
+}
+fn gw_cfg_val(v const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(v, d); if e.len == 0 { str(jstr(d, r)) } else { str(v) } }
+struct GwCfg { url byte[>..] = [], steps byte[>..] = [], sys byte[>..] = [], ws byte[>..] = [], model int = 0, reply int = 4096, spine int = 7, plan int = 0, auto_term int = 0, ckpt int = 0, rules int = 1, mode byte[>..] = [], think byte[>..] = [], policy byte[>..] = [], rest byte[>..] = [] }
+fn gw_read_cfg() GwCfg {
+	var c = GwCfg{};
+	c.url = str("http://127.0.0.1:8807/v1/chat/completions"); c.steps = str("7"); c.ws = home_path(""); if ends_with(c.ws, "/") && c.ws.len > 1 { c.ws.pop(); }
+	var raw byte[>..] = []; if !read_file(gw_cfg_path(), raw) { return c; }
+	for ln in split(raw[..], '\n') {
+		let eq = find(ln, "=", 0); if eq <= 0 { continue; }
+		let k = trim(ln[..eq]); let v = gw_cfg_val(trim(ln[eq + 1..]));
+		if k == "url" && v.len > 0 { c.url = copy(v); }
+		else if k == "steps" && v.len > 0 { c.steps = copy(v); }
+		else if k == "system" { c.sys = copy(v); }
+		else if k == "workspace" && v.len > 0 { c.ws = copy(v); }
+		else if k == "model" { let n, ok = parse_int(v); if ok { c.model = n; } }
+		else if k == "reply" { let n, ok = parse_int(v); if ok && n > 0 { c.reply = n; } }
+		else if k == "spine" { let n, ok = parse_int(v); if ok { c.spine = n; } }
+		else if k == "plan" { let n, ok = parse_int(v); if ok { c.plan = n; } }
+		else if k == "auto" { let n, ok = parse_int(v); if ok { c.auto_term = n; } }
+		else if k == "ckpt" { let n, ok = parse_int(v); if ok { c.ckpt = n; } }
+		else if k == "rules" { let n, ok = parse_int(v); if ok { c.rules = n; } }
+		else if k == "mode" { c.mode = copy(v); } else if k == "think" { c.think = copy(v); }
+		else { if k == "plan_policy" { c.policy = copy(v); } c.rest.append(ln); c.rest.push('\n'); }
+	}
+	if c.mode.len > 0 { c.plan = if c.mode == "plan" { 1 } else { 0 }; c.auto_term = if c.mode == "auto" { 1 } else { 0 }; }
+	if c.think.len > 0 { c.spine = if c.think == "off" { 0 } else { max(c.spine, 7) }; }
+	c
+}
+fn gw_cfg_mode(c GwCfg&) byte[>..] { str(if c.plan == 1 { "plan" } else if c.auto_term == 1 { "auto" } else if c.mode == "ask" { "ask" } else { "build" }) }
+fn gw_write_cfg(c GwCfg&) bool {
+	var o byte[>..] = [];
+	o.append("url = "); jq(o, c.url); o.append("\nsteps = "); jq(o, c.steps); o.append("\nsystem = "); jq(o, c.sys);
+	o.append("\nworkspace = "); jq(o, c.ws);
+	o.append("\nmodel = "); jq(o, str(c.model)); o.append("\nreply = "); jq(o, str(c.reply));
+	o.append("\nckpt = "); jq(o, str(c.ckpt)); o.append("\nspine = "); jq(o, str(c.spine));
+	o.append("\nplan = "); jq(o, str(c.plan)); o.append("\nauto = "); jq(o, str(c.auto_term));
+	o.append("\nrules = "); jq(o, str(c.rules)); o.append("\nmode = "); jq(o, gw_cfg_mode(c)); o.append("\nthink = "); jq(o, if c.spine <= 1 { str("off") } else if c.think.len == 0 || c.think == "off" { str("auto") } else { copy(c.think) }); o.push('\n'); o.append(c.rest);
+	make_dirs(parent_dir(gw_cfg_path())); write_file_atomic(gw_cfg_path(), o)
+}
+fn gw_engine_url(eng const byte[:], fallback const byte[:]) byte[>..] {
+	if eng == "adam8b" { str("http://127.0.0.1:8807/v1/chat/completions") }
+	else if eng == "ami27b" { str("http://127.0.0.1:8797/v1/chat/completions") }
+	else if eng == "adamgf17" { str("http://127.0.0.1:8827/v1/chat/completions") }
+	else if eng == "cad3b" { str("http://127.0.0.1:18777/v1/chat/completions") }
+	else { str(fallback) }
+}
+fn gw_engine_id_for_url(u const byte[:]) const byte[:] {
+	if contains(u, ":8797") { "ami27b" } else if contains(u, ":8827") { "adamgf17" } else if contains(u, ":18777") { "cad3b" } else if contains(u, ":8807") { "adam8b" } else { "custom" }
+}
+fn gw_agents_json(c GwCfg&, out byte[>..]&) {
+	let active = gw_engine_id_for_url(c.url);
+	out.append("[");
+	out.append("{\"id\":\"adam8b\",\"name\":\"Adam 8B\",\"badge\":\"Spine22\",\"url\":\"http://127.0.0.1:8807/v1/chat/completions\",\"desc\":\"Granite 4.2 8B + 22-Step Spine + full agentkit tools (0 MB idle VRAM)\",\"active\":"); out.append(if active == "adam8b" { "true" } else { "false" }); out.append("},");
+	out.append("{\"id\":\"ami27b\",\"name\":\"Ami 27B\",\"badge\":\"Bonsai SWE\",\"url\":\"http://127.0.0.1:8797/v1/chat/completions\",\"desc\":\"Ternary Bonsai 2.5 27B + SWE LoRA + 22-Step Spine (0 MB idle VRAM)\",\"active\":"); out.append(if active == "ami27b" { "true" } else { "false" }); out.append("},");
+	out.append("{\"id\":\"adamgf17\",\"name\":\"Adam GF(17)\",\"badge\":\"Pure Helium\",\"url\":\"http://127.0.0.1:8827/v1/chat/completions\",\"desc\":\"Pure-Helium GF(17) T2 + CAD/Quantum/Math + Live Search\",\"active\":"); out.append(if active == "adamgf17" { "true" } else { "false" }); out.append("},");
+	out.append("{\"id\":\"cad3b\",\"name\":\"Amni-CAD 3B\",\"badge\":\"CAD\",\"url\":\"http://127.0.0.1:18777/v1/chat/completions\",\"desc\":\"CAD-tuned Granite 3B on-demand socket\",\"active\":"); out.append(if active == "cad3b" { "true" } else { "false" }); out.append("},");
+	out.append("{\"id\":\"group\",\"name\":\"Multi-Agent Swarm\",\"badge\":\"Parallel\",\"url\":"); jq(out, c.url); out.append(",\"desc\":\"Parallel subagent fan-out across Adam 8B / Ami 27B / GF(17)\",\"active\":false},");
+	out.append("{\"id\":\"offline\",\"name\":\"On-Device Offline\",\"badge\":\"0 Net\",\"url\":\"local://offline\",\"desc\":\"Runs natively inside Android libamni_ai_he.so with zero network\",\"active\":false}");
+	out.append("]");
+}
+fn gw_cfg_json(c GwCfg&, out byte[>..]&) {
+	out.append("{\"url\":"); jq(out, c.url);
+	out.append(",\"engine\":"); jq(out, gw_engine_id_for_url(c.url));
+	out.append(",\"steps\":"); jq(out, c.steps);
+	out.append(",\"system\":"); jq(out, c.sys);
+	out.append(",\"workspace\":"); jq(out, c.ws);
+	out.append(",\"reply\":"); out.append(str(c.reply));
+	out.append(",\"spine\":"); out.append(str(c.spine));
+	out.append(",\"plan\":"); out.append(str(c.plan));
+	out.append(",\"auto\":"); out.append(str(c.auto_term));
+	out.append(",\"ckpt\":"); out.append(str(c.ckpt));
+	out.append(",\"rules\":"); out.append(str(c.rules));
+	out.push('}');
+}
+fn gw_thought_sys(c GwCfg&) byte[>..] {
+	var o byte[>..] = [];
+	o.append(if c.sys.len > 0 { c.sys[..] } else { "You are Adam, Anthony's capable pure-Helium agent running autonomously with tools. Answer concisely, use tools when helpful, and deliver verified results." });
+	var raw byte[>..] = [];
+	if read_file(gw_map_path(), raw) && raw.len > 0 {
+		o.append("\n\nThought map:\n");
+		for ln in split(raw[..], '\n') {
+			if ln.len == 0 { continue; }
+			let cols = split(ln, '\t');
+			if cols.len >= 5 { o.append(str(cols[0], " ", cols[3], ". ", cols[4], "\n")); }
+		}
+	}
+	if c.plan == 1 { o.append("Plan mode is on. Read and search, propose your plan, and wait for owner approval before modifying files.\n"); }
+	o
+}
+fn gw_thoughtmap_json(out byte[>..]&) {
+	out.push('[');
+	var raw byte[>..] = [];
+	var n = 0;
+	if read_file(gw_map_path(), raw) && raw.len > 0 {
+		for ln in split(raw[..], '\n') {
+			if ln.len == 0 { continue; }
+			let cols = split(ln, '\t');
+			if cols.len < 5 { continue; }
+			if n > 0 { out.push(','); }
+			let id, iok = parse_int(cols[0]); let rc, rok = parse_int(cols[1]);
+			out.append("{\"id\":"); out.append(str(if iok { id } else { n + 1 }));
+			out.append(",\"recur\":"); out.append(str(if rok && rc > 0 { rc } else { 1 }));
+			out.append(",\"next\":"); jq(out, cols[2]);
+			out.append(",\"title\":"); jq(out, cols[3]);
+			out.append(",\"prompt\":"); jq(out, cols[4]);
+			out.push('}'); n += 1;
+		}
+	}
+	if n == 0 {
+		let titles = ["Triangulate", "Known / Unknown", "Guardrail", "Walks & Bypass", "Cerberus Queue", "Simplify / Rebase", "Audit & Ship"];
+		let jobs = [
+			"Identify what is being asked, who is asking, context, and exact goal.",
+			"Split +1 verified facts, -1 hazards to test against, and 0 watch list.",
+			"Apply the 4-channel RGBA safety, cost, code, and legal guardrail.",
+			"Tackle the top 5 subparts and bypass hard steps only when downstream-safe.",
+			"Park unresolved blockers in the Cerberus queue until solved.",
+			"Try a copy-on-write simplification branch and rebase if worse.",
+			"Verify tests, check for remaining bugs, and ship clean."
+		];
+		for i in 0..7 {
+			if i > 0 { out.push(','); }
+			out.append("{\"id\":"); out.append(str(i + 1));
+			out.append(",\"recur\":1,\"next\":"); jq(out, if i < 6 { str(i + 2) } else { str("") });
+			out.append(",\"title\":"); jq(out, titles[i]);
+			out.append(",\"prompt\":"); jq(out, jobs[i]);
+			out.push('}');
+		}
+	}
+	out.push(']');
+}
+fn gw_thoughtmap_save(body const byte[:]) bool {
+	var d = json::Doc{}; let r, e = json::parse(body, d); if e.len != 0 || r < 0 { return false; }
+	let arr = if json::kind(d, r) == json::K_ARR { r } else { json::member(d, r, "steps") };
+	if arr < 0 { return false; }
+	var o byte[>..] = [];
+	var idx = 0;
+	json::each(d, arr) { it =>
+		idx += 1;
+		let id = jint(d, json::member(d, it, "id"), idx);
+		let rc = max(1, jint(d, json::member(d, it, "recur"), 1));
+		let nx = jstr(d, json::member(d, it, "next"));
+		let ti = jstr(d, json::member(d, it, "title"));
+		let pr = jstr(d, json::member(d, it, "prompt"));
+		o.append(str(id, "\t", rc, "\t", replace(nx, "\t", ""), "\t", replace(replace(ti, "\t", " "), "\n", " "), "\t", replace(replace(pr, "\t", " "), "\n", " "), "\n"));
+	};
+	if o.len == 0 { return false; }
+	make_dirs(parent_dir(gw_map_path())); write_file_atomic(gw_map_path(), o)
+}
+fn gw_pid_alive(sid const byte[:]) bool {
+	var raw byte[>..] = [];
+	if !read_file(str(gw_ctx_dir(), "/", sid, ".mpid"), raw) { return false; }
+	let pid, ok = parse_int(trim(raw[..]));
+	if !ok || pid <= 1 { return false; }
+	file_exists(str("/proc/", pid, "/stat"))
+}
+fn gw_sess_title(sid const byte[:], jpath const byte[:]) byte[>..] {
+	var raw byte[>..] = [];
+	read_file_range(jpath, 0, 4096, raw);
+	for ln in split(raw[..], '\n') {
+		if ln.len == 0 { continue; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d);
+		if e.len == 0 && jstr(d, json::member(d, r, "role")) == "user" {
+			let c = trim(jstr(d, json::member(d, r, "content")));
+			if c.len > 0 { return str(cut_utf8(replace(c, "\n", " "), 72)); }
+		}
+	}
+	str(sid)
+}
+fn gw_sessions_json(out byte[>..]&) {
+	let dir = gw_ctx_dir();
+	var names byte[>..] = []; list_dir(dir, names);
+	var ids byte[>..][>..] = []; var mts int[>..] = [];
+	for nm in split(names[..], '\n') {
+		if !ends_with(nm, ".jsonl") || ends_with(nm, ".spine.jsonl") { continue; }
+		let sid = nm[..nm.len - 6];
+		if !gw_safe_id(sid) { continue; }
+		let mt = file_mtime(str(dir, "/", nm));
+		ids.push(str(sid)); mts.push(mt);
+	}
+	for i in 0..ids.len {
+		var best = i;
+		for j in (i + 1)..ids.len { if mts[j] > mts[best] { best = j; } }
+		if best != i {
+			let ti = copy(ids[i]); ids[i] = copy(ids[best]); ids[best] = copy(ti);
+			let tm = mts[i]; mts[i] = mts[best]; mts[best] = tm;
+		}
+	}
+	let lim = min(ids.len, 77);
+	out.push('[');
+	for i in 0..lim {
+		if i > 0 { out.push(','); }
+		let sid = copy(ids[i]); let jp = str(dir, "/", sid, ".jsonl");
+		let title = gw_sess_title(sid, jp);
+		let running = gw_pid_alive(sid);
+		let has_plan = file_exists(str(dir, "/", sid, ".plan"));
+		let has_spine = file_exists(str(dir, "/", sid, ".spine.jsonl"));
+		out.append("{\"id\":"); jq(out, sid);
+		out.append(",\"title\":"); jq(out, title);
+		out.append(",\"updated\":"); out.append(str(mts[i]));
+		out.append(",\"running\":"); out.append(if running { "true" } else { "false" });
+		out.append(",\"has_plan\":"); out.append(if has_plan { "true" } else { "false" });
+		out.append(",\"has_spine\":"); out.append(if has_spine { "true" } else { "false" });
+		out.push('}');
+	}
+	out.push(']');
+}
+fn gw_extract_videos(text const byte[:], out byte[>..]&) {
+	out.push('[');
+	var n = 0; var pos = 0;
+	let home = home_path("");
+	let base = str(home, "Videos/amni-ai/");
+	while pos < text.len && n < 7 {
+		let k = find(text, base, pos);
+		if k < 0 { break; }
+		var e = k;
+		while e < text.len && text[e] > 32 && text[e] != '"' && text[e] != '\'' && text[e] != ')' && text[e] != ']' { e += 1; }
+		let p = text[k..e];
+		if (ends_with(p, ".mp4") || ends_with(p, ".gif")) && file_exists(p) {
+			if n > 0 { out.push(','); }
+			out.append("{\"path\":"); jq(out, p);
+			let poster = str(p, ".png");
+			out.append(",\"poster\":"); jq(out, if file_exists(poster) { poster[..] } else { "" });
+			out.push('}'); n += 1;
+		}
+		pos = e + 1;
+	}
+	out.push(']');
+}
+fn gw_session_detail_json(sid const byte[:], out byte[>..]&) bool {
+	if !gw_safe_id(sid) { return false; }
+	let dir = gw_ctx_dir();
+	out.append("{\"id\":"); jq(out, sid);
+	out.append(",\"running\":"); out.append(if gw_pid_alive(sid) { "true" } else { "false" });
+	var raw byte[>..] = []; read_file(str(dir, "/", sid, ".jsonl"), raw);
+	out.append(",\"messages\":[");
+	var mc = 0; var all_txt byte[>..] = [];
+	for ln in split(raw[..], '\n') {
+		if ln.len == 0 { continue; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d);
+		if e.len != 0 || r < 0 { continue; }
+		let role = jstr(d, json::member(d, r, "role"));
+		let content = jstr(d, json::member(d, r, "content"));
+		if role != "user" && role != "assistant" && role != "tool" { continue; }
+		if mc > 0 { out.push(','); }
+		out.append("{\"role\":"); jq(out, role);
+		out.append(",\"content\":"); jq(out, cut_utf8(content, 16000));
+		let tcs = json::member(d, r, "tool_calls");
+		out.append(",\"tools\":[");
+		var tn = 0;
+		if tcs >= 0 {
+			json::each(d, tcs) { tc =>
+				let fnm = json::member(d, tc, "function");
+				if tn > 0 { out.push(','); }
+				out.append("{\"name\":"); jq(out, jstr(d, json::member(d, fnm, "name")));
+				out.append(",\"args\":"); jq(out, cut_utf8(jstr(d, json::member(d, fnm, "arguments")), 400));
+				out.push('}'); tn += 1;
+			};
+		}
+		out.append("]}"); mc += 1;
+		if role == "assistant" || role == "tool" { all_txt.append(content); all_txt.push('\n'); }
+	}
+	out.append("],\"spine_steps\":[");
+	var sraw byte[>..] = []; read_file(str(dir, "/", sid, ".spine.jsonl"), sraw);
+	var sc = 0;
+	for ln in split(sraw[..], '\n') {
+		if ln.len == 0 { continue; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d);
+		if e.len != 0 || r < 0 { continue; }
+		if sc > 0 { out.push(','); }
+		out.append(ln); sc += 1;
+	}
+	out.append("],\"spine_state\":");
+	var straw byte[>..] = [];
+	if read_file(str(dir, "/", sid, ".spine.state"), straw) && trim(straw[..]).len > 0 { out.append(trim(straw[..])); } else { out.append("null"); }
+	out.append(",\"plan\":");
+	var praw byte[>..] = [];
+	if read_file(str(dir, "/", sid, ".plan"), praw) && trim(praw[..]).len > 0 { out.append(trim(praw[..])); } else { out.append("null"); }
+	out.append(",\"diffs\":");
+	var draw byte[>..] = [];
+	if read_file(str(dir, "/", sid, ".diffs.json"), draw) && trim(draw[..]).len > 0 { out.append(trim(draw[..])); } else { out.append("[]"); }
+	out.append(",\"videos\":"); gw_extract_videos(all_txt[..], out);
+	var strm byte[>..] = []; read_file(str(dir, "/", sid, ".stream"), strm);
+	out.append(",\"stream_len\":"); out.append(str(strm.len));
+	out.push('}'); true
+}
+fn gw_snap_capture(ws const byte[:], sid const byte[:], stage const byte[:]) {
+	if !is_dir(str(ws, "/.git")) { return; }
+	let idx = str("/tmp/amni-mgw-idx-", sid);
+	let qidx = gw_shq(idx);
+	let tree = trim(gw_cap(str("cd ", gw_shq(ws), " && GIT_INDEX_FILE=", qidx, " git add -A && GIT_INDEX_FILE=", qidx, " git write-tree")));
+	delete_file(idx);
+	if tree.len >= 32 { write_file_atomic(str(gw_ctx_dir(), "/", sid, ".", stage), tree); }
+}
+fn gw_snap_finish(ws const byte[:], sid const byte[:]) {
+	var t0 byte[>..] = []; if !read_file(str(gw_ctx_dir(), "/", sid, ".t0"), t0) || trim(t0[..]).len < 32 { return; }
+	gw_snap_capture(ws, sid, "t1");
+	var t1 byte[>..] = []; if !read_file(str(gw_ctx_dir(), "/", sid, ".t1"), t1) || trim(t1[..]).len < 32 || trim(t0[..]) == trim(t1[..]) { return; }
+	let raw = gw_cap(str("cd ", gw_shq(ws), " && git --no-pager diff --no-color --name-status ", trim(t0[..]), " ", trim(t1[..])));
+	var out byte[>..] = []; out.push('['); var n = 0;
+	for ln in split(raw[..], '\n') {
+		let tb = find(ln, "\t", 0); if tb <= 0 { continue; }
+		let st = trim(ln[..tb]); let pth = trim(ln[tb + 1..]);
+		let diff = gw_cap(str("cd ", gw_shq(ws), " && git --no-pager diff --no-color ", trim(t0[..]), " ", trim(t1[..]), " -- ", gw_shq(pth)));
+		if n > 0 { out.push(','); }
+		out.append("{\"sid\":"); jq(out, sid);
+		out.append(",\"ws\":"); jq(out, ws);
+		out.append(",\"path\":"); jq(out, pth);
+		out.append(",\"st\":"); jq(out, st);
+		out.append(",\"state\":0,\"diff\":"); jq(out, cut_utf8(diff[..], 4000));
+		out.push('}'); n += 1;
+	}
+	out.push(']');
+	if n > 0 {
+		write_file_atomic(str(gw_ctx_dir(), "/", sid, ".diffs.json"), out);
+		gw_emit_event("approval_needed", "File diffs ready to review", str(n, " workspace file(s) changed"), sid, "diff");
+	}
+}
+fn gw_approvals_json(out byte[>..]&) int {
+	var total = 0;
+	out.append("{\"terminal\":[");
+	var traw byte[>..] = []; read_file(str(gw_term_dir(), "/pending.jsonl"), traw);
+	var tc = 0;
+	for ln in split(traw[..], '\n') {
+		if ln.len == 0 { continue; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d);
+		if e.len != 0 || r < 0 { continue; }
+		if tc > 0 { out.push(','); }
+		out.append(ln); tc += 1; total += 1;
+	}
+	out.append("],\"plans\":[");
+	let dir = gw_ctx_dir();
+	var names byte[>..] = []; list_dir(dir, names);
+	var pc = 0;
+	for nm in split(names[..], '\n') {
+		if !ends_with(nm, ".plan") { continue; }
+		var pr byte[>..] = []; if !read_file(str(dir, "/", nm), pr) { continue; }
+		var d = json::Doc{}; let r, e = json::parse(pr, d);
+		if e.len != 0 || r < 0 || jstr(d, json::member(d, r, "state")) != "pending" { continue; }
+		let sid = nm[..nm.len - 5];
+		if pc > 0 { out.push(','); }
+		out.append("{\"sid\":"); jq(out, sid);
+		out.append(",\"text\":"); jq(out, jstr(d, json::member(d, r, "text")));
+		out.append(",\"why\":"); jq(out, jstr(d, json::member(d, r, "why")));
+		out.append(",\"files\":"); out.append(str(jint(d, json::member(d, r, "files"), 0)));
+		out.append(",\"risk\":"); out.append(str(jint(d, json::member(d, r, "risk"), 0)));
+		out.push('}'); pc += 1; total += 1;
+	}
+	out.append("],\"skills\":[");
+	var sknames byte[>..] = [];
+	list_dir(home_path(".config/amni/skills/.pending"), sknames);
+	var skc = 0;
+	for ln in split(sknames[..], '\n') {
+		let s = trim(ln);
+		if s.len == 0 { continue; }
+		if skc > 0 { out.push(','); }
+		out.append("{\"name\":"); jq(out, s); out.push('}'); skc += 1; total += 1;
+	}
+	out.append("],\"diffs\":[");
+	var dc = 0;
+	for nm in split(names[..], '\n') {
+		if !ends_with(nm, ".diffs.json") { continue; }
+		var dr byte[>..] = []; if !read_file(str(dir, "/", nm), dr) { continue; }
+		var d = json::Doc{}; let r, e = json::parse(dr, d);
+		if e.len != 0 || r < 0 { continue; }
+		json::each(d, r) { it =>
+			if jint(d, json::member(d, it, "state"), 0) == 0 {
+				if dc > 0 { out.push(','); }
+				json::format_node(out, d, it); dc += 1; total += 1;
+			}
+		};
+	}
+	out.append("],\"total\":"); out.append(str(total)); out.push('}');
+	total
+}
+fn gw_decide_approval(body const byte[:], out byte[>..]&) bool {
+	var d = json::Doc{}; let r, e = json::parse(body, d);
+	if e.len != 0 || r < 0 { out.append("{\"ok\":false,\"error\":\"invalid json\"}"); return false; }
+	let kind = jstr(d, json::member(d, r, "kind"));
+	let id = jstr(d, json::member(d, r, "id"));
+	let action = jstr(d, json::member(d, r, "action"));
+	let note = jstr(d, json::member(d, r, "note"));
+	let bin = gw_agent_bin();
+	if kind == "term" {
+		if !gw_safe_id(id) { out.append("{\"ok\":false,\"error\":\"bad token\"}"); return false; }
+		let res = if action == "cancel" || action == "deny" { gw_cap(str(gw_shq(bin), " term cancel ", gw_shq(id))) } else {
+			let tier = if action == "always" { "always" } else if action == "session" { "session" } else { "once" };
+			gw_cap(str(gw_shq(bin), " term confirm ", gw_shq(id), " ", tier))
+		};
+		out.append("{\"ok\":true,\"output\":"); jq(out, trim(res[..])); out.push('}');
+		return true;
+	}
+	if kind == "plan" {
+		if !gw_safe_id(id) { out.append("{\"ok\":false,\"error\":\"bad sid\"}"); return false; }
+		let pp = str(gw_ctx_dir(), "/", id, ".plan");
+		var pr byte[>..] = []; if !read_file(pp, pr) { out.append("{\"ok\":false,\"error\":\"no plan\"}"); return false; }
+		var pd = json::Doc{}; let p_r, pe = json::parse(pr, pd); if pe.len != 0 { out.append("{\"ok\":false,\"error\":\"bad plan\"}"); return false; }
+		let st = if action == "approve" { "approved" } else if action == "revise" { "revise" } else { "rejected" };
+		var o byte[>..] = [];
+		o.append("{\"state\":"); jq(o, st);
+		o.append(",\"text\":"); jq(o, if note.len > 0 && action == "revise" { note } else { jstr(pd, json::member(pd, p_r, "text")) });
+		o.append(",\"why\":"); jq(o, jstr(pd, json::member(pd, p_r, "why")));
+		o.append(",\"files\":"); o.append(str(jint(pd, json::member(pd, p_r, "files"), 0)));
+		o.append(",\"risk\":"); o.append(str(jint(pd, json::member(pd, p_r, "risk"), 0)));
+		o.append(",\"rev\":"); o.append(str(jint(pd, json::member(pd, p_r, "rev"), 0) + 1));
+		o.push('}');
+		write_file_atomic(pp, o);
+		out.append("{\"ok\":true,\"state\":"); jq(out, st); out.push('}');
+		return true;
+	}
+	if kind == "skill" {
+		let sub = if action == "approve" { "approve" } else { "reject" };
+		let res = gw_cap(str(gw_shq(bin), " skills ", sub, " ", gw_shq(id)));
+		out.append("{\"ok\":true,\"output\":"); jq(out, trim(res[..])); out.push('}');
+		return true;
+	}
+	if kind == "diff" {
+		let path = jstr(d, json::member(d, r, "path"));
+		if !gw_safe_id(id) || path.len == 0 { out.append("{\"ok\":false,\"error\":\"bad diff ref\"}"); return false; }
+		let dp = str(gw_ctx_dir(), "/", id, ".diffs.json");
+		var dr byte[>..] = []; if !read_file(dp, dr) { out.append("{\"ok\":false,\"error\":\"no diffs\"}"); return false; }
+		var dd = json::Doc{}; let drr, de = json::parse(dr, dd); if de.len != 0 { out.append("{\"ok\":false,\"error\":\"bad diffs\"}"); return false; }
+		var t0 byte[>..] = []; read_file(str(gw_ctx_dir(), "/", id, ".t0"), t0);
+		var t1 byte[>..] = []; read_file(str(gw_ctx_dir(), "/", id, ".t1"), t1);
+		var nw byte[>..] = []; nw.push('['); var cnt = 0; var msg byte[>..] = [];
+		json::each(dd, drr) { it =>
+			let ip = jstr(dd, json::member(dd, it, "path"));
+			let iws = jstr(dd, json::member(dd, it, "ws"));
+			var st = jint(dd, json::member(dd, it, "state"), 0);
+			if ip == path {
+				if action == "apply" { st = 1; msg = str("Applied ", path); }
+				else if action == "reject" {
+					if trim(t0[..]).len >= 32 { gw_cap(str("cd ", gw_shq(iws), " && git restore --source=", trim(t0[..]), " --worktree -- ", gw_shq(path))); }
+					st = 2; msg = str("Rejected ", path);
+				} else if action == "undo" {
+					let src = if st == 1 { trim(t0[..]) } else { trim(t1[..]) };
+					if src.len >= 32 { gw_cap(str("cd ", gw_shq(iws), " && git restore --source=", src, " --worktree -- ", gw_shq(path))); }
+					st = 0; msg = str("Undid ", path);
+				}
+			}
+			if cnt > 0 { nw.push(','); }
+			nw.append("{\"sid\":"); jq(nw, jstr(dd, json::member(dd, it, "sid")));
+			nw.append(",\"ws\":"); jq(nw, iws);
+			nw.append(",\"path\":"); jq(nw, ip);
+			nw.append(",\"st\":"); jq(nw, jstr(dd, json::member(dd, it, "st")));
+			nw.append(",\"state\":"); nw.append(str(st));
+			nw.append(",\"diff\":"); jq(nw, jstr(dd, json::member(dd, it, "diff")));
+			nw.push('}'); cnt += 1;
+		};
+		nw.push(']'); write_file_atomic(dp, nw);
+		out.append("{\"ok\":true,\"output\":"); jq(out, msg); out.push('}');
+		return true;
+	}
+	out.append("{\"ok\":false,\"error\":\"unknown approval kind\"}"); false
+}
+fn gw_start_chat(body const byte[:], out byte[>..]&) bool {
+	var d = json::Doc{}; let r, e = json::parse(body, d);
+	if e.len != 0 || r < 0 { out.append("{\"ok\":false,\"error\":\"invalid json\"}"); return false; }
+	let prompt = trim(jstr(d, json::member(d, r, "prompt")));
+	if prompt.len == 0 { out.append("{\"ok\":false,\"error\":\"empty prompt\"}"); return false; }
+	let law = asimov_gf17_check(prompt);
+	if law >= 0 && law <= 2 {
+		out.append("{\"ok\":false,\"blocked\":true,\"law\":"); out.append(str(law));
+		out.append(",\"error\":\"Blocked by GF(17) AsimovLayer safeguard\"}");
+		return false;
+	}
+	let req_sid = trim(jstr(d, json::member(d, r, "session_id")));
+	let sid = if req_sid.len > 0 && gw_safe_id(req_sid) { str(req_sid) } else { str("mob-", time_ns() / 1000) };
+	let eng = trim(jstr(d, json::member(d, r, "engine")));
+	let mode = trim(jstr(d, json::member(d, r, "mode")));
+	let img = trim(jstr(d, json::member(d, r, "image_path")));
+	var cfg = gw_read_cfg();
+	let url = if eng.len > 0 { gw_engine_url(eng, cfg.url) } else { copy(cfg.url) };
+	let dir = gw_ctx_dir();
+	let full_prompt = if img.len > 0 && file_exists(img) { str(prompt, "\n[Attached photo: ", img, "]") } else { str(prompt) };
+	let spath = str(dir, "/", sid, ".stream");
+	let opath = str(dir, "/", sid, ".mout");
+	let rpath = str(dir, "/", sid, ".mrc");
+	let ppath = str(dir, "/", sid, ".mpid");
+	let tpath = str(dir, "/", sid, ".mstart");
+	let shpath = str(dir, "/", sid, ".mrun.sh");
+	let syspath = str(dir, "/", sid, ".msys");
+	let promptpath = str(dir, "/", sid, ".mprompt");
+	delete_file(rpath); delete_file(opath); write_file(spath, "");
+	write_file(tpath, str(now_s()));
+	write_file(syspath, gw_thought_sys(cfg));
+	write_file(promptpath, full_prompt);
+	if eng == "adamgf17" && mode != "goal" {
+		var uline byte[>..] = []; uline.append("{\"role\":\"user\",\"content\":"); jq(uline, full_prompt); uline.append("}\n");
+		append_file(str(dir, "/", sid, ".jsonl"), uline);
+		var gbody byte[>..] = []; gbody.append("{\"messages\":[{\"role\":\"user\",\"content\":"); jq(gbody, full_prompt); gbody.append("}]}");
+		let gres = net::http_json("POST", "http://127.0.0.1:8827/v1/chat/completions", "", gbody[..], 15000);
+		var ans byte[>..] = [];
+		if gres.status == 200 {
+			var gd = json::Doc{}; let gr, ge = json::parse(gres.body, gd);
+			if ge.len == 0 && gr >= 0 {
+				let c0 = json::element(gd, json::member(gd, gr, "choices"), 0);
+				ans.append(jstr(gd, json::member(gd, json::member(gd, c0, "message"), "content")));
+			}
+		}
+		if ans.len == 0 { ans.append(str("GF(17) service HTTP ", gres.status)); }
+		var aline byte[>..] = []; aline.append("{\"role\":\"assistant\",\"content\":"); jq(aline, ans[..]); aline.append("}\n");
+		append_file(str(dir, "/", sid, ".jsonl"), aline);
+		write_file(spath, ans[..]); write_file(opath, ans[..]); write_file(rpath, "0"); delete_file(ppath); delete_file(str(dir, "/", sid, ".mdone"));
+		out.append("{\"ok\":true,\"session_id\":"); jq(out, sid); out.append(",\"engine\":\"adamgf17\",\"mode\":\"direct\"}");
+		return true;
+	}
+	gw_snap_capture(cfg.ws, sid, "t0");
+	let bin = gw_agent_bin();
+	let subcmd = if mode == "goal" { "goal" } else if eng == "group" || mode == "group" { "subagents" } else { "chat" };
+	var sh byte[>..] = [];
+	sh.append("#!/bin/sh\n");
+	sh.append("cd "); sh.append(gw_shq(cfg.ws)); sh.append(" 2>/dev/null\n");
+	sh.append("export AMNI_LLM_URL="); sh.append(gw_shq(url)); sh.push('\n');
+	sh.append("export AMNI_CTX_ID="); sh.append(gw_shq(sid)); sh.push('\n');
+	sh.append("export AMNI_STREAM_FILE="); sh.append(gw_shq(spath)); sh.push('\n');
+	sh.append("export AMNI_TOOL_STEPS="); sh.append(gw_shq(cfg.steps)); sh.push('\n');
+	sh.append("export AMNI_WORKDIR="); sh.append(gw_shq(cfg.ws)); sh.push('\n');
+	sh.append("export AMNI_LLM_MAX_TOKENS="); sh.append(str(cfg.reply)); sh.push('\n');
+	let is_gf17 = eng == "adamgf17" || contains(url, ":8827");
+	sh.append("export AMNI_SPINE="); sh.append(if cfg.spine > 1 && !is_gf17 { "1" } else { "0" }); sh.push('\n');
+	let gmode = gw_cfg_mode(cfg); sh.append("export AMNI_THINK=0\nexport AMNI_MODE="); sh.append(gmode); sh.append("\nexport AMNI_PLAN_POLICY="); sh.append(if gmode == "plan" { str("always") } else if gmode != "build" { str("skip") } else if cfg.policy == "always" || cfg.policy == "skip" { copy(cfg.policy) } else { str("worthwhile") });
+	sh.append("\nexport AMNI_SPINE_MODE="); sh.append(if cfg.think == "drive" || cfg.think == "pin" { copy(cfg.think) } else { str("auto") }); sh.push('\n');
+	sh.append("export AMNI_TERM_AUTO="); sh.append(if cfg.auto_term == 1 { "1" } else { "0" }); sh.push('\n');
+	sh.append("export AMNI_CKPT_AUTO="); sh.append(if cfg.ckpt == 1 { "1" } else { "0" }); sh.push('\n');
+	sh.append("export AMNI_CONTEXT_FILES="); sh.append(if cfg.rules != 0 { "AGENTS.md" } else { "0" }); sh.push('\n');
+	sh.append("export AMNI_TERM_WAIT_S=177\n");
+	if img.len > 0 && file_exists(img) { sh.append("export AMNI_ATTACH_IMAGE="); sh.append(gw_shq(img)); sh.push('\n'); }
+	sh.append("export AMNI_SYSTEM=\"$(cat "); sh.append(gw_shq(syspath)); sh.append(")\"\n");
+	sh.append("PROMPT=\"$(cat "); sh.append(gw_shq(promptpath)); sh.append(")\"\n");
+	if subcmd == "subagents" {
+		sh.append(gw_shq(bin)); sh.append(" subagents \"$PROMPT\" > "); sh.append(gw_shq(opath)); sh.append(" 2>&1\n");
+	} else {
+		sh.append(gw_shq(bin)); sh.append(" "); sh.append(subcmd); sh.append(" \"$PROMPT\" > "); sh.append(gw_shq(opath)); sh.append(" 2>&1\n");
+	}
+	sh.append("RC=$?\n");
+	sh.append("printf '%s' \"$RC\" > "); sh.append(gw_shq(rpath)); sh.push('\n');
+	sh.append("rm -f "); sh.append(gw_shq(ppath)); sh.push(' '); sh.append(gw_shq(shpath)); sh.push('\n');
+	write_file(shpath, sh);
+	run_command(str("nohup sh ", gw_shq(shpath), " >/dev/null 2>&1 & echo $! > ", gw_shq(ppath)));
+	out.append("{\"ok\":true,\"session_id\":"); jq(out, sid);
+	out.append(",\"engine\":"); jq(out, if eng.len > 0 { eng } else { gw_engine_id_for_url(url) });
+	out.append(",\"mode\":"); jq(out, subcmd);
+	out.push('}'); true
+}
+fn gw_poll_chat(sid const byte[:], off int, out byte[>..]&) bool {
+	if !gw_safe_id(sid) { out.append("{\"ok\":false,\"error\":\"bad sid\"}"); return false; }
+	let dir = gw_ctx_dir();
+	let running = gw_pid_alive(sid);
+	var delta byte[>..] = [];
+	let spath = str(dir, "/", sid, ".stream");
+	read_file_range(spath, if off < 0 { 0 } else { off }, 65536, delta);
+	let next_off = (if off < 0 { 0 } else { off }) + delta.len;
+	var rc = -1; var finished = false;
+	var rcraw byte[>..] = [];
+	if !running && read_file(str(dir, "/", sid, ".mrc"), rcraw) && trim(rcraw[..]).len > 0 {
+		let v, ok = parse_int(trim(rcraw[..]));
+		rc = if ok { v } else { 0 }; finished = true;
+	}
+	var final_reply byte[>..] = [];
+	if finished {
+		let done_mark = str(dir, "/", sid, ".mdone");
+		var mout byte[>..] = []; read_file(str(dir, "/", sid, ".mout"), mout);
+		for ln in split(mout[..], '\n') { if !starts_with(ln, "context mob-") { final_reply.append(ln); final_reply.push('\n'); } } final_reply = str(trim(final_reply[..]));
+		if !file_exists(done_mark) {
+			write_file(done_mark, "1");
+			let cfg = gw_read_cfg();
+			gw_snap_finish(cfg.ws, sid);
+			gw_emit_event("turn_done", "Adam finished your task", if final_reply.len > 0 { final_reply[..] } else { "Task complete" }, sid, str(rc));
+		}
+	} else {
+		delete_file(str(dir, "/", sid, ".mdone"));
+	}
+	var start_s = 0; var traw byte[>..] = [];
+	if read_file(str(dir, "/", sid, ".mstart"), traw) { let sv, sok = parse_int(trim(traw[..])); if sok { start_s = sv; } }
+	let elapsed_s = if start_s > 0 { max(0, now_s() - start_s) } else { 0 };
+	out.append("{\"ok\":true,\"running\":"); out.append(if running { "true" } else { "false" });
+	out.append(",\"finished\":"); out.append(if finished { "true" } else { "false" });
+	out.append(",\"rc\":"); out.append(str(rc));
+	out.append(",\"elapsed_s\":"); out.append(str(elapsed_s));
+	out.append(",\"delta\":"); jq(out, delta[..]);
+	out.append(",\"next_off\":"); out.append(str(next_off));
+	out.append(",\"reply\":"); jq(out, cut_utf8(final_reply[..], 32000));
+	out.append(",\"spine_steps\":[");
+	var sraw byte[>..] = []; read_file(str(dir, "/", sid, ".spine.jsonl"), sraw);
+	var sc = 0;
+	for ln in split(sraw[..], '\n') {
+		if ln.len == 0 { continue; }
+		var sd = json::Doc{}; let sr, se = json::parse(ln, sd);
+		if se.len == 0 && sr >= 0 { if sc > 0 { out.push(','); } out.append(ln); sc += 1; }
+	}
+	out.append("],\"spine_state\":");
+	var straw byte[>..] = [];
+	if read_file(str(dir, "/", sid, ".spine.state"), straw) && trim(straw[..]).len > 0 { out.append(trim(straw[..])); } else { out.append("null"); }
+	out.append(",\"plan\":");
+	var praw byte[>..] = [];
+	if read_file(str(dir, "/", sid, ".plan"), praw) && trim(praw[..]).len > 0 { out.append(trim(praw[..])); } else { out.append("null"); }
+	var app_buf byte[>..] = [];
+	let app_n = gw_approvals_json(app_buf);
+	out.append(",\"pending_count\":"); out.append(str(app_n));
+	out.append(",\"videos\":"); gw_extract_videos(final_reply[..], out);
+	out.push('}'); true
+}
+fn gw_latest_seq() int {
+	var raw byte[>..] = []; read_file(gw_events_path(), raw);
+	var hi = GW_SEQ;
+	for ln in split(raw[..], '\n') {
+		if ln.len == 0 { continue; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d);
+		if e.len == 0 && r >= 0 { let sq = jint(d, json::member(d, r, "seq"), 0); if sq > hi { hi = sq; } }
+	}
+	hi
+}
+fn gw_events_since(since int, out byte[>..]&) {
+	var raw byte[>..] = []; read_file(gw_events_path(), raw);
+	var lns byte[>..][>..] = []; var hi = GW_SEQ;
+	for ln in split(raw[..], '\n') {
+		if ln.len == 0 { continue; }
+		lns.push(str(ln));
+		var d = json::Doc{}; let r, e = json::parse(ln, d);
+		if e.len == 0 && r >= 0 { let sq = jint(d, json::member(d, r, "seq"), 0); if sq > hi { hi = sq; } }
+	}
+	out.append("{\"seq\":"); out.append(str(hi)); out.append(",\"events\":[");
+	let start = if lns.len > 77 { lns.len - 77 } else { 0 };
+	var n = 0;
+	for i in start..lns.len {
+		var d = json::Doc{}; let r, e = json::parse(lns[i], d);
+		if e.len != 0 || r < 0 { continue; }
+		let sq = jint(d, json::member(d, r, "seq"), 0);
+		if sq > since { if n > 0 { out.push(','); } out.append(lns[i]); n += 1; }
+	}
+	out.append("]}");
+}
+fn gw_cron_json(out byte[>..]&) {
+	let lst = gw_cap(str(gw_shq(gw_agent_bin()), " cron list"));
+	let cdir = getenv_or("AMNI_CRON_DIR", home_path(".local/share/amni/cron"));
+	var jraw byte[>..] = []; read_file(str(cdir, "/jobs.json"), jraw);
+	var oraw byte[>..] = []; read_file(str(cdir, "/outcomes.jsonl"), oraw);
+	var olns byte[>..][>..] = [];
+	for ln in split(oraw[..], '\n') { if ln.len > 0 { olns.push(str(ln)); } }
+	let ostart = if olns.len > 17 { olns.len - 17 } else { 0 };
+	out.append("{\"jobs\":");
+	if trim(jraw[..]).len > 0 && starts_with(trim(jraw[..]), "[") { out.append(trim(jraw[..])); } else { out.append("[]"); }
+	out.append(",\"summary\":"); jq(out, trim(lst[..]));
+	out.append(",\"outcomes\":[");
+	for i in ostart..olns.len { if i > ostart { out.push(','); } out.append(olns[i]); }
+	out.append("]}");
+}
+fn gw_dispatch_priv(method const byte[:], full_path const byte[:], body const byte[:], status int&, ctype byte[>..]&, out byte[>..]&) {
+	status = 200; ctype = str("application/json"); out.clear();
+	let path = gw_base_path(full_path);
+	let bin = gw_agent_bin();
+	if path == "/api/bootstrap" {
+		let cfg = gw_read_cfg();
+		out.append("{\"ok\":true,\"host\":"); jq(out, GW_HOST);
+		out.append(",\"ip\":"); jq(out, GW_IP);
+		out.append(",\"mesh_ip\":"); jq(out, GW_MESH);
+		out.append(",\"port\":"); out.append(str(GW_PORT));
+		out.append(",\"fp\":"); jq(out, GW_FP);
+		out.append(",\"pqc\":true,\"vram_idle\":true,\"event_seq\":"); out.append(str(GW_SEQ));
+		out.append(",\"config\":"); gw_cfg_json(cfg, out);
+		out.append(",\"agents\":"); gw_agents_json(cfg, out);
+		out.append(",\"sessions\":"); gw_sessions_json(out);
+		out.append(",\"approvals\":"); let _ = gw_approvals_json(out);
+		out.append(",\"thoughtmap\":"); gw_thoughtmap_json(out);
+		out.push('}'); return;
+	}
+	if path == "/api/agents" {
+		let cfg = gw_read_cfg();
+		out.append("{\"ok\":true,\"agents\":"); gw_agents_json(cfg, out);
+		out.append(",\"config\":"); gw_cfg_json(cfg, out); out.push('}'); return;
+	}
+	if path == "/api/config" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		if e.len != 0 { status = 400; out.append("{\"ok\":false,\"error\":\"bad json\"}"); return; }
+		var cfg = gw_read_cfg();
+		let eng = jstr(d, json::member(d, r, "engine"));
+		let u = jstr(d, json::member(d, r, "url"));
+		if eng.len > 0 && eng != "custom" && eng != "group" && eng != "offline" { cfg.url = gw_engine_url(eng, cfg.url); }
+		else if u.len > 0 { cfg.url = str(u); }
+		let ws = jstr(d, json::member(d, r, "workspace")); if ws.len > 0 && is_dir(ws) { cfg.ws = str(ws); }
+		let st = jstr(d, json::member(d, r, "steps")); if st.len > 0 { cfg.steps = str(st); }
+		let sy = json::member(d, r, "system"); if sy >= 0 { cfg.sys = str(jstr(d, sy)); }
+		let rp = json::member(d, r, "reply"); if rp >= 0 { cfg.reply = max(256, jint(d, rp, cfg.reply)); }
+		let sp = json::member(d, r, "spine"); if sp >= 0 { cfg.spine = jint(d, sp, cfg.spine); }
+		let pl = json::member(d, r, "plan"); if pl >= 0 { cfg.plan = jint(d, pl, cfg.plan); if cfg.plan == 1 { cfg.auto_term = 0; } }
+		let au = json::member(d, r, "auto"); if au >= 0 { cfg.auto_term = jint(d, au, cfg.auto_term); }
+		let ck = json::member(d, r, "ckpt"); if ck >= 0 { cfg.ckpt = jint(d, ck, cfg.ckpt); }
+		let rl = json::member(d, r, "rules"); if rl >= 0 { cfg.rules = jint(d, rl, cfg.rules); }
+		gw_write_cfg(cfg);
+		out.append("{\"ok\":true,\"config\":"); gw_cfg_json(cfg, out); out.push('}'); return;
+	}
+	if path == "/api/sessions" {
+		out.append("{\"ok\":true,\"sessions\":"); gw_sessions_json(out); out.push('}'); return;
+	}
+	if path == "/api/sessions/get" {
+		let sid = gw_qparam(full_path, "id");
+		if !gw_session_detail_json(sid, out) { status = 400; out.clear(); out.append("{\"ok\":false,\"error\":\"bad session id\"}"); }
+		return;
+	}
+	if path == "/api/sessions/search" {
+		let q = trim(gw_qparam(full_path, "q"));
+		let res = if q.len > 0 { gw_cap(str(gw_shq(bin), " sessions search ", gw_shq(q), " 12")) } else { str("") };
+		out.append("{\"ok\":true,\"query\":"); jq(out, q); out.append(",\"results\":"); jq(out, trim(res[..])); out.push('}'); return;
+	}
+	if path == "/api/sessions/delete" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		let sid = if e.len == 0 { jstr(d, json::member(d, r, "id")) } else { "" };
+		if !gw_safe_id(sid) { status = 400; out.append("{\"ok\":false}"); return; }
+		let dir = gw_ctx_dir();
+		for ext in [".jsonl", ".sys", ".sum", ".stream", ".spine.jsonl", ".spine.state", ".spine.log", ".plan", ".diffs.json", ".mout", ".mrc", ".mdone"] { delete_file(str(dir, "/", sid, ext)); }
+		out.append("{\"ok\":true}"); return;
+	}
+	if path == "/api/chat/start" && method == "POST" {
+		if !gw_start_chat(body, out) { status = 400; }
+		return;
+	}
+	if path == "/api/chat/poll" {
+		let sid = gw_qparam(full_path, "id");
+		let off_s = gw_qparam(full_path, "off");
+		let off, ok = parse_int(off_s);
+		if !gw_poll_chat(sid, if ok { off } else { 0 }, out) { status = 400; }
+		return;
+	}
+	if path == "/api/chat/ctl" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		if e.len != 0 { status = 400; out.append("{\"ok\":false}"); return; }
+		let sid = jstr(d, json::member(d, r, "id"));
+		let act = jstr(d, json::member(d, r, "action"));
+		let txt = jstr(d, json::member(d, r, "text"));
+		if !gw_safe_id(sid) { status = 400; out.append("{\"ok\":false}"); return; }
+		let line = if act == "redirect" && txt.len > 0 { str("redirect ", txt, "\n") } else { str("stop\n") };
+		append_file(str(gw_ctx_dir(), "/", sid, ".ctl"), line);
+		if act == "stop" {
+			var pr byte[>..] = [];
+			if read_file(str(gw_ctx_dir(), "/", sid, ".mpid"), pr) {
+				let pid, pok = parse_int(trim(pr[..]));
+				if pok && pid > 1 { c_kill(pid as i32, 15); }
+			}
+		}
+		out.append("{\"ok\":true,\"action\":"); jq(out, act); out.push('}'); return;
+	}
+	if path == "/api/approvals" {
+		let _ = gw_approvals_json(out); return;
+	}
+	if path == "/api/approvals/decide" && method == "POST" {
+		if !gw_decide_approval(body, out) { status = 400; }
+		return;
+	}
+	if path == "/api/thoughtmap" {
+		if method == "POST" {
+			let ok = gw_thoughtmap_save(body);
+			if !ok { status = 400; out.append("{\"ok\":false}"); return; }
+		}
+		out.append("{\"ok\":true,\"steps\":"); gw_thoughtmap_json(out); out.push('}'); return;
+	}
+	if path == "/api/cron" { gw_cron_json(out); return; }
+	if path == "/api/cron/add" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		if e.len != 0 { status = 400; out.append("{\"ok\":false}"); return; }
+		let sched = jstr(d, json::member(d, r, "schedule"));
+		let prm = jstr(d, json::member(d, r, "prompt"));
+		let lbl = jstr(d, json::member(d, r, "label"));
+		let is_goal = jstr(d, json::member(d, r, "goal")) == "1";
+		let res = gw_cap(str(gw_shq(bin), " cron add ", gw_shq(sched), " ", gw_shq(prm), " '[{\"type\":\"stdout\"}]' ", if is_goal { "goal" } else { "job" }, " ", gw_shq(lbl)));
+		out.append("{\"ok\":true,\"output\":"); jq(out, trim(res[..])); out.push('}'); return;
+	}
+	if path == "/api/cron/action" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		if e.len != 0 { status = 400; out.append("{\"ok\":false}"); return; }
+		let id = jstr(d, json::member(d, r, "id"));
+		let act = jstr(d, json::member(d, r, "action"));
+		if act != "enable" && act != "disable" && act != "remove" && act != "run" { status = 400; out.append("{\"ok\":false}"); return; }
+		let res = gw_cap(str(gw_shq(bin), " cron ", act, " ", gw_shq(id)));
+		out.append("{\"ok\":true,\"output\":"); jq(out, trim(res[..])); out.push('}'); return;
+	}
+	if path == "/api/skills" {
+		let lst = gw_cap(str(gw_shq(bin), " skills list"));
+		let pend = gw_cap(str(gw_shq(bin), " skills pending"));
+		out.append("{\"ok\":true,\"skills\":"); jq(out, trim(lst[..])); out.append(",\"pending\":"); jq(out, trim(pend[..])); out.push('}'); return;
+	}
+	if path == "/api/skills/view" {
+		let nm = gw_qparam(full_path, "name");
+		let txt = gw_cap(str(gw_shq(bin), " skills view ", gw_shq(nm)));
+		out.append("{\"ok\":true,\"name\":"); jq(out, nm); out.append(",\"content\":"); jq(out, txt[..]); out.push('}'); return;
+	}
+	if path == "/api/mcp" {
+		let srvs = gw_cap(str(gw_shq(bin), " mcp servers"));
+		let q = gw_qparam(full_path, "q");
+		let hits = if q.len > 0 { gw_cap(str(gw_shq(bin), " mcp search ", gw_shq(q))) } else { str("") };
+		out.append("{\"ok\":true,\"servers\":"); jq(out, trim(srvs[..])); out.append(",\"search\":"); jq(out, trim(hits[..])); out.push('}'); return;
+	}
+	if path == "/api/mcp/call" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		if e.len != 0 { status = 400; out.append("{\"ok\":false}"); return; }
+		let srv = jstr(d, json::member(d, r, "server"));
+		let tl = jstr(d, json::member(d, r, "tool"));
+		let ag = jstr(d, json::member(d, r, "args"));
+		let res = gw_cap(str(gw_shq(bin), " mcp call ", gw_shq(srv), " ", gw_shq(tl), " ", gw_shq(if ag.len > 0 { ag } else { "{}" })));
+		out.append("{\"ok\":true,\"output\":"); jq(out, trim(res[..])); out.push('}'); return;
+	}
+	if path == "/api/checkpoints" {
+		let lst = gw_cap(str(gw_shq(bin), " checkpoints"));
+		out.append("{\"ok\":true,\"list\":"); jq(out, trim(lst[..])); out.push('}'); return;
+	}
+	if path == "/api/checkpoints/create" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		let lbl = if e.len == 0 { jstr(d, json::member(d, r, "label")) } else { "mobile-snapshot" };
+		let cfg = gw_read_cfg();
+		let res = gw_cap(str("AMNI_CKPT_WORKDIR=", gw_shq(cfg.ws), " ", gw_shq(bin), " checkpoint ", gw_shq(if lbl.len > 0 { lbl } else { "mobile-snapshot" })));
+		out.append("{\"ok\":true,\"id\":"); jq(out, trim(res[..])); out.push('}'); return;
+	}
+	if path == "/api/checkpoints/rollback" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		let id = if e.len == 0 { jstr(d, json::member(d, r, "id")) } else { "" };
+		if !gw_safe_id(id) { status = 400; out.append("{\"ok\":false}"); return; }
+		let res = gw_cap(str(gw_shq(bin), " rollback ", gw_shq(id)));
+		out.append("{\"ok\":true,\"output\":"); jq(out, trim(res[..])); out.push('}'); return;
+	}
+	if path == "/api/upload" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		if e.len != 0 { status = 400; out.append("{\"ok\":false}"); return; }
+		let b64 = jstr(d, json::member(d, r, "data_b64"));
+		let ext = jstr(d, json::member(d, r, "ext"));
+		let safe_ext = if ext == "png" { "png" } else if ext == "webp" { "webp" } else { "jpg" };
+		var raw byte[>..] = [];
+		if !mpqc_b64_dec(b64, raw) || raw.len == 0 || raw.len > 12000000 { status = 400; out.append("{\"ok\":false,\"error\":\"bad upload\"}"); return; }
+		let fp = str(gw_upload_dir(), "/img-", time_ns(), ".", safe_ext);
+		write_file(fp, raw);
+		out.append("{\"ok\":true,\"path\":"); jq(out, fp); out.append(",\"bytes\":"); out.append(str(raw.len)); out.push('}'); return;
+	}
+	if path == "/api/media" {
+		let mp = gw_qparam(full_path, "path");
+		let vdir = home_path("Videos/amni-ai/");
+		let udir = str(gw_upload_dir(), "/");
+		if contains(mp, "..") || (!starts_with(mp, vdir) && !starts_with(mp, udir)) || !file_exists(mp) {
+			status = 404; out.append("{\"ok\":false}"); return;
+		}
+		read_file(mp, out);
+		ctype = if ends_with(mp, ".mp4") { str("video/mp4") } else if ends_with(mp, ".gif") { str("image/gif") } else if ends_with(mp, ".png") { str("image/png") } else { str("image/jpeg") };
+		return;
+	}
+	if path == "/api/events" {
+		let s_str = gw_qparam(full_path, "since");
+		let sv, ok = parse_int(s_str);
+		gw_events_since(if ok { sv } else { 0 }, out); return;
+	}
+	if path == "/api/todo" {
+		let sid = gw_qparam(full_path, "id");
+		var traw byte[>..] = [];
+		if gw_safe_id(sid) && read_file(str(gw_ctx_dir(), "/", sid, ".todo.json"), traw) && trim(traw[..]).len > 0 { out.append(trim(traw[..])); }
+		else { out.append("[]"); }
+		return;
+	}
+	if path == "/api/pair/qr" {
+		let rot = gw_qparam(full_path, "rotate") == "1";
+		if rot { GW_CODE = mpqc_ensure_code(true); }
+		let uri = mpqc_pair_uri(GW_IP, GW_PORT, GW_CODE, GW_FP, GW_HOST);
+		var devs byte[>..] = []; mpqc_dev_list(devs);
+		out.append("{\"ok\":true,\"host\":"); jq(out, GW_HOST);
+		out.append(",\"ip\":"); jq(out, GW_IP);
+		out.append(",\"mesh_ip\":"); jq(out, GW_MESH);
+		out.append(",\"port\":"); out.append(str(GW_PORT));
+		out.append(",\"code\":"); jq(out, GW_CODE);
+		out.append(",\"fp\":"); jq(out, GW_FP);
+		out.append(",\"uri\":"); jq(out, uri);
+		out.append(",\"devices\":"); out.append(devs); out.push('}'); return;
+	}
+	if path == "/api/pair/revoke" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		let id = if e.len == 0 { jstr(d, json::member(d, r, "id")) } else { "" };
+		let ok = mpqc_dev_revoke(id);
+		out.append(if ok { "{\"ok\":true}" } else { "{\"ok\":false}" }); return;
+	}
+	status = 404; out.append("{\"ok\":false,\"error\":\"not found\"}");
+}
+fn gw_hdr(head const byte[:], name const byte[:]) byte[>..] {
+	let ln_need = lc(name);
+	for ln in split(head, '\n') {
+		let c = find(ln, ":", 0); if c <= 0 { continue; }
+		if lc(trim(ln[..c])) == ln_need { return str(trim(ln[c + 1..])); }
+	}
+	str("")
+}
+fn gw_send_all(fd i32, data const byte[:]) {
+	var sent = 0;
+	while sent < data.len {
+		let n = net::k_send(fd, ffi::ptr(data[sent..]), (data.len - sent) as uint, 16384 as i32);
+		if n <= 0 { break; }
+		sent += n;
+	}
+}
+fn gw_http_reply(fd i32, status int, ctype const byte[:], body const byte[:]) {
+	let st_txt = if status == 200 { "200 OK" } else if status == 400 { "400 Bad Request" } else if status == 401 { "401 Unauthorized" } else if status == 403 { "403 Forbidden" } else if status == 500 { "500 Internal Server Error" } else { "404 Not Found" };
+	var h byte[>..] = [];
+	h.append("HTTP/1.1 "); h.append(st_txt);
+	h.append("\r\nContent-Type: "); h.append(ctype);
+	h.append("\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, X-Amni-Device, X-Amni-Sig, X-Amni-Ts\r\nConnection: close\r\nContent-Length: ");
+	h.append(str(body.len)); h.append("\r\n\r\n");
+	gw_send_all(fd, h);
+	if body.len > 0 { gw_send_all(fd, body); }
+}
+fn gw_local_ok(head const byte[:]) bool { let h = lc(gw_hdr(head, "host")); let s = lc(gw_hdr(head, "sec-fetch-site")); gw_hdr(head, "origin").len == 0 && (s.len == 0 || s == "none") && (h == "127.0.0.1" || h == "localhost" || starts_with(h, "127.0.0.1:") || starts_with(h, "localhost:")) }
+fn gw_check_hmac(dev_id const byte[:], ts const byte[:], sig_hex const byte[:], path const byte[:]) bool {
+	var key byte[>..] = [];
+	if !mpqc_dev_key(dev_id, key) { return false; }
+	let tsv, ok = parse_int(ts); if !ok { return false; }
+	let dt = now_s() - tsv; if dt < -300 || dt > 300 { return false; }
+	let msg = str("amni-media-v1:", dev_id, ":", ts, ":", path);
+	let mac = crypto::hmac(crypto::SHA256, key[..], msg[..]);
+	mpqc_ct_eq(mpqc_hex_enc(mac[..])[..], lc(sig_hex)[..])
+}
+fn gw_ws_send_pqc(cfd i32, skey const byte[:], dev_id const byte[:], plain const byte[:]) bool {
+	var enc byte[>..] = [];
+	if !mpqc_env_seal(skey, dev_id, plain, enc) { return false; }
+	var fr byte[>..] = [];
+	net::ws_encode(fr, 1, true, enc[..], "");
+	gw_send_all(cfd, fr[..]); true
+}
+fn gw_dev_live(dev_id const byte[:], skey const byte[:]) bool { var k byte[>..] = []; mpqc_dev_key(dev_id, k) && mpqc_ct_eq(k[..], skey) }
+fn gw_handle_ws(cfd i32, head const byte[:], full_path const byte[:], init_rx const byte[:]) {
+	let wkey = gw_hdr(head, "sec-websocket-key");
+	let dev_id = gw_qparam(full_path, "d");
+	var skey byte[>..] = [];
+	if wkey.len == 0 || dev_id.len == 0 || !mpqc_dev_key(dev_id[..], skey) {
+		gw_http_reply(cfd, 401, "application/json", "{\"ok\":false,\"error\":\"ws auth required\"}"); return;
+	}
+	let acc = net::ws_accept_key(wkey[..]);
+	let resp = str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", acc, "\r\n\r\n");
+	gw_send_all(cfd, resp[..]);
+	var rx byte[>..] = []; rx.append(init_rx);
+	var tmp byte[>..] = []; tmp.resize(16384, 0);
+	var pfd byte[>..] = []; pfd.resize(8, 0);
+	var sub_sid byte[>..] = []; var sub_off = 0; var sub_last_t = 0.0; var sub_last_len = -1; var sub_last_sp = -1;
+	var last_seq = gw_latest_seq();
+	var last_ev_check = clock();
+	var last_hb = clock();
+	while true {
+		for i in 0..4 { pfd[i] = (((cfd as int) >> (8 * i)) & 255) as! byte; }
+		pfd[4] = 1; pfd[5] = 0; pfd[6] = 0; pfd[7] = 0;
+		let rd = c_poll(ffi::ptr(pfd[..]), 1 as uint, 80 as i32);
+		if rd < 0 { break; }
+		if rd > 0 && (pfd[6] & 1) != 0 {
+			let n = net::k_recv(cfd, ffi::ptr(tmp[..]), 16384 as uint, 0 as i32);
+			if n <= 0 { break; }
+			rx.append(tmp[..n]);
+			while rx.len >= 2 {
+				let h = net::ws_head(rx[..], 0, 16000000);
+				if h.st == 0 || rx.len < h.hlen + h.plen { break; }
+				if h.st < 0 { return; }
+				var pay byte[>..] = []; pay.append(rx[h.hlen..h.hlen + h.plen]);
+				var rem byte[>..] = []; rem.append(rx[h.hlen + h.plen..]); rx = copy(rem);
+				if h.masked { net::ws_unmask(pay[..], h.mk); }
+				if h.op == 8 { var cl byte[>..] = []; net::ws_encode(cl, 8, true, "", ""); gw_send_all(cfd, cl[..]); return; }
+				if h.op == 9 { var pg byte[>..] = []; net::ws_encode(pg, 10, true, pay[..], ""); gw_send_all(cfd, pg[..]); continue; }
+				if h.op != 1 { continue; }
+				if !gw_dev_live(dev_id[..], skey[..]) { return; }
+				var ed = json::Doc{}; let er, ee = json::parse(pay[..], ed);
+				if ee.len != 0 { continue; }
+				var pt byte[>..] = [];
+				if !mpqc_env_open(skey[..], dev_id[..], jstr(ed, json::member(ed, er, "n")), jstr(ed, json::member(ed, er, "ct")), pt) { continue; }
+				var md = json::Doc{}; let mr, me = json::parse(pt[..], md);
+				if me.len != 0 { continue; }
+				let kind = jstr(md, json::member(md, mr, "type"));
+				if kind == "ping" {
+					gw_ws_send_pqc(cfd, skey[..], dev_id[..], "{\"type\":\"pong\"}");
+				} else if kind == "sub" {
+					let sid = jstr(md, json::member(md, mr, "sid"));
+					if gw_safe_id(sid) { sub_sid = str(sid); sub_off = jint(md, json::member(md, mr, "off"), 0); sub_last_t = 0.0; sub_last_len = -1; sub_last_sp = -1; }
+				} else if kind == "rpc" {
+					let rid = jstr(md, json::member(md, mr, "req_id"));
+					let im = jstr(md, json::member(md, mr, "m"));
+					let ip = jstr(md, json::member(md, mr, "p"));
+					let ib = jstr(md, json::member(md, mr, "b"));
+					if im != "GET" && !mpqc_fresh(jstr(ed, json::member(ed, er, "n"))) { continue; }
+					var st = 200; var cty byte[>..] = []; var rb byte[>..] = [];
+					gw_dispatch_priv(im, ip, ib, st, cty, rb);
+					var rep byte[>..] = [];
+					rep.append("{\"type\":\"rpc_res\",\"req_id\":"); jq(rep, rid);
+					rep.append(",\"s\":"); rep.append(str(st));
+					rep.append(",\"b\":"); jq(rep, rb[..]); rep.push('}');
+					gw_ws_send_pqc(cfd, skey[..], dev_id[..], rep[..]);
+				}
+			}
+		}
+		if sub_sid.len > 0 {
+			let dir = gw_ctx_dir();
+			var sf byte[>..] = []; read_file(str(dir, "/", sub_sid, ".stream"), sf);
+			var spf byte[>..] = []; read_file(str(dir, "/", sub_sid, ".spine.jsonl"), spf);
+			let done_f = file_exists(str(dir, "/", sub_sid, ".mrc"));
+			if sf.len != sub_last_len || spf.len != sub_last_sp || done_f || clock() - sub_last_t >= 0.7 {
+				sub_last_t = clock(); sub_last_len = sf.len; sub_last_sp = spf.len;
+				var pb byte[>..] = [];
+				let _ = gw_poll_chat(sub_sid[..], sub_off, pb);
+				var pd = json::Doc{}; let pr, pe = json::parse(pb[..], pd);
+				if pe.len == 0 {
+					sub_off = jint(pd, json::member(pd, pr, "next_off"), sub_off);
+					var msg byte[>..] = [];
+					msg.append("{\"type\":\"stream\",\"sid\":"); jq(msg, sub_sid[..]);
+					msg.append(",\"data\":"); msg.append(pb[..]); msg.push('}');
+					gw_ws_send_pqc(cfd, skey[..], dev_id[..], msg[..]);
+					let fin, fok = json::as_bool(pd, json::member(pd, pr, "finished"));
+					let run, rok = json::as_bool(pd, json::member(pd, pr, "running"));
+					if fok && fin && !(rok && run) { sub_sid.clear(); }
+				}
+			}
+		}
+		if clock() - last_ev_check >= 0.35 {
+			last_ev_check = clock();
+			if !gw_dev_live(dev_id[..], skey[..]) { var bye byte[>..] = []; net::ws_encode(bye, 8, true, "", ""); gw_send_all(cfd, bye[..]); return; }
+			var eraw byte[>..] = []; read_file(gw_events_path(), eraw);
+			for ln in split(eraw[..], '\n') {
+				if ln.len == 0 { continue; }
+				var ed = json::Doc{}; let er, ee = json::parse(ln, ed);
+				if ee.len != 0 || er < 0 { continue; }
+				let sq = jint(ed, json::member(ed, er, "seq"), 0);
+				if sq > last_seq {
+					last_seq = sq;
+					var em byte[>..] = []; em.append("{\"type\":\"event\",\"event\":"); em.append(ln); em.push('}');
+					gw_ws_send_pqc(cfd, skey[..], dev_id[..], em[..]);
+				}
+			}
+		}
+		if clock() - last_hb >= 25.0 {
+			last_hb = clock();
+			var hb byte[>..] = []; net::ws_encode(hb, 9, true, "amni", ""); gw_send_all(cfd, hb[..]);
+		}
+	}
+}
+fn gw_handle_http(cfd i32, is_loopback bool) {
+	GW_CODE = mpqc_ensure_code(false);
+	var req byte[>..] = [];
+	var tmp byte[>..] = []; tmp.resize(8192, 0);
+	var hdr_end = -1; var need = 0;
+	let t_end = clock() + 7.0;
+	while clock() < t_end {
+		let n = net::k_recv(cfd, ffi::ptr(tmp[..]), 8192 as uint, 0 as i32);
+		if n <= 0 { break; }
+		req.append(tmp[..n]);
+		if hdr_end < 0 {
+			hdr_end = find(req[..], "\r\n\r\n", 0);
+			if hdr_end >= 0 {
+				let cl_s = gw_hdr(req[..hdr_end], "content-length");
+				let cl, ok = parse_int(cl_s);
+				need = if ok && cl > 0 { cl } else { 0 };
+			}
+		}
+		if hdr_end >= 0 && req.len >= hdr_end + 4 + need { break; }
+		if req.len > 16000000 { break; }
+	}
+	if hdr_end < 0 { return; }
+	let head = req[..hdr_end];
+	let body = if hdr_end + 4 <= req.len { req[hdr_end + 4..] } else { "" };
+	let le = find(head, "\r\n", 0);
+	let rline = if le > 0 { head[..le] } else { head };
+	let sp1 = find(rline, " ", 0);
+	let sp2 = if sp1 > 0 { find(rline, " ", sp1 + 1) } else { -1 };
+	if sp1 <= 0 || sp2 <= sp1 { gw_http_reply(cfd, 400, "application/json", "{\"ok\":false}"); return; }
+	let method = rline[..sp1];
+	let full_path = rline[sp1 + 1..sp2];
+	let path = gw_base_path(full_path);
+	if path == "/ws/pqc" && contains(lc(gw_hdr(head, "upgrade"))[..], "websocket") {
+		gw_handle_ws(cfd, head, full_path, body);
+		return;
+	}
+	if method == "OPTIONS" { gw_http_reply(cfd, 200, "text/plain", ""); return; }
+	if path == "/api/health" {
+		var o byte[>..] = [];
+		o.append("{\"ok\":true,\"app\":\"amni-ai\",\"version\":\"1.0.0\",\"host\":"); jq(o, GW_HOST);
+		o.append(",\"ip\":"); jq(o, GW_IP);
+		o.append(",\"port\":"); o.append(str(GW_PORT));
+		o.append(",\"fp\":"); jq(o, GW_FP);
+		o.append(",\"pqc\":true,\"vram_idle\":true}");
+		gw_http_reply(cfd, 200, "application/json", o); return;
+	}
+	if path == "/api/pair/init" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		let code = if e.len == 0 { trim(jstr(d, json::member(d, r, "code"))) } else { "" };
+		if !mpqc_ct_eq(code, GW_CODE[..]) { gw_http_reply(cfd, 403, "application/json", "{\"ok\":false,\"error\":\"invalid pair code\"}"); return; }
+		var o byte[>..] = [];
+		o.append("{\"ok\":true,\"host\":"); jq(o, GW_HOST);
+		o.append(",\"fp\":"); jq(o, GW_FP);
+		o.append(",\"pub_b64\":"); jq(o, mpqc_b64_enc(GW_PUB[..]));
+		o.push('}');
+		gw_http_reply(cfd, 200, "application/json", o); return;
+	}
+	if path == "/api/pair/finish" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		let pkt = if e.len == 0 { jstr(d, json::member(d, r, "pkt_b64")) } else { "" };
+		var dev_id byte[>..] = []; var label byte[>..] = []; var skey byte[>..] = [];
+		if !mpqc_pair_finish_pkt(GW_PRIV[..], GW_CODE[..], pkt, dev_id, label, skey) {
+			gw_http_reply(cfd, 403, "application/json", "{\"ok\":false,\"error\":\"pqc handshake failed\"}"); return;
+		}
+		if !mpqc_dev_save(dev_id[..], label[..], skey[..]) {
+			gw_http_reply(cfd, 400, "application/json", "{\"ok\":false,\"error\":\"could not save device\"}"); return;
+		}
+		if getenv_or("AMNI_MOBILE_PAIR_KEEP", "0") != "1" { GW_CODE = mpqc_ensure_code(true); }
+		var ack byte[>..] = [];
+		ack.append("{\"ok\":true,\"device_id\":"); jq(ack, dev_id[..]);
+		ack.append(",\"host\":"); jq(ack, GW_HOST);
+		ack.append(",\"fp\":"); jq(ack, GW_FP); ack.push('}');
+		var enc byte[>..] = [];
+		if !mpqc_env_seal(skey[..], dev_id[..], ack[..], enc) { gw_http_reply(cfd, 400, "application/json", "{\"ok\":false}"); return; }
+		gw_http_reply(cfd, 200, "application/json", enc); return;
+	}
+	if path == "/api/pqc" && method == "POST" {
+		var d = json::Doc{}; let r, e = json::parse(body, d);
+		if e.len != 0 { gw_http_reply(cfd, 400, "application/json", "{\"ok\":false}"); return; }
+		let dev_id = jstr(d, json::member(d, r, "d"));
+		let nonce = jstr(d, json::member(d, r, "n"));
+		let ct = jstr(d, json::member(d, r, "ct"));
+		var skey byte[>..] = [];
+		if !mpqc_dev_key(dev_id, skey) { gw_http_reply(cfd, 401, "application/json", "{\"ok\":false,\"error\":\"unknown device\"}"); return; }
+		var pt byte[>..] = [];
+		if !mpqc_env_open(skey[..], dev_id, nonce, ct, pt) { gw_http_reply(cfd, 403, "application/json", "{\"ok\":false,\"error\":\"bad pqc auth\"}"); return; }
+		var idoc = json::Doc{}; let ir, ie = json::parse(pt[..], idoc);
+		if ie.len != 0 { gw_http_reply(cfd, 400, "application/json", "{\"ok\":false}"); return; }
+		let im = jstr(idoc, json::member(idoc, ir, "m"));
+		let ip = jstr(idoc, json::member(idoc, ir, "p"));
+		let ib = jstr(idoc, json::member(idoc, ir, "b"));
+		if im != "GET" && !mpqc_fresh(nonce) { gw_http_reply(cfd, 403, "application/json", "{\"ok\":false,\"error\":\"already used\"}"); return; }
+		var st = 200; var cty byte[>..] = []; var rbody byte[>..] = [];
+		gw_dispatch_priv(im, ip, ib, st, cty, rbody);
+		var wrapped byte[>..] = [];
+		wrapped.append("{\"s\":"); wrapped.append(str(st));
+		wrapped.append(",\"t\":"); jq(wrapped, cty[..]);
+		wrapped.append(",\"b\":"); jq(wrapped, rbody[..]); wrapped.push('}');
+		var enc byte[>..] = [];
+		if !mpqc_env_seal(skey[..], dev_id, wrapped[..], enc) { gw_http_reply(cfd, 500, "application/json", "{\"ok\":false}"); return; }
+		gw_http_reply(cfd, 200, "application/json", enc); return;
+	}
+	let dev_h = gw_hdr(head, "x-amni-device");
+	let ts_h = gw_hdr(head, "x-amni-ts");
+	let sig_h = gw_hdr(head, "x-amni-sig");
+	let q_dev = if dev_h.len == 0 && path == "/api/media" { gw_qparam(full_path, "d") } else { str("") };
+	let q_ts = if q_dev.len > 0 { gw_qparam(full_path, "ts") } else { str("") };
+	let q_sig = if q_dev.len > 0 { gw_qparam(full_path, "sig") } else { str("") };
+	let amp_d = if q_dev.len > 0 { find(full_path, "&d=", 0) } else { -1 };
+	let q_path = if amp_d > 0 { full_path[..amp_d] } else { full_path };
+	let authed = (is_loopback && gw_local_ok(head)) || (dev_h.len > 0 && gw_check_hmac(dev_h[..], ts_h[..], sig_h[..], full_path)) || (q_dev.len > 0 && gw_check_hmac(q_dev[..], q_ts[..], q_sig[..], q_path));
+	if !authed { gw_http_reply(cfd, 401, "application/json", "{\"ok\":false,\"error\":\"pair required\"}"); return; }
+	var st = 200; var cty byte[>..] = []; var rbody byte[>..] = [];
+	gw_dispatch_priv(method, full_path, body, st, cty, rbody);
+	gw_http_reply(cfd, st, cty[..], rbody[..]);
+}
+fn gw_selftest() int {
+	let pk, sk = crypto::pq_hybrid1024_keygen();
+	if pk.len != 1600 || sk.len != 3200 { print("FAIL keygen"); return 1; }
+	let code = mpqc_gen_code();
+	if code.len != 7 { print("FAIL code len"); return 1; }
+	let skey = crypto::random_bytes(32);
+	let pt = str("fold7-test\tGalaxy Z Fold 7\t", mpqc_hex_enc(skey[..]));
+	let aad = str("amni-pair-v1:", code);
+	let pkt, sok = crypto::pq_hybrid1024_seal(pk[..], aad[..], pt[..]);
+	if !sok { print("FAIL pq_seal"); return 1; }
+	var did byte[>..] = []; var lbl byte[>..] = []; var gotk byte[>..] = [];
+	if !mpqc_pair_finish_pkt(sk[..], code[..], mpqc_b64_enc(pkt[..])[..], did, lbl, gotk) { print("FAIL pair_finish"); return 1; }
+	if did[..] != "fold7-test" || !mpqc_ct_eq(skey[..], gotk[..]) { print("FAIL key mismatch"); return 1; }
+	let nonce = crypto::random_bytes(24);
+	let req_aad = str("amni-pqc-req-v1:", did);
+	let req_ct, rok = crypto::aead_seal(crypto::XCHACHA20_POLY1305, skey[..], nonce[..], req_aad[..], "{\"m\":\"GET\",\"p\":\"/api/bootstrap\",\"b\":\"\"}");
+	var dec byte[>..] = [];
+	if !rok || !mpqc_env_open(gotk[..], did[..], mpqc_hex_enc(nonce[..])[..], mpqc_b64_enc(req_ct[..])[..], dec) { print("FAIL env_open"); return 1; }
+	if !contains(dec[..], "/api/bootstrap") { print("FAIL env_pt"); return 1; }
+	var sealed byte[>..] = [];
+	if !mpqc_env_seal(gotk[..], did[..], "{\"ok\":true}", sealed) { print("FAIL env_seal"); return 1; }
+	var ag byte[>..] = []; let cfg = gw_read_cfg(); gw_agents_json(cfg, ag);
+	if !contains(ag[..], "adam8b") || !contains(ag[..], "adamgf17") { print("FAIL agents"); return 1; }
+	var tm byte[>..] = []; gw_thoughtmap_json(tm);
+	if !contains(tm[..], "Triangulate") { print("FAIL thoughtmap"); return 1; }
+	print("SELFTEST PASS: ML-KEM-1024+X25519 pair + XChaCha20-Poly1305 envelope + agents + thoughtmap OK");
+	gw_selftest_pair()
+}
+fn gw_ask(lo bool, m const byte[:], p const byte[:], hd const byte[:], body const byte[:], st int&) byte[>..] {
+	var sv byte[>..] = []; sv.resize(8, 0); st = 0; if c_spair(1 as i32, 1 as i32, 0 as i32, ffi::ptr(sv[..])) != 0 { return str(""); }
+	let a = ((sv[0] as int) | ((sv[1] as int) << 8)) as i32; let b = ((sv[4] as int) | ((sv[5] as int) << 8)) as i32;
+	gw_send_all(a, str(m, " ", p, " HTTP/1.1\r\nHost: 127.0.0.1:7887\r\n", hd, "Content-Length: ", body.len, "\r\n\r\n", body)); c_shut(a, 1 as i32); gw_handle_http(b, lo); net::k_close(b);
+	var o byte[>..] = []; var t byte[>..] = []; t.resize(8192, 0); while true { let n = net::k_recv(a, ffi::ptr(t[..]), 8192 as uint, 0 as i32); if n <= 0 { break; } o.append(t[..n]); } net::k_close(a);
+	let v, ok = parse_int(if o.len > 12 { o[9..12] } else { "0" }); st = if ok { v } else { 0 }; let e = find(o, "\r\n\r\n", 0); if e < 0 { str("") } else { str(o[e + 4..]) }
+}
+fn gw_selftest_pair() int {
+	if getenv_or("AMNI_MOBILE_DIR", "").len == 0 { return 0; }
+	if !mpqc_ensure_keys(GW_PUB, GW_PRIV) { print("FAIL keys"); return 1; }
+	let c1 = mpqc_ensure_code(true); let k = crypto::random_bytes(32); var st = 0;
+	let pkt, pok = crypto::pq_hybrid1024_seal(GW_PUB[..], str("amni-pair-v1:", c1)[..], str("st-1\tTest\t", mpqc_hex_enc(k[..]))[..]); let fin = str("{\"pkt_b64\":\"", mpqc_b64_enc(pkt[..]), "\"}");
+	gw_ask(false, "POST", "/api/pair/finish", "", fin[..], st); if !pok || st != 200 { print("FAIL pair route ", st); return 1; }
+	gw_ask(false, "POST", "/api/pair/finish", "", fin[..], st); if st != 403 { print("FAIL used code still pairs"); return 1; }
+	let c2 = mpqc_ensure_code(true); gw_ask(false, "POST", "/api/pair/init", "", str("{\"code\":\"", c2, "\"}")[..], st); if c2 == c1 || st != 200 { print("FAIL new code refused"); return 1; }
+	let n = crypto::random_bytes(24); let ct, sok = crypto::aead_seal(crypto::XCHACHA20_POLY1305, k[..], n[..], "amni-pqc-req-v1:st-1", "{\"m\":\"POST\",\"p\":\"/api/pair/revoke\",\"b\":\"{\\\"id\\\":\\\"nobody\\\"}\"}"); let env = str("{\"d\":\"st-1\",\"n\":\"", mpqc_hex_enc(n[..]), "\",\"ct\":\"", mpqc_b64_enc(ct[..]), "\"}");
+	gw_ask(false, "POST", "/api/pqc", "", env[..], st); let first = st; gw_ask(false, "POST", "/api/pqc", "", env[..], st); if !sok || first != 200 || st != 403 { print("FAIL replay ", first, " ", st); return 1; }
+	gw_ask(false, "GET", "/api/pair/qr", "", "", st); if st != 401 { print("FAIL unpaired request allowed"); return 1; }
+	gw_ask(true, "GET", "/api/pair/qr", "", "", st); if st != 200 { print("FAIL local tools refused"); return 1; }
+	gw_ask(true, "GET", "/api/pair/qr", "Origin: https://example.com\r\n", "", st); if st != 401 { print("FAIL website allowed"); return 1; }
+	if getenv_or("AMNI_DESKTOP_CONFIG", "").len > 0 { write_file(gw_cfg_path(), "zoom = \"1.25\"\nmode = \"ask\"\n"); var sc = gw_read_cfg(); sc.plan = 0; gw_write_cfg(sc); var kept byte[>..] = []; read_file(gw_cfg_path(), kept); if !contains(kept, "zoom = \"1.25\"") || !contains(kept, "mode = \"ask\"") { print("FAIL settings lost"); return 1; } }
+	mpqc_dev_revoke("st-1"); gw_ask(false, "POST", "/api/pqc", "", env[..], st); if st != 401 { print("FAIL removed phone allowed"); return 1; }
+	print("PAIRING SELFTEST PASS: one-time code, replay, website, settings and removal checks OK"); 0
+}
+fn main() {
+	asimov_verify_or_halt("/home/anmire/ai/Amni-Ai/amni/a1/_asimov_root.gf17", "/home/anmire/ai/Amni-Ai/amni/a1/_law_beacon.ptex.gf17");
+	let a = args();
+	if a.len > 1 && a[1] == "--selftest" { let rc = gw_selftest(); flush_stdout(); if rc != 0 { c_exit(rc as i32); } return; }
+	if !mpqc_ensure_keys(GW_PUB, GW_PRIV) { print("error: pqc keygen failed"); c_exit(1); }
+	GW_FP = mpqc_fp(GW_PUB[..]);
+	let p_env = getenv_or("AMNI_MOBILE_PORT", "7887");
+	let pv, pok = parse_int(p_env); GW_PORT = if pok && pv > 0 && pv < 65535 { pv } else { 7887 };
+	if a.len > 1 && a[1] != "--pair-info" && a[1] != "--rotate-code" {
+		let av, aok = parse_int(a[1]); if aok && av > 0 && av < 65535 { GW_PORT = av; }
+	}
+	gw_detect_net();
+	GW_CODE = mpqc_ensure_code(a.len > 1 && a[1] == "--rotate-code");
+	if a.len > 1 && (a[1] == "--pair-info" || a[1] == "--rotate-code") {
+		let uri = mpqc_pair_uri(GW_IP, GW_PORT, GW_CODE, GW_FP, GW_HOST);
+		var o byte[>..] = [];
+		o.append("{\"host\":"); jq(o, GW_HOST); o.append(",\"ip\":"); jq(o, GW_IP);
+		o.append(",\"mesh_ip\":"); jq(o, gw_mesh_ip()); o.append(",\"port\":"); o.append(str(GW_PORT));
+		o.append(",\"code\":"); jq(o, GW_CODE); o.append(",\"fp\":"); jq(o, GW_FP);
+		o.append(",\"uri\":"); jq(o, uri); o.push('}');
+		print(o); flush_stdout(); return;
+	}
+	let sfd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
+	if sfd < 0 { print("error: tcp socket failed"); c_exit(1); }
+	var one byte[>..] = [1, 0, 0, 0];
+	net::k_setsockopt(sfd, 1 as i32, 2 as i32, ffi::ptr(one[..]), 4 as u32);
+	var sa byte[>..] = []; sa.resize(16, 0);
+	sa[0] = 2; sa[2] = ((GW_PORT >> 8) & 255) as! byte; sa[3] = (GW_PORT & 255) as! byte;
+	if net::k_bind(sfd, ffi::ptr(sa[..]), 16 as u32) < 0 { print("error: bind failed on port ", GW_PORT); net::k_close(sfd); c_exit(1); }
+	if net::k_listen(sfd, 32 as i32) < 0 { print("error: listen failed"); net::k_close(sfd); c_exit(1); }
+	let ufd = net::udp_open(GW_PORT + 2);
+	print("amni-mobile-gateway listening on http://", GW_IP, ":", GW_PORT, " (udp beacon :", GW_PORT + 2, ") fp=", GW_FP, " code=", GW_CODE);
+	flush_stdout();
+	var pfd byte[>..] = []; pfd.resize(16, 0);
+	var peer byte[>..] = []; peer.resize(16, 0);
+	var plen byte[>..] = [16, 0, 0, 0];
+	var ubuf byte[>..] = [];
+	var wst byte[>..] = []; wst.resize(8, 0);
+	while true {
+		while c_waitpid(-1 as i32, ffi::ptr(wst[..]), 1 as i32) > 0 {}
+		let nfds = if ufd >= 0 { 2 } else { 1 };
+		for i in 0..4 { pfd[i] = (((sfd as int) >> (8 * i)) & 255) as! byte; }
+		pfd[4] = 1; pfd[5] = 0; pfd[6] = 0; pfd[7] = 0;
+		if ufd >= 0 {
+			for i in 0..4 { pfd[8 + i] = ((ufd >> (8 * i)) & 255) as! byte; }
+			pfd[12] = 1; pfd[13] = 0; pfd[14] = 0; pfd[15] = 0;
+		}
+		let ready = c_poll(ffi::ptr(pfd[..]), nfds as uint, 250 as i32);
+		if ready <= 0 { continue; }
+		if ufd >= 0 && (pfd[14] & 1) != 0 {
+			let un, rip, rport = net::udp_recv(ufd, ubuf);
+			if un > 0 && contains(ubuf[..], "AMNI_AI_DISCOVER") {
+				var rep byte[>..] = [];
+				rep.append("{\"app\":\"amni-ai\",\"host\":"); jq(rep, GW_HOST);
+				rep.append(",\"ip\":"); jq(rep, GW_IP);
+				rep.append(",\"port\":"); rep.append(str(GW_PORT));
+				rep.append(",\"fp\":"); jq(rep, GW_FP);
+				rep.append(",\"pqc\":true,\"v\":\"1.1.0\"}");
+				net::udp_send(ufd, rip, rport, rep[..]);
+			}
+		}
+		if (pfd[6] & 1) != 0 {
+			plen[0] = 16; plen[1] = 0; plen[2] = 0; plen[3] = 0;
+			let cfd = net::k_accept4(sfd, ffi::ptr(peer[..]), ffi::ptr(plen[..]), 0 as i32);
+			if cfd >= 0 {
+				let is_lo = peer[4] == 127 && peer[5] == 0 && peer[6] == 0 && peer[7] == 1;
+				let pid = c_fork() as int;
+				if pid == 0 {
+					net::k_close(sfd);
+					if ufd >= 0 { net::udp_close(ufd); }
+					gw_handle_http(cfd, is_lo);
+					net::k_close(cfd);
+					c_exit(0);
+				}
+				net::k_close(cfd);
+			}
+		}
+	}
+}

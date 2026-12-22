@@ -2,6 +2,7 @@ import os;
 import agentkit.sys;
 import agentkit.mcp;
 import agentkit.tools;
+import spine;
 struct Chan { chat byte[>..] = [], cid byte[>..] = [], last int = 0 }
 fn gw_state_file() byte[>..] { getenv_or("AMNI_GW_STATE", home_path(".config/amni/gateway.tsv")) }
 fn gw_allow_file() byte[>..] { getenv_or("AMNI_GW_ALLOW", home_path(".config/amni/gateway-allow.txt")) }
@@ -29,5 +30,6 @@ fn gw_handle(adapter const byte[:], chat const byte[:], user const byte[:], text
 		out.append("not paired; send: /pair <code>"); return false;
 	}
 	let cid = gw_session(key[..]); var ms Mcp[>..] = []; mcp_load(mcp_config_path(), ms); var tr byte[>..] = [];
+	if user.len > 0 { spine_bind_speaker(cid[..], spine_speaker_id(adapter, user)); }
 	let ok = agent_chat(llm_url(), getenv_or("AMNI_SYSTEM", "You are a helpful assistant replying in a chat."), text, ms, 7, cid[..], tr, out); mcp_close_all(ms); ok
 }

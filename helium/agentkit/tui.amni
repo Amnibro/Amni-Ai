@@ -11,7 +11,7 @@ fn tui_run() {
 	var sys byte[>..] = []; sys.append(getenv_or("AMNI_SYSTEM", "You are a capable assistant working autonomously."));
 	var cid byte[>..] = []; cid.append(str("tui-", time_ns() / 1000));
 	var showtrace = false;
-	print("amni tui ready; type /help"); flush_stdout();
+	BRAIN_DEF = "auto"; print("amni tui ready; type /help"); flush_stdout();
 	var line byte[>..] = [];
 	while true {
 		line.clear(); write_stderr("> "); if !read_line(line) { break; }

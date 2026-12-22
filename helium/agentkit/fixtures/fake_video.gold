@@ -1,0 +1,4 @@
+use os
+into fake_video.amni
+
+A stand-in video generator for tests. The program reads its command-line arguments and, for every argument that reads "--out", writes the text "frames" to the file named by the argument right after it. It prints nothing.

@@ -1,0 +1,592 @@
+=== 68e6d1124c785237
+import os;
+fn shq(s const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	o.push('\'');
+	for c in s {
+		if c == '\'' { o.append("'\\''"); } else { o.push(c); }
+	}
+	o.push('\'');
+	o
+}
+fn part(cmd byte[>..]&, s const byte[:]) {
+	if cmd.len > 0 { cmd.push(' '); }
+	cmd.append(s);
+}
+fn dir_of(p const byte[:]) const byte[:] {
+	var k = p.len;
+	while k > 0 {
+		if p[k - 1] == '/' { return p[..k - 1]; }
+		k -= 1;
+	}
+	return p[..0];
+}
+=== -7a5299fe06b0d750
+fn find_from(h const byte[:], n const byte[:], from int) int {
+	var i = from;
+	while i + n.len <= h.len {
+		if h[i..i + n.len] == n { return i; }
+		i += 1;
+	}
+	return -1;
+}
+fn num_back(t const byte[:], end int, lo int) int, int, bool {
+	var s = end;
+	while s > lo && t[s - 1] >= '0' && t[s - 1] <= '9' { s -= 1; }
+	if s == end { return 0, 0, false; }
+	var v = 0;
+	var k = s;
+	while k < end {
+		v = v * 10 + (t[k] - '0') as int;
+		k += 1;
+	}
+	return s, v, true;
+}
+fn check_status() {
+	let av = args();
+	if av.len < 2 || !(av[1] == "--status") { return; }
+	var text byte[>..] = [];
+	if av.len >= 3 {
+		if !read_file(av[2], text) { text.clear(); }
+	}
+	let q = find_from(text, "[amni-video] queued", 0);
+	let c = find_from(text, "get_learned_condition completed", 0);
+	let s = find_from(text, "sampling completed", 0);
+	if q >= 0 {
+		print("Waiting for another video to finish first.");
+	} else if text.len == 0 || find_from(text, "[amni-video] planning", 0) >= 0 {
+		print("Step 1 of 4: planning the shot from your words.");
+	} else if s >= 0 {
+		print("Step 4 of 4: turning the frames into a video.");
+	} else if c >= 0 {
+		let from = c + "get_learned_condition completed".len;
+		var found = false;
+		var first = 0;
+		var second = 0;
+		var j = from;
+		while j + 3 <= text.len {
+			if text[j..j + 3] == " - " {
+				var e = j + 3;
+				while e < text.len && text[e] != '\n' && text[e] != '\r' { e += 1; }
+				let rest = text[j + 3..e];
+				let rate = find_from(rest, "s/it", 0) >= 0 || find_from(rest, "it/s", 0) >= 0;
+				let s2, b, ok2 = num_back(text, j, from);
+				if ok2 && s2 > from && text[s2 - 1] == '/' {
+					let s1, a, ok1 = num_back(text, s2 - 1, from);
+					if ok1 && b > 0 && b >= a && rate {
+						found = true;
+						first = a;
+						second = b;
+					}
+				}
+			}
+			j += 1;
+		}
+		if found {
+			print("Step 3 of 4: drawing the frames, ", first * 100 / second, "% done.");
+		} else {
+			print("Step 3 of 4: drawing the frames.");
+		}
+	} else {
+		print("Step 2 of 4: loading the video model and reading the shot.");
+	}
+	exit(0);
+}
+=== -15a64f9e8bb135f7
+var prompt byte[>..];
+var img byte[>..];
+var out_path byte[>..];
+var frames_req int = 97;
+var want_mp4 bool = false;
+var want_hd bool = false;
+fn parse_args() {
+	let av = args();
+	var i = 1;
+	while i < av.len {
+		let a = av[i];
+		if (a == "--prompt" || a == "-p") && i + 1 < av.len {
+			prompt.clear();
+			prompt.append(av[i + 1]);
+			i += 1;
+		} else if (a == "--img" || a == "-i") && i + 1 < av.len {
+			img.clear();
+			img.append(av[i + 1]);
+			i += 1;
+		} else if (a == "--out" || a == "-o") && i + 1 < av.len {
+			out_path.clear();
+			out_path.append(av[i + 1]);
+			i += 1;
+		} else if a == "--frames" && i + 1 < av.len {
+			let n, ok = parse_int(trim(av[i + 1]), 10);
+			if ok { frames_req = n; }
+			i += 1;
+		} else if a == "--mp4" {
+			want_mp4 = true;
+		} else if a == "--hd" {
+			want_hd = true;
+		}
+		i += 1;
+	}
+	if prompt.len == 0 || out_path.len == 0 {
+		print("usage: amni_video --prompt <text> [--img <start image>] [--mp4] [--hd] [--frames 97] --out <path>");
+		exit(2);
+	}
+	var progress byte[>..] = [];
+	if env("AMNI_VIDEO_PROGRESS", progress) && progress.len > 0 {
+		write_file(progress, "");
+	}
+}
+=== 191849e173f44232
+var home byte[>..];
+var sd_cli byte[>..];
+var model_dir byte[>..];
+var yield_tool byte[>..];
+var nframes int = 97;
+fn load_settings() {
+	home.clear();
+	env("HOME", home);
+	sd_cli.clear();
+	let ok1 = env("AMNI_SD_CLI", sd_cli);
+	if !ok1 || sd_cli.len == 0 {
+		sd_cli.clear();
+		sd_cli.append(home);
+		sd_cli.append("/ai/Creative/Amni-Gen/bin/sdcpp-next/sd-cli");
+	}
+	model_dir.clear();
+	let ok2 = env("AMNI_LTX_DIR", model_dir);
+	if !ok2 || model_dir.len == 0 {
+		model_dir.clear();
+		model_dir.append(home);
+		model_dir.append("/ai/Creative/Amni-Gen/models/ltx25");
+	}
+	yield_tool.clear();
+	yield_tool.append(home);
+	yield_tool.append("/ai/Amni-Ai/helium/gpu_yield");
+	var n = frames_req;
+	if n < 25 { n = 25; }
+	if n > 121 { n = 121; }
+	nframes = (n - 1) / 8 * 8 + 1;
+}
+=== 060041a7e16bd902
+var fallback byte[>..];
+fn cap_first(s const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	o.append(s);
+	if o.len > 0 && o[0] >= 'a' && o[0] <= 'z' { o[0] = o[0] - 32; }
+	o
+}
+fn scaffold_prompt() {
+	let t = trim(prompt);
+	fallback.clear();
+	if words(t).len < 12 {
+		fallback.append(cap_first(t));
+		fallback.append(". The main subject stays in clear view near the center of the frame from start to end, with a steady camera. Natural light, sharp detail, true-to-life colors, ambient sound.");
+	} else {
+		fallback.append(t);
+	}
+}
+=== 1f1191d9a80fa572
+var frame_w int = 640;
+var frame_h int = 352;
+var rep_w int = 640;
+var rep_h int = 352;
+fn has_sub(h const byte[:], n const byte[:]) bool {
+	if n.len > h.len { return false; }
+	var i = 0;
+	while i + n.len <= h.len {
+		if h[i..i + n.len] == n { return true; }
+		i += 1;
+	}
+	return false;
+}
+fn pick_shape() {
+	var low byte[>..] = [];
+	for c in prompt {
+		if c >= 'A' && c <= 'Z' { low.push(c + 32); } else { low.push(c); }
+	}
+	var shape = 0;
+	if has_sub(low, "vertical") || has_sub(low, "portrait") || has_sub(low, "9:16") || has_sub(low, "tiktok") || has_sub(low, "reel") || has_sub(low, "shorts") {
+		shape = 1;
+	}
+	if has_sub(low, "square") || has_sub(low, "1:1") {
+		shape = 2;
+	}
+	if img.len > 0 && file_exists(img) {
+		var tmp byte[>..] = [];
+		format(tmp, "/tmp/amni_video_probe_", time_ns(), ".txt");
+		var cmd byte[>..] = [];
+		part(cmd, "ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0");
+		part(cmd, shq(img));
+		part(cmd, ">");
+		part(cmd, shq(tmp));
+		part(cmd, "2> /dev/null");
+		run_command(cmd);
+		var res byte[>..] = [];
+		let got = read_file(tmp, res);
+		delete_file(tmp);
+		if got {
+			let parts = split(trim(res), 'x');
+			if parts.len >= 2 {
+				let w, okw = parse_int(trim(parts[0]), 10);
+				let h, okh = parse_int(trim(parts[1]), 10);
+				if okw && okh && w > 0 && h > 0 {
+					if h * 10 > w * 12 {
+						shape = 1;
+					} else if w * 10 > h * 12 {
+						shape = 0;
+					} else {
+						shape = 2;
+					}
+				}
+			}
+		}
+	}
+	if shape == 1 {
+		frame_w = 352;
+		frame_h = 640;
+	} else if shape == 2 {
+		frame_w = 480;
+		frame_h = 480;
+	} else {
+		frame_w = 640;
+		frame_h = 352;
+	}
+	rep_w = frame_w;
+	rep_h = frame_h;
+	if want_hd {
+		rep_w = frame_w * 2;
+		rep_h = frame_h * 2;
+	}
+}
+=== -197ddfb7feb24798
+fn check_memory() {
+	var info byte[>..] = [];
+	var avail_mb = 0;
+	var found = false;
+	if read_file("/proc/meminfo", info) {
+		for line in split(info, '\n') {
+			if !found && starts_with(line, "MemAvailable:") {
+				let w = words(line);
+				if w.len >= 2 {
+					let kb, ok = parse_int(trim(w[1]), 10);
+					if ok {
+						avail_mb = kb / 1024;
+						found = true;
+					}
+				}
+			}
+		}
+	}
+	var min_mb = 12000;
+	var ev byte[>..] = [];
+	if env("AMNI_VIDEO_MIN_FREE_MB", ev) {
+		let m, okm = parse_int(trim(ev), 10);
+		if okm { min_mb = m; }
+	}
+	if found && avail_mb < min_mb {
+		print("AMNI_GIF_ERR: not enough free memory for video generation: ", avail_mb / 1024, " GB free and about ", min_mb / 1024, " GB needed. Close heavy apps or wait for other jobs to finish, then try again.");
+		exit(3);
+	}
+}
+=== 37151382071cb8e4
+var work byte[>..];
+fn make_work() {
+	var base byte[>..] = [];
+	if !env("AMNI_VIDEO_WORK", base) || base.len == 0 {
+		base.clear();
+		base.append("/tmp");
+	}
+	work.clear();
+	format(work, base, "/amni_video_", time_ns());
+	make_dir(work);
+	plan_shot();
+	if file_exists(yield_tool) {
+		var c1 byte[>..] = [];
+		part(c1, shq(yield_tool));
+		part(c1, "adam-helium.service");
+		run_command(c1);
+		var c2 byte[>..] = [];
+		part(c2, shq(yield_tool));
+		part(c2, "ami-helium.service");
+		run_command(c2);
+	}
+}
+=== -5c36713cddcff017
+import json;
+var model_prompt byte[>..];
+fn hex_val(c byte) int {
+	if c >= '0' && c <= '9' { return (c - '0') as int; }
+	if c >= 'a' && c <= 'f' { return (c - 'a') as int + 10; }
+	if c >= 'A' && c <= 'F' { return (c - 'A') as int + 10; }
+	return -1;
+}
+fn json_str_at(t const byte[:], start int, out byte[>..]&) bool {
+	var i = start;
+	while i < t.len {
+		let ch = t[i];
+		if ch == '"' { return true; }
+		if ch == '\\' {
+			if i + 1 >= t.len { return false; }
+			let e = t[i + 1];
+			if e == 'n' {
+				out.push('\n');
+			} else if e == 'r' {
+				out.push('\r');
+			} else if e == 't' {
+				out.push('\t');
+			} else if e == 'b' {
+				out.push(8);
+			} else if e == 'f' {
+				out.push(12);
+			} else if e == 'u' {
+				if i + 6 > t.len { return false; }
+				var cp = 0;
+				var k = 0;
+				while k < 4 {
+					let h = hex_val(t[i + 2 + k]);
+					if h < 0 { return false; }
+					cp = cp * 16 + h;
+					k += 1;
+				}
+				i += 4;
+				push_utf8(out, cp);
+			} else {
+				out.push(e);
+			}
+			i += 2;
+		} else {
+			out.push(ch);
+			i += 1;
+		}
+	}
+	return false;
+}
+fn is_ws(c byte) bool {
+	return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+}
+fn plan_content(t const byte[:], out byte[>..]&) bool {
+	let a = find_from(t, "\"choices\"", 0);
+	if a < 0 { return false; }
+	let b = find_from(t, "\"message\"", a);
+	if b < 0 { return false; }
+	let c = find_from(t, "\"content\"", b);
+	if c < 0 { return false; }
+	var i = c + 9;
+	while i < t.len && is_ws(t[i]) { i += 1; }
+	if i >= t.len || t[i] != ':' { return false; }
+	i += 1;
+	while i < t.len && is_ws(t[i]) { i += 1; }
+	if i >= t.len || t[i] != '"' { return false; }
+	return json_str_at(t, i + 1, out);
+}
+fn plan_shot() {
+	model_prompt.clear();
+	model_prompt.append(fallback);
+	var url byte[>..] = [];
+	let okurl = env("AMNI_VIDEO_LLM_URL", url);
+	if !okurl || url.len == 0 {
+		url.clear();
+		url.append("http://127.0.0.1:8807/v1/chat/completions");
+	}
+	if !(url == "off") {
+		var pe byte[>..] = [];
+		if env("AMNI_VIDEO_PROGRESS", pe) && pe.len > 0 {
+			write_file(pe, "[amni-video] planning");
+		}
+		var sys byte[>..] = [];
+		sys.append("You write prompts for the LTX-2.5 text-to-video model. Rewrite the request as one flowing paragraph of 70 to 140 words in present tense. The first sentence states the main subject and the main action exactly as requested. Keep every subject, object and action the request names clearly in view for the whole clip. The video model does not know names of characters, celebrities, brands, games or films, so replace every such name with a plain description of how it looks: body, clothing or armor, colors, materials and distinctive details. Describe the action with concrete movements in order, then the setting and background, the lighting and colors, one camera framing that keeps the main subject in frame with a steady or slow camera unless the request asks for another, and the sounds. Add nothing the request does not imply. Write only the paragraph, with no title, quotes, lists or notes.");
+		var um byte[>..] = [];
+		um.append("Request: ");
+		um.append(trim(prompt));
+		if img.len > 0 && file_exists(img) {
+			um.push('\n');
+			um.append("A start picture is given and already sets the look of the scene, so describe the motion, the action and the camera.");
+		}
+		var req byte[>..] = [];
+		req.append("{\"model\":\"Adam-Granite-4.2-8B-v8\",\"temperature\":0.7,\"max_tokens\":320,\"messages\":[{\"role\":\"system\",\"content\":\"");
+		json::format_escaped(req, sys);
+		req.append("\"},{\"role\":\"user\",\"content\":\"");
+		json::format_escaped(req, um);
+		req.append("\"}]}");
+		var pj byte[>..] = [];
+		format(pj, work, "/plan.json");
+		var po byte[>..] = [];
+		format(po, work, "/plan.out");
+		write_file(pj, req);
+		var cmd byte[>..] = [];
+		part(cmd, "curl -s --max-time 120 -H 'Content-Type: application/json' --data-binary @");
+		cmd.append(shq(pj));
+		part(cmd, "-o");
+		part(cmd, shq(po));
+		part(cmd, shq(url));
+		part(cmd, "> /dev/null 2>&1");
+		let rc = run_command(cmd);
+		var pd byte[>..] = [];
+		var raw byte[>..] = [];
+		if rc == 0 && file_exists(po) && read_file(po, pd) && plan_content(pd, raw) {
+			var s0 = 0;
+			var nl = -1;
+			var q = 0;
+			while q < raw.len {
+				if raw[q] == '\n' {
+					nl = q;
+					break;
+				}
+				q += 1;
+			}
+			if nl >= 0 {
+				let first = trim_end(raw[..nl]);
+				if first.len > 0 && first[first.len - 1] == ':' { s0 = nl + 1; }
+			}
+			var p byte[>..] = [];
+			var r = s0;
+			while r < raw.len {
+				let ch = raw[r];
+				if ch == '\n' || ch == '\r' || ch == '\t' { p.push(' '); } else { p.push(ch); }
+				r += 1;
+			}
+			var lo = 0;
+			var hi = p.len;
+			while lo < hi && (p[lo] == ' ' || p[lo] == '"') { lo += 1; }
+			while hi > lo && (p[hi - 1] == ' ' || p[hi - 1] == '"') { hi -= 1; }
+			var plan byte[>..] = [];
+			plan.append(p[lo..hi]);
+			if words(plan).len >= 20 {
+				var cut = plan.len;
+				if plan.len > 1500 {
+					cut = 1500;
+					var k = 1499;
+					while k > 0 {
+						if plan[k] == ' ' {
+							cut = k;
+							break;
+						}
+						k -= 1;
+					}
+				}
+				model_prompt.clear();
+				model_prompt.append(plan[..cut]);
+			}
+		}
+	}
+	print("AMNI_VIDEO_PROMPT: ", model_prompt);
+}
+=== -407e2a47ba1d9915
+fn mpath(name const byte[:]) byte[>..] {
+	var f byte[>..] = [];
+	f.append(model_dir);
+	f.append(name);
+	shq(f)
+}
+fn part_int(cmd byte[>..]&, v int) {
+	var s byte[>..] = [];
+	format(s, v);
+	part(cmd, s);
+}
+fn generate() {
+	var cmd byte[>..] = [];
+	part(cmd, "cat");
+	part(cmd, mpath("/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf"));
+	part(cmd, mpath("/ltx-2.5-video-vae-conv-bf16.safetensors"));
+	part(cmd, mpath("/ltx-2.5-audio-vae-bf16.safetensors"));
+	part(cmd, "> /dev/null 2>&1;");
+	part(cmd, "(cat");
+	part(cmd, mpath("/ltx-2.5-22b-distilled-UD-Q3_K_XL.gguf"));
+	part(cmd, "> /dev/null 2>&1 &);");
+	part(cmd, "GGML_VK_VISIBLE_DEVICES=0");
+	part(cmd, "MESA_VK_DEVICE_SELECT='1002:747e!'");
+	var ld byte[>..] = [];
+	ld.append("LD_LIBRARY_PATH=");
+	ld.append(shq(dir_of(sd_cli)));
+	part(cmd, ld);
+	part(cmd, shq(sd_cli));
+	part(cmd, "-M vid_gen");
+	part(cmd, "--diffusion-model");
+	part(cmd, mpath("/ltx-2.5-22b-distilled-UD-Q3_K_XL.gguf"));
+	part(cmd, "--vae");
+	part(cmd, mpath("/ltx-2.5-video-vae-conv-bf16.safetensors"));
+	part(cmd, "--audio-vae");
+	part(cmd, mpath("/ltx-2.5-audio-vae-bf16.safetensors"));
+	part(cmd, "--llm");
+	part(cmd, mpath("/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf"));
+	part(cmd, "--cfg-scale 1.0 --sampling-method euler --steps 8 --offload-to-cpu --mmap --vae-tiling --seed -1 --fps 24");
+	part(cmd, "-W");
+	part_int(cmd, frame_w);
+	part(cmd, "-H");
+	part_int(cmd, frame_h);
+	part(cmd, "--video-frames");
+	part_int(cmd, nframes);
+	part(cmd, "-p");
+	part(cmd, shq(model_prompt));
+	if img.len > 0 && file_exists(img) {
+		part(cmd, "-i");
+		part(cmd, shq(img));
+	}
+	if want_hd {
+		part(cmd, "--hires --hires-upscalers-dir");
+		part(cmd, mpath("/upscalers"));
+		part(cmd, "--hires-upscaler ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0 --hires-steps 3 --hires-sigmas 0.85,0.725,0.421875,0.0");
+	}
+	var webm byte[>..] = [];
+	format(webm, work, "/out.webm");
+	part(cmd, "-o");
+	part(cmd, webm);
+	var prog byte[>..] = [];
+	if env("AMNI_VIDEO_PROGRESS", prog) && prog.len > 0 {
+		part(cmd, ">");
+		part(cmd, shq(prog));
+		part(cmd, "2>&1");
+	} else {
+		part(cmd, "> /dev/null 2>&1");
+	}
+	let rc = run_command(cmd);
+	if rc != 0 || !file_exists(webm) {
+		var rm byte[>..] = [];
+		format(rm, "rm -rf ", work);
+		run_command(rm);
+		print("AMNI_GIF_ERR: ltx-2.5 vid_gen failed rc=", rc);
+		exit(4);
+	}
+}
+=== 0728d06c9493a45c
+fn encode_output() {
+	var c byte[>..] = [];
+	part(c, "nice -n 19 ffmpeg -y -threads 7 -i");
+	var webm byte[>..] = [];
+	format(webm, work, "/out.webm");
+	part(c, webm);
+	if want_mp4 {
+		part(c, "-c:v libx264 -pix_fmt yuv420p -crf 20 -c:a aac -b:a 128k -movflags +faststart");
+		part(c, shq(out_path));
+	} else {
+		part(c, "-vf");
+		part(c, "\"fps=12,scale=480:480:force_original_aspect_ratio=decrease:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=2\"");
+		part(c, "-loop 0");
+		part(c, shq(out_path));
+	}
+	part(c, "> /dev/null 2>&1");
+	let rc = run_command(c);
+	var rm byte[>..] = [];
+	format(rm, "rm -rf ", work);
+	run_command(rm);
+	if rc != 0 || !file_exists(out_path) {
+		print("AMNI_GIF_ERR: ffmpeg encode failed rc=", rc);
+		exit(5);
+	}
+	print("AMNI_GIF_OK: ", out_path, " (", rep_w, "x", rep_h, " ", nframes, "f@24fps)");
+}
+fn run_video() {
+	parse_args();
+	load_settings();
+	scaffold_prompt();
+	pick_shape();
+	check_memory();
+	make_work();
+	generate();
+	encode_output();
+}
+=== 70fa5d876a33b40c
+fn main() {
+	check_status();
+	run_video();
+}

@@ -1,0 +1,1347 @@
+import std;
+import os;
+import ffi;
+import math;
+import gfx;
+import ui;
+import json;
+import net.http;
+import net.tcp;
+import agentkit.sys;
+import agentkit.llm;
+import agentkit.plan;
+import agentkit.providers;
+extern "libc.so.6" {
+	fn d_readlink(p uint, b uint, n uint) int = "readlink";
+	fn d_setenv(k uint, v uint, o i32) i32 = "setenv";
+	fn d_execv(p uint, a uint) i32 = "execv";
+}
+extern "libSDL3.so.0" {
+	fn sdl_mkcur(id i32) uint = "SDL_CreateSystemCursor";
+	fn sdl_setcur(p uint) i32 = "SDL_SetCursor";
+}
+struct Line { t byte[>..] = [], s byte[>..] = [], mk byte[>..] = [], c f32[>..] = [], x f32 = 0.0, k int = 0, n int = 0, j bool = false, b bool = false }
+struct Block { kind int = 0, text byte[>..] = [], tool byte[>..] = [], args byte[>..] = [], res byte[>..] = [], id byte[>..] = [], tok byte[>..] = [], skill byte[>..] = [], st int = 0, open bool = false, gop bool = false, full bool = false, lines Line[>..] = [], dl Line[>..] = [], codes byte[>..][>..] = [], links byte[>..][>..] = [], lw f32 = 0.0, before int = 0, after int = 0, ckpt int = 0, folded int = 0, win int = 0, rev int = 0, mi int = 0, vid int = -1, who byte[>..] = [], src byte[>..] = [], ms int = -1, miss bool = false, det byte[>..] = [], add int = 0, del int = 0 }
+struct Sess { id byte[>..] = [], title byte[>..] = [], mt int = 0 }
+struct Ctl { x f32 = 0.0, y f32 = 0.0, w f32 = 0.0, h f32 = 0.0, g int = 0, name byte[>..] = [] }
+struct Ed { b byte[>..] = [], cur int = 0, sel int = 0, rev int = 1, lrev int = 0, lw f32 = -1.0, ls int[>..] = [], le int[>..] = [], und byte[>..][>..] = [], uc int[>..] = [], uk int = 0, ut real = 0.0, sx f32 = 0.0, sy f32 = 0.0, gx f32 = -1.0, mask bool = false, lang byte[>..] = [], seen int = -1 }
+struct Ev { k int = 0, sc int = 0, kc int = 0, m int = 0, u bool = false, t byte[>..] = [] }
+struct Mi { t byte[>..] = [], s byte[>..] = [], ic byte[>..] = [], a byte[>..] = [], on bool = false }
+struct Job { p Proc = Proc{}, out byte[>..] = [], kind int = 0, tag byte[>..] = [], on bool = false }
+struct Tl { b int = 0, l int = 0, x f32 = 0.0, y f32 = 0.0, h f32 = 0.0 }
+struct Ent { name byte[>..] = [], path byte[>..] = [], dir bool = false, open bool = false, d int = 0 }
+struct Prop { path byte[>..] = [], st byte[>..] = [], add int = 0, del int = 0, dl Line[>..] = [], open bool = false }
+struct Note { kind byte[>..] = [], summary byte[>..] = [], at int = 0, before int = 0, after int = 0, ckpt int = 0, folded int = 0, win int = 0, rev int = 0, state byte[>..] = [], reason byte[>..] = [], used bool = false, who byte[>..] = [], src byte[>..] = [], ms int = -1, miss bool = false }
+let C_BG = 0x08090B; let C_BG2 = 0x0D0F12; let C_PANEL = 0x111418; let C_PANEL2 = 0x161A20; let C_BORDER = 0x20242B; let C_BORDER2 = 0x2E343D;
+let C_TEXT = 0xEDEFF2; let C_SOFT = 0xA7ADB6; let C_DIM = 0x6D747D; let C_ACCENT = 0xC89B4E; let C_ASOFT = 0xE2BC7C; let C_GOLD = 0xE8B04B; let C_INK = 0x120C03; let C_ERR = 0xFF6B6B;
+let C_ADD = 0x7CC48A; let C_ADDBG = 0x10211A; let C_DELBG = 0x28151B; let C_HOV = 0x1B2027; let C_STR = 0xA9BFA0; let C_SEL = 0x4A3B1F;
+var W = 1440; var H = 900; var WF f32 = 1440.0; var HF f32 = 900.0; var FRAME = 0; var SHOT = false; var LIVE = false; var DIRTY = 3; var NOW = 0.0; var ZS f32 = 1.0; var ZOOM = 100; var G = ui::Context{0};
+var F_BODY = ui::Font{0}; var F_SEMI = ui::Font{0}; var F_SMALL = ui::Font{0}; var F_SMSB = ui::Font{0}; var F_MONO = ui::Font{0}; var F_H = ui::Font{0}; var F_BIG = ui::Font{0};
+var LOGO = ui::Image{}; var HAS_LOGO = false; var VP byte[>..][>..] = []; var VT int[>..] = []; var VA f32[>..] = [];
+var BL Block[>..] = []; var LOFF = 0; var SID byte[>..] = []; var RSID byte[>..] = [];
+var SS Sess[>..] = []; var SS_T = -10.0; var TC_ID byte[>..][>..] = []; var TC_T byte[>..][>..] = [];
+var PT byte[>..][>..] = []; var PC byte[>..][>..] = []; var PS byte[>..][>..] = []; var PEND_T = -10.0;
+var RUN = Proc{}; var RUNNING = false; var T0 = 0.0; var LAST_S = -1.0; var STOP_T = 0.0; var OUT byte[>..] = []; var ERR byte[>..] = []; var ERR_ID byte[>..] = [];
+var SBUF byte[>..] = []; var SOFF = 0;
+var HELP = Proc{}; var HELPING = false; var HOUT byte[>..] = []; var HNEXT byte[>..] = []; var HKIND = 0;
+var SAVED = 0.0; var SAVE_T = 0.0; var CFG_NEW = false; var CFG_X byte[>..] = []; var RECENT byte[>..][>..] = [];
+var URL byte[>..] = []; var STEPS byte[>..] = []; var SYS byte[>..] = []; var PROV = false; var WS byte[>..] = [];
+var EP = net::Http{}; var EP_ON = false; var EP_T = 0.0; var EP_ST = 0; var EP_MODEL byte[>..] = []; var EP_PATH = 0; var EP_N = 0; var THINK byte[>..] = []; var SPJ Line[>..] = []; var SPJ_N = 0; var SPJ_W f32 = 0.0; var SPJ_T = -10.0; var SPJ_ID byte[>..] = []; var EP_DONE_T = -100.0;
+var BACKEND byte[>..] = []; var OLLAMA_URL byte[>..] = []; var OLLAMA_MODEL byte[>..] = []; var HELIUM_URL byte[>..] = []; var HELIUM_MODEL byte[>..] = []; var API_URL byte[>..] = []; var API_MODEL byte[>..] = []; var API_TYPED byte[>..] = []; var KEY_SAVED = false; var KEY_MSG byte[>..] = [];
+var MODELS byte[>..][>..] = []; var TAGS = net::Http{}; var TAGS_ON = false; var TAGS_T = 0.0; var TAGS_ST = 0;
+var HMODELS byte[>..][>..] = []; var HM = net::Http{}; var HM_ON = false; var HM_T = 0.0; var HM_ST = 0;
+var CTLS Ctl[>..] = []; var FOLLOW = true; var EXE_DIR byte[>..] = [];
+var D_MODE byte[>..] = []; var D_BRAIN byte[>..] = []; var ONCE byte[>..] = []; var STEER byte[>..] = []; var TZO = 0; var LAST_USE = 0.0;
+var MH = net::Http{}; var MH_ON = false; var MH_ST = 0; var MH_T = 0.0;
+var NOTE_OFF = 0; var MSG_N = 0; var PLAN = Plan{}; var PLAN_DIRTY = false; var PLAN_REV = -1; var PLAN_POLICY byte[>..] = []; var NOTES Note[>..] = [];
+var PROPS Prop[>..] = []; var CHREF byte[>..] = []; var CHST = 0; var SNAP_ON = false; var SNAP_F byte[>..] = [];
+var JOBS Job[>..] = []; var FIDX byte[>..][>..] = []; var FIDX_WS byte[>..] = [];
+var FT Ent[>..] = []; var FT_DIR byte[>..] = []; var ED_PATH byte[>..] = []; var ED_ORIG byte[>..] = []; var ED_MSG byte[>..] = []; var ED_TABS = false; var ED_CRLF = false; var ED_RAW byte[>..] = [];
+fn col(v int) ui::Color { ui::rgb((v >> 16) & 255, (v >> 8) & 255, v & 255) }
+fn none() ui::Color { ui::rgba(0, 0, 0, 0) }
+fn ctx_dir() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
+fn cfg_path() byte[>..] { getenv_or("AMNI_DESKTOP_CONFIG", home_path(".config/amni/desktop.toml")) }
+fn home() byte[>..] { var h byte[>..] = []; env("HOME", h); h }
+fn desk_shq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for ch in s { if ch == '\'' { o.append("'\\''"); } else { o.push(ch); } } o.push('\''); o }
+fn tail_fit(s const byte[:], f ui::Font, w f32) byte[>..] { if ui::text_width(f, s) <= w { return str(s); } var n = s.len; while n > 0 && (ui::text_width(f, str("...", s[s.len - n..])) > w || (n < s.len && (s[s.len - n] & 0xC0) == 0x80)) { n--; } str("...", s[s.len - n..]) }
+fn relp(p const byte[:]) byte[>..] { if WS.len > 0 && p.len > WS.len + 1 && starts_with(p, WS) && p[WS.len] == '/' { str(p[WS.len + 1..]) } else { str(tilde(p)) } }
+fn tilde(p const byte[:]) byte[>..] { let h = home(); if h.len > 0 && starts_with(p, h) { str("~", p[h.len..]) } else { str(p) } }
+fn last_nl(s const byte[:]) int { var k = s.len - 1; while k >= 0 && s[k] != '\n' { k--; } k }
+fn exe_dir() byte[>..] { var b byte[>..] = []; b.resize(4096, 0); var p = cz("/proc/self/exe"); let n = d_readlink(ffi::ptr(p[..]), ffi::ptr(b[..]), 4096 as uint); if n <= 0 { str(".") } else { str(parent_dir(b[..n])) } }
+fn assets() byte[>..] { getenv_or("AMNI_DESKTOP_ASSETS", str(EXE_DIR, "/assets")) }
+fn agent_bin() byte[>..] { var o byte[>..] = []; if env("AMNI_AGENT_BIN", o) && o.len > 0 { return o; } let b = str(EXE_DIR, "/amni-ai-agent"); if file_exists(b) { b } else { str("amni-ai") } }
+fn putenv2(k const byte[:], v const byte[:]) { var a = cz(k); var b = cz(v); d_setenv(ffi::ptr(a[..]), ffi::ptr(b[..]), 1); }
+fn appimage_env() {
+	var ad byte[>..] = []; if !env("APPDIR", ad) || ad.len == 0 { return; }
+	var lp byte[>..] = []; env("LD_LIBRARY_PATH", lp); let want = str(ad, "/usr/lib"); if find(lp, want, 0) >= 0 { return; }
+	putenv2("LD_LIBRARY_PATH", if lp.len > 0 { str(want, ":", lp) } else { want });
+	var hold byte[>..][>..] = []; for i in 0..arg_count() { var a byte[>..] = []; arg(i, a); hold.push(cz(a)); }
+	var av byte[>..] = []; for hh in hold { put64(av, ffi::ptr(hh[..])); } put64(av, 0); var ex = cz("/proc/self/exe"); d_execv(ffi::ptr(ex[..]), ffi::ptr(av[..]));
+}
+let API_KEY_HANDLE = "desktop-api-key";
+fn env_or(name const byte[:], dflt const byte[:]) byte[>..] { var o byte[>..] = []; if env(name, o) && o.len > 0 { o } else { str(dflt) } }
+fn backend_known(b const byte[:]) bool { b == "ollama" || b == "helium" || b == "api" }
+fn backend_name() byte[>..] { if BACKEND == "ollama" { str("Ollama") } else if BACKEND == "api" { str("API") } else { str("Helium") } }
+fn origin_of(u const byte[:]) byte[>..] { let t = trim(u); let s = find(t, "://", 0); if s < 0 { return str(t); } var e = s + 3; while e < t.len && t[e] != '/' { e++; } str(t[..e]) }
+fn chat_url_of(u const byte[:]) byte[>..] { let o = origin_of(u); if o.len == 0 { str("") } else { str(o, "/v1/chat/completions") } }
+fn active_base() byte[>..] { origin_of(if BACKEND == "ollama" { OLLAMA_URL } else if BACKEND == "api" { API_URL } else { HELIUM_URL }) }
+fn active_model() byte[..] { if BACKEND == "ollama" { OLLAMA_MODEL[..] } else if BACKEND == "api" { API_MODEL[..] } else if BACKEND == "helium" { HELIUM_MODEL[..] } else { "" } }
+fn sync_url() { URL = chat_url_of(active_base()); }
+fn refresh_key_flag() { var k byte[>..] = []; KEY_SAVED = sec_get(API_KEY_HANDLE, k) && k.len > 0; }
+fn cfg_val(v const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(v, d); if e.len == 0 { str(jstr(d, r)) } else { str(v) } }
+fn cfg_set(k const byte[:], v const byte[:]) bool {
+	if k == "url" { return true; }
+	if k == "backend" { if backend_known(lc(v)) { BACKEND = lc(v); } return true; }
+	if k == "ollama_url" { if v.len > 0 { OLLAMA_URL = str(v); } return true; }
+	if k == "ollama_model" { OLLAMA_MODEL = str(v); return true; }
+	if k == "helium_url" { if v.len > 0 { HELIUM_URL = str(v); } return true; }
+	if k == "helium_model" { HELIUM_MODEL = str(v); return true; }
+	if k == "api_url" { API_URL = str(v); return true; }
+	if k == "api_model" { API_MODEL = str(v); return true; }
+	if k == "steps" { if v.len > 0 && v != "7" { STEPS = str(v); } return true; }
+	if k == "system" { SYS = str(v); return true; }
+	if k == "providers" { PROV = v == "1"; return true; }
+	if k == "workspace" { if v.len > 0 && is_dir(v) { WS = str(v); } return true; }
+	if k == "plan_policy" { if v == "always" || v == "worthwhile" || v == "skip" { PLAN_POLICY = str(v); } return true; }
+	if k == "think" { if v == "auto" || v == "drive" || v == "pin" || v == "off" { THINK = str(v); } return true; }
+	if k == "mode" { if v == "ask" || v == "plan" || v == "build" || v == "auto" { D_MODE = str(v); } return true; }
+	if k == "brain" { if v == "auto" || v == "mini" || v == "large" { D_BRAIN = str(v); } return true; }
+	if k == "zoom" { let z, ok = parse_int(v); if ok && z >= 70 && z <= 200 { ZOOM = z; } return true; }
+	if k == "recent" { for p in split(v, '\n') { if p.len > 0 && is_dir(p) { RECENT.push(str(p)); } } return true; }
+	false
+}
+fn cfg_read() {
+	BACKEND = str("helium"); OLLAMA_URL = str("http://127.0.0.1:11434"); OLLAMA_MODEL.clear(); HELIUM_URL.clear(); HELIUM_MODEL.clear(); API_URL.clear(); API_MODEL.clear(); RECENT.clear(); CFG_X.clear();
+	STEPS = getenv_or("AMNI_TOOL_STEPS", "27"); SYS.clear(); PROV = false; WS = home(); D_MODE = str("build"); D_BRAIN = str("auto"); ZOOM = 100;
+	PLAN_POLICY = plan_policy(); THINK = str("auto"); var legacy byte[>..] = [];
+	var raw byte[>..] = []; CFG_NEW = !read_file(cfg_path(), raw);
+	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" { legacy = copy(v); } if !cfg_set(k, v) { CFG_X.append(ln); CFG_X.push('\n'); } }
+	if HELIUM_URL.len == 0 { HELIUM_URL = if legacy.len > 0 { copy(legacy) } else { getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8807/v1/chat/completions") }; }
+	var e1 byte[>..] = []; if env("AMNI_BACKEND", e1) && backend_known(lc(trim(e1))) { BACKEND = lc(trim(e1)); }
+	OLLAMA_URL = env_or("AMNI_OLLAMA_URL", OLLAMA_URL); OLLAMA_MODEL = env_or("AMNI_OLLAMA_MODEL", OLLAMA_MODEL); HELIUM_URL = env_or("AMNI_HELIUM_URL", HELIUM_URL); HELIUM_MODEL = env_or("AMNI_HELIUM_MODEL", HELIUM_MODEL); API_URL = env_or("AMNI_API_URL", API_URL); API_MODEL = env_or("AMNI_API_MODEL", API_MODEL);
+	sync_url(); refresh_key_flag();
+}
+fn cfg_kv(o byte[>..]&, k const byte[:], v const byte[:]) { o.append(k); o.append(" = "); jq(o, v); o.push('\n'); }
+fn cfg_save() {
+	sync_url(); SAVE_T = 0.0; var o byte[>..] = []; var rc byte[>..] = []; for p in RECENT { rc.append(p); rc.push('\n'); }
+	cfg_kv(o, "url", URL); cfg_kv(o, "backend", BACKEND); cfg_kv(o, "ollama_url", OLLAMA_URL); cfg_kv(o, "ollama_model", OLLAMA_MODEL); cfg_kv(o, "helium_url", HELIUM_URL); cfg_kv(o, "helium_model", HELIUM_MODEL); cfg_kv(o, "api_url", API_URL); cfg_kv(o, "api_model", API_MODEL);
+	cfg_kv(o, "steps", STEPS); cfg_kv(o, "system", SYS); cfg_kv(o, "providers", if PROV { "1" } else { "0" }); cfg_kv(o, "workspace", WS); cfg_kv(o, "plan_policy", PLAN_POLICY); cfg_kv(o, "think", THINK); cfg_kv(o, "mode", D_MODE); cfg_kv(o, "brain", D_BRAIN); cfg_kv(o, "zoom", str(ZOOM)); cfg_kv(o, "recent", rc); o.append(CFG_X);
+	let p = cfg_path(); make_dirs(parent_dir(p)); write_file_atomic(p, o); SAVED = clock();
+}
+let ENV_SKIP = " AMNI_LLM_URL AMNI_CTX_ID AMNI_STREAM_FILE AMNI_TOOL_STEPS AMNI_SYSTEM AMNI_PROVIDERS_ENABLED AMNI_WORKDIR AMNI_PLAN_POLICY AMNI_LLM_MODEL AMNI_LLM_KEY AMNI_LLM_KEY_HANDLE AMNI_BACKEND AMNI_SPINE AMNI_SPINE_MODE AMNI_BRAIN AMNI_MODE AMNI_TERM_AUTO ";
+fn own_env() byte[>..][>..] {
+	var o byte[>..][>..] = [];
+	o.push(str("AMNI_LLM_URL=", URL)); o.push(str("AMNI_TOOL_STEPS=", STEPS)); o.push(str("AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" })); o.push(str("AMNI_WORKDIR=", WS)); if SYS.len > 0 { o.push(str("AMNI_SYSTEM=", SYS)); }
+	o.push(str("AMNI_PLAN_POLICY=", if D_MODE == "plan" { str("always") } else if D_MODE == "build" { copy(PLAN_POLICY) } else { str("skip") })); o.push(str("AMNI_SPINE=", if THINK == "off" { "0" } else { "1" })); o.push(str("AMNI_SPINE_MODE=", if THINK == "off" { str("auto") } else { copy(THINK) }));
+	o.push(str("AMNI_BRAIN=", if ONCE.len > 0 { copy(ONCE) } else if BACKEND == "helium" { copy(D_BRAIN) } else { str("large") })); o.push(str("AMNI_MODE=", D_MODE)); o.push(str("AMNI_TERM_AUTO=", if D_MODE == "auto" { "1" } else { "0" }));
+	let m = active_model(); if m.len > 0 { o.push(str("AMNI_LLM_MODEL=", m)); }
+	if BACKEND == "api" && KEY_SAVED { o.push(str("AMNI_LLM_KEY_HANDLE=", API_KEY_HANDLE)); }
+	o
+}
+fn child_env() byte[>..][>..] {
+	var raw byte[>..] = []; read_file("/proc/self/environ", raw); var o byte[>..][>..] = [];
+	for kv in split(raw, 0 as! byte) { let eq = find(kv, "=", 0); if eq <= 0 || find(ENV_SKIP, str(" ", kv[..eq], " "), 0) >= 0 { continue; } o.push(str(kv)); }
+	for kv in own_env() { o.push(copy(kv)); }
+	o
+}
+fn spawn(av byte[>..][>..]&, p Proc&) bool { var ev = child_env(); if RSID.len > 0 { ev.push(str("AMNI_CTX_ID=", RSID)); ev.push(str("AMNI_STREAM_FILE=", ctx_dir(), "/", RSID, ".stream")); } proc_spawn(av, ev, p) }
+fn reaped(p Proc&, rc int&) bool { var st byte[>..] = []; st.resize(8, 0); if c_waitpid(p.pid as i32, ffi::ptr(st[..]), 1) != p.pid as i32 { return false; } rc = (le32(st, 0) >> 8) & 255; true }
+fn drain(p Proc&, out byte[>..]&) { var ln byte[>..] = []; while proc_line(p, 1, ln) { out.append(ln); out.push('\n'); } }
+fn finish(p Proc&) { c_close(p.wfd as i32); c_close(p.rfd as i32); p.pid = -1; }
+fn reset_chat() { BL.clear(); LOFF = 0; NOTE_OFF = 0; MSG_N = 0; NOTES.clear(); PLAN = Plan{}; PLAN_REV = -1; ed_set(PLE, ""); PLAN_DIRTY = false; if !here() { ERR.clear(); } FOLLOW = true; TSC = 0.0; SEL_ON = false; CHREF.clear(); PROPS.clear(); CHST = 0; SPJ_T = -10.0; DIRTY = 3; FOC = 1; }
+fn new_chat() { SID.clear(); reset_chat(); }
+fn open_session(id const byte[:]) { if SID != id { SID = str(id); reset_chat(); } }
+fn here() bool { RUNNING && RSID == SID }
+fn cap(cmd const byte[:]) byte[>..] {
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(copy(cmd));
+	var p = Proc{}; var o byte[>..] = [];
+	if !spawn(av, p) { return o; }
+	var ln byte[>..] = []; while proc_line(p, 2777, ln) { o.append(ln); o.push('\n'); }
+	o.append(p.buf[..]); p.buf.clear();
+	var rc = 0; for i in 0..277 { if reaped(p, rc) { break; } sleep_ms(10); }
+	finish(p); o
+}
+fn parts(s const byte[:]) byte[>..][>..] { var o byte[>..][>..] = []; for x in split(s, 0x1f as! byte) { o.push(str(x)); } o }
+fn job(kind int, tag const byte[:], script const byte[:], args byte[>..][>..]&) bool {
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str(script)); av.push(str("amni-ai-desktop")); for a in args { av.push(copy(a)); }
+	var j = Job{}; j.kind = kind; j.tag = str(tag); if !spawn(av, j.p) { return false; }
+	j.on = true; for k in 0..JOBS.len { if !JOBS[k].on { JOBS[k] = copy(j); return true; } }
+	JOBS.push(copy(j)); true
+}
+fn busy(kind int) bool { for j in JOBS { if j.on && j.kind == kind { return true; } } false }
+fn poll_jobs() {
+	for k in 0..JOBS.len {
+		if !JOBS[k].on { continue; }
+		drain(JOBS[k].p, JOBS[k].out); var rc = 0; if !reaped(JOBS[k].p, rc) { continue; }
+		drain(JOBS[k].p, JOBS[k].out); let rest = copy(JOBS[k].p.buf); JOBS[k].out.append(rest); JOBS[k].p.buf.clear(); finish(JOBS[k].p); JOBS[k].on = false; DIRTY = 3;
+		let o = copy(JOBS[k].out); let t = copy(JOBS[k].tag); job_done(JOBS[k].kind, t, o, rc);
+	}
+}
+let SNAP_SH = "snap() { ( flock -w 7 9 || exit 1; if [ ! -d \"$1\" ]; then git init -q --bare \"$1\" 2>/dev/null; mkdir -p \"$1/info\"; printf '%s\\n' node_modules target .venv venv __pycache__ '*.gguf' '*.safetensors' '*.iso' '*.mp4' > \"$1/info/exclude\"; fi; export GIT_DIR=\"$1\" GIT_WORK_TREE=\"$2\"; if timeout \"$3\" git -c core.hooksPath=/dev/null add -A . 2>/dev/null; then git write-tree 2>/dev/null; else rm -f \"$1/index.lock\"; fi ) 9>\"$1.lock\"; }; cd \"$1\" 2>/dev/null || exit 1; ";
+fn snap_git() byte[>..] { var h = 7; for ch in WS { h = (h * 131 + ch as int) % 1000000007777; } str(ctx_dir(), "/desk-snap-", h, ".git") }
+fn snap_able() bool { WS.len > 1 && WS != home() && WS != "/" }
+fn snap_warm() { if snap_able() && !busy(1) && !SHOT { make_dirs(ctx_dir()); var a = parts(str(WS, "\x1f", snap_git())); job(1, "", str(SNAP_SH, "snap \"$2\" \"$1\" 77 >/dev/null"), a); } }
+fn snap_collect() {
+	if !SNAP_ON { return; } SNAP_ON = false; var a = parts(str(RUN_WS, "\x1f", RUN_GIT, "\x1f", SNAP_F));
+	job(2, RSID, str(SNAP_SH, "T0=$(cat \"$3\" 2>/dev/null); rm -f \"$3\"; [ -n \"$T0\" ] || exit 0; T1=$(snap \"$2\" \"$1\" 27); [ -n \"$T1\" ] || exit 0; [ \"$T0\" = \"$T1\" ] && exit 0; echo \"$T0 $T1\"; git --git-dir=\"$2\" -c core.quotePath=false --no-pager diff --no-renames --numstat \"$T0\" \"$T1\""), a);
+}
+fn chg_open(ref const byte[:]) {
+	if CHREF == ref && CHST > 0 { return; } let sp = find(ref, " ", 0); if sp <= 0 { return; }
+	CHREF = str(ref); PROPS.clear(); CHST = 1; var a = parts(str(WS, "\x1f", snap_git(), "\x1f", ref[..sp], "\x1f", ref[sp + 1..]));
+	job(3, ref, "git --git-dir=\"$2\" -c core.quotePath=false --no-pager diff --no-renames --no-color -U3 \"$3\" \"$4\" 2>/dev/null | head -c 3000000", a);
+}
+fn chg_move(ref const byte[:], back bool, paths byte[>..][>..]&) {
+	let sp = find(ref, " ", 0); if sp <= 0 || busy(4) { return; } let t0 = str(ref[..sp]); let t1 = str(ref[sp + 1..]);
+	var whole = paths.len == 0; for b in BL { if b.kind == 7 && b.src == ref && paths.len >= b.folded { whole = true; } }
+	var a = parts(str(WS, "\x1f", snap_git(), "\x1f", if back { t0 } else { t1 }, "\x1f", if back { t1 } else { t0 })); for p in paths { a.push(copy(p)); }
+	job(4, str(if back { "undone" } else { "redone" }, "\x1f", ref, "\x1f", if whole { str("") } else { copy(paths[0]) }), "W=\"$1\"; G=\"$2\"; TO=\"$3\"; FR=\"$4\"; shift 4; g() { git --git-dir=\"$G\" --work-tree=\"$W\" -c core.hooksPath=/dev/null --literal-pathspecs \"$@\"; }; cd \"$W\" || exit 1; for p in \"$@\"; do cur=\"\"; [ -f \"$p\" ] && cur=$(g hash-object -- \"$p\" 2>/dev/null); src=$(g rev-parse -q --verify \"$FR:$p\" 2>/dev/null); dst=$(g rev-parse -q --verify \"$TO:$p\" 2>/dev/null); if [ \"$cur\" != \"$src\" ]; then echo \"skip $p\"; elif [ -n \"$dst\" ]; then mkdir -p \"$(dirname \"$p\")\"; g restore --source=\"$TO\" --worktree -- \"$p\" && echo \"ok $p\"; else rm -f -- \"$p\" && echo \"ok $p\"; fi; done", a);
+}
+fn num_of(s const byte[:]) int { let v, ok = parse_int(s); if ok { v } else { 0 } }
+fn files_text(o const byte[:]) int, int, int { var n = 0; var a = 0; var d = 0; for ln in split(o, '\n') { let p = split(ln, '\t'); if p.len >= 3 { n++; a += num_of(p[0]); d += num_of(p[1]); } } return n, a, d; }
+fn job_done(kind int, tag const byte[:], o const byte[:], rc int) {
+	if kind == 2 {
+		let nl = find(o, "\n", 0); if nl <= 0 { return; } let n, a, d = files_text(o[nl + 1..]); if n == 0 { return; }
+		var s byte[>..] = []; var k = 0; for ln in split(o[nl + 1..], '\n') { if ln.len > 0 && k < 277 { s.append(ln); s.push('\n'); k++; } }
+		note_add(tag, "files", str("{\"reason\":", json_q(trim(o[..nl])), ",\"folded\":", n, ",\"before\":", a, ",\"after\":", d, ",\"summary\":", json_q(s), "}"));
+		if PANEL_ON && PTAB == 0 && tag == SID { chg_open(trim(o[..nl])); }
+	}
+	if kind == 3 && tag == CHREF {
+		CHST = 2; PROPS.clear(); var p = 0;
+		while p >= 0 && p < o.len {
+			var z = find(o, "\ndiff --git ", p + 1); let seg = str(o[p..if z >= 0 { z } else { o.len }]); p = if z >= 0 { z + 1 } else { -1 };
+			var q = Prop{}; let gb = find(seg, "\n+++ b/", 0); let ga = find(seg, "\n--- a/", 0); let nl = find(seg, "\n", 0); let hd = str(seg[..if nl > 0 { nl } else { seg.len }]); let bp = find(hd, " b/", 0);
+			q.path = if gb >= 0 { after(seg, "\n+++ b/", '\n') } else if ga >= 0 { after(seg, "\n--- a/", '\n') } else if bp >= 0 { str(hd[bp + 3..]) } else { str("") }; if q.path.len == 0 { continue; }
+			q.st = str(if find(seg, "\nnew file mode", 0) >= 0 { "New" } else if find(seg, "\ndeleted file mode", 0) >= 0 { "Deleted" } else { "" }); diff_lines(seg, q.dl); for l in q.dl { if l.n == 1 { q.add++; } if l.n == 2 { q.del++; } }
+			q.open = PROPS.len < 3 && q.dl.len < 277; PROPS.push(copy(q));
+		}
+	}
+	if kind == 4 {
+		let t = split(tag, 0x1f as! byte); var ok = 0; var sk = 0; for ln in split(o, '\n') { if starts_with(ln, "ok ") { ok++; } if starts_with(ln, "skip ") { sk++; } }
+		if t.len == 3 && t[2].len == 0 && ok > 0 { note_add(SID, "fundo", str("{\"reason\":", json_q(t[1]), ",\"state\":", json_q(t[0]), "}")); }
+		let vb = if t[0] == "undone" { "Restored " } else { "Put back " }; toast(if ok == 0 { str("Nothing changed. ", sk, if sk == 1 { " file was edited later." } else { " files were edited later." }) } else { str(vb, ok, if ok == 1 { " file" } else { " files" }, if sk > 0 { str(". ", sk, " edited later stayed as is") } else { str("") }) }, "", "");
+		if ED_PATH.len > 0 && file_exists(ED_PATH) { let keep = copy(ED_PATH); open_file(keep); }
+	}
+	if kind == 5 { var p byte[>..] = []; for ln in split(o, '\n') { let t = trim(ln); if t.len > 0 { p = str(t); } } if rc == 0 && p.len > 0 && is_dir(p) { set_ws(p); } }
+	if kind == 6 { FIDX.clear(); for ln in split(o, '\n') { let t = if starts_with(ln, "./") { ln[2..] } else { ln[..] }; if t.len > 0 && find(t, " ", 0) < 0 { FIDX.push(str(t)); } } FIDX_WS = str(tag); }
+	if kind == 7 { probe(); mini_check(); if rc != 0 { toast("Adam did not start. Open Settings, then Advanced.", "Settings", "settings:4"); } }
+}
+fn index_files() { if FIDX_WS != WS && !busy(6) { var a = parts(WS); job(6, WS, "cd \"$1\" || exit 1; (git ls-files -co --exclude-standard 2>/dev/null || find . -maxdepth 4 -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null) | head -n 20000", a); } }
+fn set_ws(p const byte[:]) {
+	WS = str(p); var r byte[>..][>..] = []; if p != home() { r.push(str(p)); } for x in RECENT { if x != p && r.len < 7 { r.push(copy(x)); } } RECENT = copy(r); FT.clear(); FT_DIR.clear(); FIDX.clear(); FIDX_WS.clear(); cfg_save(); snap_warm(); DIRTY = 3;
+}
+fn start_adam() { if !busy(7) { var a = parts(""); job(7, "", "systemctl --user start adam-helium.socket adam-gf17-haven-serve.service 2>&1", a); EP_ST = 0; } }
+fn mini_base() byte[>..] { origin_of(getenv_or("AMNI_MINI_URL", "http://127.0.0.1:8827")) }
+fn mini_check() { MH = net::http_start("GET", str(mini_base(), "/health"), "Accept: application/json\r\n", ""); MH_ON = true; MH_T = clock(); }
+fn poll_mini() { if !MH_ON { return; } let r = net::http_pump(MH); if r == net::HTTP_PENDING && clock() - MH_T < 4.0 { return; } MH_ON = false; MH_ST = if r == net::HTTP_DONE && MH.status == 200 { 1 } else { 2 }; DIRTY = 3; }
+fn want_large() bool { BACKEND != "helium" || D_BRAIN != "mini" }
+var TERM_ON = false; var TSH = Proc{}; var TSH_ON = false; var TOUT byte[>..] = []; var TERM_WS byte[>..] = []; var RUN_WS byte[>..] = []; var RUN_GIT byte[>..] = [];
+fn term_start() {
+	if TSH_ON && TERM_WS == WS { return; }
+	if TSH_ON { c_kill(TSH.pid as i32, 15); finish(TSH); TSH_ON = false; }
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("cd \"$1\" 2>/dev/null; exec stdbuf -oL -eL bash --norc --noprofile 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS));
+	TOUT.clear(); TERM_WS = copy(WS);
+	TSH_ON = spawn(av, TSH);
+	if TSH_ON { TOUT = str("Shell started in ", tilde(WS), "\n"); } else { TOUT = str("Could not start the shell\n"); }
+}
+fn term_poll() {
+	if !TSH_ON { return; }
+	var chunk byte[>..] = []; chunk.resize(65536, 0);
+	for i in 0..17 { if !fd_ready(TSH.rfd, 0) { break; } let n = c_read(TSH.rfd as i32, ffi::ptr(chunk[..]), 65536 as uint); if n <= 0 { break; } TOUT.append(chunk[..n]); }
+	if TOUT.len > 200000 { var cut = TOUT.len - 150000; while cut < TOUT.len && TOUT[cut] != '\n' { cut++; } var rest byte[>..] = []; rest.append(TOUT[cut..]); TOUT.clear(); TOUT.append(rest); }
+}
+fn term_send() {
+	if trim(TE.b).len == 0 { return; }
+	if !TSH_ON || TERM_WS != WS { term_start(); }
+	TOUT.append(str(tilde(WS), " $ ", TE.b, "\n")); proc_write(TSH, str(TE.b, "\n")); ed_set(TE, "");
+}
+var HSNAP byte[>..] = [];
+fn start_turn(p const byte[:]) {
+	if RUNNING || HELPING || trim(p).len == 0 { return; }
+	if want_large() && !EP_ON && (EP_ST != 1 || clock() - LAST_USE > 97.0) { probe(); }
+	if SID.len == 0 { SID = str("desk-", time_ns() / 1000); reset_chat(); }
+	RSID = copy(SID); make_dirs(ctx_dir()); write_file(str(ctx_dir(), "/", RSID, ".stream"), ""); delete_file(str(ctx_dir(), "/", RSID, ".ctl"));
+	let quick = ONCE != "large" && D_BRAIN != "large" && BACKEND == "helium" && mini_fit(p) > 0; let pre = HSNAP.len > 0; SNAP_ON = pre || (!quick && D_MODE != "ask" && snap_able()); SNAP_F = if pre { copy(HSNAP) } else { str(ctx_dir(), "/.snap-", time_ns() / 1000) }; HSNAP.clear(); RUN_WS = copy(WS); RUN_GIT = snap_git();
+	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("if [ -n \"$4\" ]; then ( ", SNAP_SH, "snap \"$4\" \"$1\" 7 > \"$5\" ); fi; cd \"$1\" 2>/dev/null; exec \"$2\" chat \"$3\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS)); av.push(agent_bin()); av.push(str(p)); av.push(if SNAP_ON && !pre { copy(RUN_GIT) } else { str("") }); av.push(copy(SNAP_F));
+	if spawn(av, RUN) { RUNNING = true; T0 = clock(); STOP_T = 0.0; OUT.clear(); ERR.clear(); SBUF.clear(); SOFF = 0; FOLLOW = true; SS_T = -10.0; STEER.clear(); var tb = Block{}; tb.kind = if starts_with(p, "[") { 3 } else { 0 }; tb.text = str(p); tb.src = str("tmp"); BL.push(copy(tb)); } else { SNAP_ON = false; ERR = str("Could not start ", agent_bin()); ERR_ID = copy(RSID); }
+	ONCE.clear(); DIRTY = 3;
+}
+fn stop_turn() { if RUNNING && STOP_T == 0.0 { append_file(str(ctx_dir(), "/", RSID, ".ctl"), "stop\n"); STOP_T = clock(); } }
+fn err_tail(o const byte[:]) byte[>..] { var r byte[>..] = []; for ln in split(o, '\n') { if ln.len > 0 && !starts_with(ln, "context ") { r.append(ln); r.push('\n'); } } str(trim(cut_utf8(if r.len > 600 { r[r.len - 600..] } else { r[..] }, 600))) }
+fn poll_turn() {
+	if !RUNNING { return; }
+	drain(RUN, OUT);
+	var rd byte[>..] = []; if read_file_range(str(ctx_dir(), "/", RSID, ".stream"), SOFF, 65536, rd) && rd.len > 0 { SBUF.append(rd); SOFF += rd.len; }
+	if STOP_T > 0.0 && clock() - STOP_T > 3.0 { c_kill(RUN.pid as i32, 15); STOP_T = -1.0; }
+	var rc = 0; if !reaped(RUN, rc) { return; }
+	drain(RUN, OUT); finish(RUN); RUNNING = false; PEND_T = -10.0; LAST_S = clock() - T0; LAST_USE = clock(); SS_T = -10.0; DIRTY = 3; snap_collect(); if RSID == SID { load_ctx(); } SBUF.clear();
+	if rc != 0 && STOP_T == 0.0 { ERR = err_tail(OUT); ERR_ID = copy(RSID); if ERR.len == 0 { ERR = str("The agent exited with code ", rc); } probe(); }
+	if LIVE && LAST_S > 17.0 && !gfx::focused() { run_command(str("notify-send -a Amni-AI ", desk_shq(if rc == 0 { "Adam finished" } else { "Adam stopped with an error" }), " ", desk_shq(sess_title(RSID)), " >/dev/null 2>&1 &")); }
+	var ct byte[>..] = []; let cp = str(ctx_dir(), "/", RSID, ".ctl"); if read_file(cp, ct) { delete_file(cp); var q byte[>..] = []; for ln in split(ct, '\n') { if starts_with(ln, "redirect ") { if q.len > 0 { q.push('\n'); } q.append(ln[9..]); } } if q.len > 0 && STOP_T == 0.0 && RSID == SID { STEER.clear(); start_turn(q); } }
+	STEER.clear();
+}
+fn partial() byte[>..] { var k = SBUF.len - 1; while k >= 0 && SBUF[k] != 0x1e as! byte { k--; } if k + 1 < SBUF.len && SBUF[k + 1] == 2 { return str(""); } let s0 = SBUF[k + 1..]; let ls = find(lc(s0), "\nlesson:", 0); let s = if ls > 0 { s0[..ls] } else { s0[..] }; let a = find(s, "<tool_call>", 0); let b = find(s, "<function=", 0); let q = if a >= 0 && (b < 0 || a < b) { a } else { b }; str(if q >= 0 { s[..q] } else { s }) }
+fn helper(a byte[>..][>..]&, next const byte[:], kind int) {
+	if HELPING || RUNNING { return; }
+	let sn = kind == 1 && D_MODE != "ask" && snap_able(); HSNAP = if sn { str(ctx_dir(), "/.snap-", time_ns() / 1000) } else { str("") }; var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("if [ -n \"$2\" ]; then ( ", SNAP_SH, "snap \"$2\" \"$1\" 7 > \"$3\" ); fi; cd \"$1\" 2>/dev/null; shift 3; exec \"$@\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS)); av.push(if sn { snap_git() } else { str("") }); av.push(copy(HSNAP)); av.push(agent_bin()); for x in a { av.push(copy(x)); }
+	RSID = copy(SID); if spawn(av, HELP) { HELPING = true; HOUT.clear(); HNEXT = str(next); HKIND = kind; }
+}
+fn poll_helper() {
+	if !HELPING { return; }
+	drain(HELP, HOUT); var rc = 0; if !reaped(HELP, rc) { return; }
+	drain(HELP, HOUT); finish(HELP); HELPING = false; PEND_T = -10.0;
+	if HNEXT.len > 0 { start_turn(if HKIND == 1 { str(HNEXT, "\nOutput:\n", cut_utf8(HOUT, 3000), "\nContinue the task.") } else { copy(HNEXT) }); }
+}
+fn pick_folder() {
+	if busy(5) { return; } var a = parts(WS);
+	job(5, "", "if command -v kdialog >/dev/null 2>&1; then exec kdialog --title \"Choose a folder\" --getexistingdirectory \"$1\" 2>/dev/null; else exec zenity --file-selection --directory --title=\"Choose a folder\" --filename=\"$1/\" 2>/dev/null; fi", a);
+}
+fn open_terminal() {
+	var pre byte[>..] = []; for kv in own_env() { pre.append(desk_shq(kv)); pre.push(' '); }
+	let inner = str("t=$(command -v konsole || command -v kitty || command -v alacritty || command -v foot || command -v gnome-terminal || command -v xterm); exec env ", pre, " \"$t\" -e ", desk_shq(agent_bin()), " tui");
+	run_command(str("cd ", desk_shq(WS), " && setsid -f sh -c ", desk_shq(inner), " >/dev/null 2>&1"));
+}
+fn probe_path(i int) byte[>..] { if BACKEND == "ollama" { str("/api/tags") } else if BACKEND == "helium" { if i == 0 { str("/v1/models") } else if i == 1 { str("/props") } else { str("/health") } } else { str("/v1/models") } }
+fn probe_last() int { if BACKEND == "helium" { 2 } else { 0 } }
+fn auth_headers() byte[>..] { var hd = str("Accept: application/json\r\n"); if BACKEND == "api" { var k byte[>..] = []; if sec_get(API_KEY_HANDLE, k) && k.len > 0 { hd.append(str("Authorization: Bearer ", k, "\r\n")); } } hd }
+fn probe_start() { EP = net::http_start("GET", str(active_base(), probe_path(EP_PATH)), auth_headers(), ""); EP_ON = true; EP_T = clock(); }
+fn probe() { EP_N = 0; EP_PATH = 0; EP_ST = 0; let b = active_base(); if b.len == 0 { EP_ON = false; EP_ST = 2; EP_DONE_T = clock(); return; } probe_start(); }
+fn tags_fetch() { if origin_of(OLLAMA_URL).len == 0 { TAGS_ON = false; TAGS_ST = 2; MODELS.clear(); return; } TAGS = net::http_start("GET", str(origin_of(OLLAMA_URL), "/api/tags"), "Accept: application/json\r\n", ""); TAGS_ON = true; TAGS_T = clock(); TAGS_ST = 0; }
+fn apply_backend() { sync_url(); refresh_key_flag(); probe(); if BACKEND == "ollama" { tags_fetch(); } if BACKEND == "helium" { hm_fetch(); } }
+fn pick_backend(b const byte[:]) { if BACKEND == b { return; } BACKEND = str(b); apply_backend(); cfg_save(); }
+fn poll_tags() {
+	if !TAGS_ON { return; }
+	let r = net::http_pump(TAGS); if r == net::HTTP_PENDING && clock() - TAGS_T < 4.0 { return; }
+	TAGS_ON = false; MODELS.clear(); TAGS_ST = if r == net::HTTP_DONE && TAGS.status == 200 { 1 } else { 2 };
+	if TAGS_ST == 1 { var d = json::Doc{}; let root, e = json::parse(TAGS.body, d); if e.len != 0 { TAGS_ST = 2; return; } json::each(d, json::member(d, root, "models")) { m => let n = jstr(d, json::member(d, m, "name")); if n.len > 0 { MODELS.push(str(n)); } }; }
+}
+fn hm_fetch() {
+	if origin_of(HELIUM_URL).len == 0 { HM_ON = false; HM_ST = 2; HMODELS.clear(); return; }
+	HM = net::http_start("GET", str(origin_of(HELIUM_URL), "/v1/models"), "Accept: application/json\r\n", "");
+	HM_ON = true; HM_T = clock(); HM_ST = 0; HMODELS.clear();
+}
+fn poll_hm() {
+	if !HM_ON { return; }
+	let r = net::http_pump(HM); if r == net::HTTP_PENDING && clock() - HM_T < 4.0 { return; }
+	HM_ON = false; HMODELS.clear(); HM_ST = if r == net::HTTP_DONE && HM.status == 200 { 1 } else { 2 };
+	if HM_ST == 1 { var d = json::Doc{}; let root, e = json::parse(HM.body, d); if e.len != 0 { HM_ST = 2; return; } json::each(d, json::member(d, root, "data")) { m => let id = jstr(d, json::member(d, m, "id")); if id.len > 0 { HMODELS.push(base_name(id)); } }; if HMODELS.len == 0 { json::each(d, json::member(d, root, "models")) { m => let id = jstr(d, json::member(d, m, "name")); if id.len > 0 { HMODELS.push(base_name(id)); } }; } }
+	if HM_ST == 1 && EP_MODEL.len == 0 && HMODELS.len > 0 && BACKEND == "helium" { EP_MODEL = str(HMODELS[0]); }
+}
+fn base_name(s const byte[:]) byte[>..] { var k = s.len - 1; while k >= 0 && s[k] != '/' { k--; } let b = s[k + 1..]; if ends_with(b, ".gguf") { str(b[..b.len - 5]) } else { str(b) } }
+fn poll_probe() {
+	if !EP_ON { if EP_ST == 2 && want_large() && clock() - EP_DONE_T >= (if EP_N == 1 { 2.0 } else { 17.0 }) { EP_PATH = 0; probe_start(); } return; }
+	let r = net::http_pump(EP); if r == net::HTTP_PENDING && clock() - EP_T < 47.0 { return; }
+	let ok = r == net::HTTP_DONE && EP.status == 200;
+	if !ok && r != net::HTTP_PENDING && EP_PATH < probe_last() { EP_PATH++; probe_start(); return; }
+	EP_ON = false; EP_ST = if ok { 1 } else { 2 }; EP_DONE_T = clock(); EP_MODEL.clear(); EP_N = if ok { 0 } else { EP_N + 1 };
+	if ok { var d = json::Doc{}; let root, e = json::parse(EP.body, d); if e.len == 0 { if BACKEND == "helium" { EP_MODEL = base_name(jstr(d, json::member(d, root, "model_alias"))); } if EP_MODEL.len == 0 { let a = jstr(d, json::member(d, json::element(d, json::member(d, root, "data"), 0), "id")); EP_MODEL = base_name(if a.len > 0 { a } else { jstr(d, json::member(d, json::element(d, json::member(d, root, "models"), 0), "name")) }); } } }
+}
+fn clean(s const byte[:]) byte[>..] { var t = str(s); if starts_with(t, "[untrusted") { let n = find(t, "\n", 0); if n > 0 { t = str(t[n + 1..]); } } let z = find(t, "\n[/untrusted", 0); if z >= 0 { t = str(t[..z]); } t }
+fn after(s const byte[:], key const byte[:], stop byte) byte[>..] { let q = find(s, key, 0); if q < 0 { return str(""); } var e = q + key.len; while e < s.len && s[e] != stop && s[e] != '\n' { e++; } str(s[q + key.len..e]) }
+fn vid_slot(p const byte[:]) int {
+	for k in 0..VP.len { if VP[k] == p { return k; } }
+	var t byte[>..] = []; let pp = str(p, ".png"); var id = 0; var a f32 = 0.0;
+	if read_file(pp, t) && t.len > 24 { let lt = gfx::load_texture(pp, 0); let pw = (t[18] as int) << 8 | (t[19] as int); let ph = (t[22] as int) << 8 | (t[23] as int); if lt.id != 0 && pw > 0 && ph > 0 { id = lt.id as int; a = ph as f32 / pw as f32; } }
+	VP.push(str(p)); VT.push(id); VA.push(a); VP.len - 1
+}
+fn set_res(b Block&, ct const byte[:]) { b.res = clean(ct); b.vid = if b.tool == "video_make" && starts_with(b.res, "saved ") { vid_slot(after(b.res, "saved ", '\n')) } else { -1 }; b.st = if starts_with(b.res, "held: ") { 4 } else if contains(b.res, "needs approval") { 3 } else if starts_with(b.res, "error") || starts_with(b.res, "refused") || contains(b.res, "\n[exit ") || (b.tool == "video_make" && !starts_with(b.res, "saved ")) { 2 } else { 1 }; b.tok = after(b.res, "term confirm ", ' '); b.skill = after(b.res, "skills approve ", ' '); b.lw = 0.0; if (b.st == 4 && contains(b.res, "plan")) || (b.tool == "clarify" && b.st == 1) { b.kind = 5; } }
+fn push_block(kind int, text const byte[:]) { var b = Block{}; b.kind = kind; b.text.append(text); BL.push(copy(b)); }
+fn add_line(ln const byte[:]) {
+	var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 { return; }
+	let role = jstr(d, json::member(d, r, "role")); let ct = jstr(d, json::member(d, r, "content"));
+	if role == "tool" { let id = jstr(d, json::member(d, r, "tool_call_id")); for k in 0..BL.len { if BL[k].kind == 2 && BL[k].id == id { set_res(BL[k], ct); } } return; }
+	if role == "user" && starts_with(ct, "OBSERVATION (") { for k in 0..BL.len { if BL[k].kind == 2 && BL[k].st == 0 { set_res(BL[k], ct[find(ct, ":\n", 0) + 2..]); break; } } return; }
+	if role == "user" { push_block(if starts_with(ct, "[") { 3 } else { 0 }, ct); return; }
+	if role != "assistant" { return; }
+	let native = contains(ln, "\"tool_calls\":"); let fenced = !native && contains(ct, "```tool_call"); let tq = if native || fenced { -1 } else { find(ct, "<function=", 0) };
+	if ct.len > 0 && !fenced && tq < 0 { push_block(1, ct); }
+	json::each(d, json::member(d, r, "tool_calls")) { t => let f = json::member(d, t, "function"); var b = Block{}; b.kind = 2; b.tool.append(jstr(d, json::member(d, f, "name"))); b.args.append(jstr(d, json::member(d, f, "arguments"))); b.id.append(jstr(d, json::member(d, t, "id"))); BL.push(copy(b)); };
+	if fenced { var b = Block{}; b.kind = 2; b.tool.append(trim(after(ct, "\"name\":", ','))); let q = find(ct, "\"arguments\":", 0); let z = if q >= 0 { find(ct, "```", q) } else { -1 }; let seg = trim(ct[if q >= 0 { q + 12 } else { 0 }..if z > q { z } else { ct.len }]); b.args.append(if q >= 0 && seg.len > 1 { trim(seg[..seg.len - 1]) } else { cut_utf8(ct, 400) }); BL.push(copy(b)); }
+	if tq < 0 { return; }
+	let hq = find(ct, "<tool_call>", 0); let pre = trim(ct[..if hq >= 0 && hq < tq { hq } else { tq }]); if pre.len > 0 { push_block(1, pre); }
+	var p = tq; while p >= 0 { let z = find(ct, "</function>", p); let seg = ct[p..if z > p { z } else { ct.len }]; var b = Block{}; b.kind = 2; b.tool.append(trim(after(seg, "<function=", '>'))); b.args = tag_args(seg); BL.push(copy(b)); p = if z > p { find(ct, "<function=", z) } else { -1 }; }
+}
+fn tag_args(ct const byte[:]) byte[>..] { var o byte[>..] = []; o.push('{'); var p = find(ct, "<parameter=", 0); while p >= 0 { let g = find(ct, ">", p); let z = find(ct, "</parameter>", p); if g < 0 || z < g { break; } if o.len > 1 { o.push(','); } jq(o, ct[p + 11..g]); o.push(':'); jq(o, trim(ct[g + 1..z])); p = find(ct, "<parameter=", z); } o.push('}'); o }
+fn load_ctx() {
+	if SID.len == 0 { return; }
+	var rd byte[>..] = []; if !read_file_range(str(ctx_dir(), "/", SID, ".jsonl"), LOFF, 4194304, rd) || rd.len == 0 { load_notes(); return; }
+	let e = last_nl(rd); if e < 0 { load_notes(); return; }
+	if BL.len > 0 && BL[BL.len - 1].src == "tmp" { let _t = BL.pop(); }
+	for ln in split(rd[..e], '\n') { if ln.len > 0 { let b0 = BL.len; add_line(ln); MSG_N++; for k in b0..BL.len { BL[k].mi = MSG_N; } } }
+	LOFF += e + 1; DIRTY = 3; load_notes();
+}
+fn load_notes() {
+	if SID.len == 0 { return; }
+	var rd byte[>..] = []; if read_file_range(note_path(SID), NOTE_OFF, 4194304, rd) && rd.len > 0 {
+		let e = last_nl(rd);
+		if e >= 0 {
+			for ln in split(rd[..e], '\n') {
+				if ln.len == 0 { continue; }
+				var d = json::Doc{}; let r, er = json::parse(ln, d); if er.len != 0 { continue; }
+				var n = Note{}; n.kind = str(jstr(d, json::member(d, r, "kind"))); n.at = jint(d, json::member(d, r, "at"), 0);
+				n.before = jint(d, json::member(d, r, "before"), jint(d, json::member(d, r, "tokens"), 0)); n.after = jint(d, json::member(d, r, "after"), jint(d, json::member(d, r, "limit"), 0)); n.ckpt = jint(d, json::member(d, r, "ckpt"), 0);
+				n.folded = jint(d, json::member(d, r, "folded"), 0); n.win = jint(d, json::member(d, r, "window"), 0); n.rev = jint(d, json::member(d, r, "rev"), 0);
+				n.state = str(jstr(d, json::member(d, r, "state"))); n.reason = str(jstr(d, json::member(d, r, "reason")));
+				n.who = str(jstr(d, json::member(d, r, "who"))); n.src = str(jstr(d, json::member(d, r, "src"))); n.ms = jint(d, json::member(d, r, "ms"), -1); n.miss = jint(d, json::member(d, r, "miss"), 0) == 1;
+				n.summary = str(jstr(d, json::member(d, r, "summary")));
+				NOTES.push(copy(n));
+			}
+			NOTE_OFF += e + 1;
+		}
+	}
+	place_notes();
+	plan_sync();
+}
+fn note_block(n Note&) Block {
+	var b = Block{}; b.mi = n.at; b.kind = if n.kind == "compact" { 4 } else if n.kind == "giveup" { 6 } else if n.kind == "files" { 7 } else { 5 };
+	b.before = n.before; b.after = n.after; b.ckpt = n.ckpt; b.folded = n.folded; b.win = n.win; b.rev = n.rev; b.res = copy(n.state); b.src = copy(n.reason);
+	if n.kind == "compact" || n.kind == "files" { b.text = copy(n.summary); } else if n.kind == "giveup" { b.text = copy(n.reason); }
+	b
+}
+fn place_notes() {
+	for i in 0..NOTES.len {
+		if NOTES[i].used || NOTES[i].at > MSG_N { continue; } NOTES[i].used = true; DIRTY = 3;
+		if NOTES[i].kind == "fundo" { for k in 0..BL.len { if BL[k].kind == 7 && BL[k].src == NOTES[i].reason { BL[k].res = copy(NOTES[i].state); } } continue; }
+		if NOTES[i].kind == "brain" { var k = BL.len - 1; while k >= 0 && (BL[k].kind != 1 || BL[k].mi > NOTES[i].at) { k--; } if k >= 0 { BL[k].who = copy(NOTES[i].who); BL[k].src = copy(NOTES[i].src); BL[k].ms = NOTES[i].ms; BL[k].miss = NOTES[i].miss; } continue; }
+		if NOTES[i].kind != "compact" && NOTES[i].kind != "giveup" && NOTES[i].kind != "files" { continue; }
+		var pos = BL.len; for k in 0..BL.len { if BL[k].mi > NOTES[i].at { pos = k; break; } }
+		var nb Block[>..] = []; for k in 0..pos { nb.push(copy(BL[k])); } nb.push(note_block(NOTES[i])); for k in pos..BL.len { nb.push(copy(BL[k])); } BL = copy(nb);
+	}
+}
+fn plan_sync() {
+	var p = Plan{}; let had = plan_load(SID, p);
+	if !had { PLAN = Plan{}; PLAN_REV = -1; PLAN_DIRTY = false; return; }
+	if p.rev != PLAN_REV || p.state != PLAN.state { if !PLAN_DIRTY || p.rev != PLAN_REV { ed_set(PLE, p.text); PLB.text = copy(p.text); PLB.lw = 0.0; PLAN_DIRTY = false; } PLAN_REV = p.rev; DIRTY = 3; }
+	PLAN = copy(p);
+}
+fn clean_label(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; var sp = false; var i = 0;
+	while i < s.len {
+		let v = s[i] as int;
+		if v == 27 {
+			i += 1;
+			if i < s.len && s[i] == '[' {
+				i += 1;
+				while i < s.len { let p = s[i] as int; if p >= 0x40 && p <= 0x7e { break; } i += 1; }
+				i += 1;
+			} else if i < s.len && s[i] == ']' {
+				i += 1;
+				while i < s.len && s[i] != 7 && s[i] != 27 { i += 1; }
+				if i < s.len && s[i] == 27 { i += 1; }
+				i += 1;
+			} else if i < s.len {
+				i += 1;
+			}
+			continue;
+		}
+		if v < 32 || v == 127 { if !sp && o.len > 0 { o.push(' '); sp = true; } i += 1; continue; }
+		o.push(s[i]); if s[i] != ' ' && s[i] != '\t' { sp = false; } i += 1;
+	}
+	str(trim(o))
+}
+fn title_of(id const byte[:], p const byte[:]) byte[>..] {
+	for k in 0..TC_ID.len { if TC_ID[k] == id { return copy(TC_T[k]); } }
+	var h byte[>..] = []; read_file_range(p, 0, 8192, h); let nl = find(h, "\n", 0); if nl <= 0 { return str(""); }
+	var d = json::Doc{}; let r, e = json::parse(h[..nl], d); var t byte[>..] = []; if e.len == 0 { t.append(trim(jstr(d, json::member(d, r, "content")))); }
+	let l1 = find(t, "\n", 0); var tb byte[>..] = []; for ch in if l1 > 0 { t[..l1] } else { t[..] } { if ch != '`' && !(ch == '#' && tb.len == 0) { tb.push(ch); } } let tc = replace(replace(tb, "**", ""), "@file:", ""); let tt = str(trim(clean_label(str(cut_utf8(tc, 96)))), if tc.len > 96 { "..." } else { "" }); TC_ID.push(str(id)); TC_T.push(copy(tt)); tt
+}
+fn scan_sessions() {
+	SS_T = clock(); SS.clear(); var ls byte[>..] = []; if !list_dir(ctx_dir(), ls) { return; }
+	for n in split(ls, '\n') {
+		if !ends_with(n, ".jsonl") { continue; }
+		var s = Sess{}; s.id.append(n[..n.len - 6]); let p = str(ctx_dir(), "/", n); s.mt = file_mtime(p); s.title = title_of(s.id, p); if s.title.len == 0 { continue; }
+		var k = SS.len; SS.push(copy(s)); while k > 0 && SS[k - 1].mt < SS[k].mt { let t = copy(SS[k - 1]); SS[k - 1] = copy(SS[k]); SS[k] = copy(t); k--; }
+	}
+}
+fn desk_term_dir() byte[>..] { getenv_or("AMNI_TERM_DIR", home_path(".local/share/ami-atex/term")) }
+fn skill_pend() byte[>..] { let s = getenv_or("AMNI_SKILL_DIRS", home_path(".config/amni/skills")); let c = find(s, ":", 0); str(if c > 0 { s[..c] } else { s[..] }, "/.pending") }
+fn refresh_pending() {
+	PEND_T = clock(); PT.clear(); PC.clear(); PS.clear();
+	var t byte[>..] = []; if read_file(str(desk_term_dir(), "/pending.jsonl"), t) { for ln in split(t, '\n') { var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len == 0 { PT.push(str(jstr(d, json::member(d, r, "token")))); PC.push(str(jstr(d, json::member(d, r, "cmd")))); } } }
+	var ls byte[>..] = []; if list_dir(skill_pend(), ls) { for n in split(ls, '\n') { if ends_with(n, ".op") { PS.push(str(n[..n.len - 3])); } } }
+}
+fn pend_cmd(tok const byte[:]) int { for k in 0..PT.len { if PT[k] == tok { return k; } } -1 }
+fn has_skill(n const byte[:]) bool { for s in PS { if s == n { return true; } } false }
+fn sess_title(id const byte[:]) byte[>..] { for s in SS { if s.id == id { return copy(s.title); } } str("New chat") }
+fn save_key() {
+	let k = trim(API_TYPED);
+	if k.len == 0 { return; }
+	if sec_put(API_KEY_HANDLE, origin_of(API_URL), k) { KEY_MSG = str("API key saved to the secrets file (mode 600)."); } else { KEY_MSG = str("Could not save the API key to the secrets file."); }
+	for i in 0..API_TYPED.len { API_TYPED[i] = 0; }
+	API_TYPED.clear(); refresh_key_flag();
+}
+var MX f32 = -99.0; var MY f32 = -99.0; var MDOWN = false; var MPRESS = false; var MREL = false; var MCLK = 0; var MSHIFT = false; var WHL f32 = 0.0; var EVQ Ev[>..] = [];
+var LAYER = 0; var TOP = 0; var CLIP = ui::Rect{0.0, 0.0, 0.0, 0.0}; var COV ui::Rect[>..] = []; var COVN ui::Rect[>..] = []; var CUR = 0; var CURL = -1; var CURS uint[>..] = []; var FOC = 1; var DRAG = 0; var DOFF f32 = 0.0;
+var TIP byte[>..] = []; var TIPN byte[>..] = []; var TIPR = ui::Rect{0.0, 0.0, 0.0, 0.0}; var TIP_T = 0.0; var CPK byte[>..] = []; var CPT = -10.0; var TOAST byte[>..] = []; var TOAST_L byte[>..] = []; var TOAST_A byte[>..] = []; var TOAST_T = -99.0;
+var CE = Ed{}; var PLE = Ed{}; var TE = Ed{}; var QE = Ed{}; var FE = Ed{}; var SED Ed[>..] = []; var PLB = Block{}; var PB = Block{}; var PB_N = -1;
+var SEL_ON = false; var SA int[3] = [0, 0, 0]; var SZ int[3] = [0, 0, 0]; var TLS Tl[>..] = []; var LASTP byte[>..] = [];
+fn rr(x f32, y f32, w f32, h f32) ui::Rect { ui::rect(x, y, w, h) }
+fn cola(v int, a int) ui::Color { ui::rgba((v >> 16) & 255, (v >> 8) & 255, v & 255, a) }
+fn snp(v f32) f32 { if v <= 0.0 { v } else { ((v * ZS + 0.5) as int) as f32 / ZS } }
+fn cont(s const byte[:], i int) bool { i < s.len && (s[i] & 0xC0) == 0x80 }
+fn wch(ch byte) bool { isalpha(ch) || (ch >= '0' && ch <= '9') || ch == '_' || (ch & 0x80) != 0 }
+fn inside(r ui::Rect, x f32, y f32) bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+fn hov(r ui::Rect) bool { if LAYER < TOP || !inside(r, MX, MY) || !inside(CLIP, MX, MY) { return false; } if LAYER == 0 { for q in COV { if inside(q, MX, MY) { return false; } } } true }
+fn reg(r ui::Rect, name const byte[:]) { if r.x < CLIP.x - 1.0 || r.x + r.w > CLIP.x + CLIP.w + 1.0 || r.y < CLIP.y - 1.0 || r.y + r.h > CLIP.y + CLIP.h + 1.0 { return; } CTLS.push(Ctl{ x: r.x, y: r.y, w: r.w, h: r.h, g: LAYER, name: str(name) }); }
+fn tap(r ui::Rect, name const byte[:]) bool { reg(r, name); if !hov(r) { return false; } CUR = 11; if MPRESS { MPRESS = false; return true; } false }
+fn clip(r ui::Rect) { CLIP = r; ui::push_scissor(G, r); }
+fn unclip() { clip(rr(0.0, 0.0, WF, HF)); }
+fn box(r ui::Rect, rad f32, bg int, bd int) { if bg >= 0 { ui::fill_rect(G, r, rad, col(bg)); } if bd >= 0 { ui::stroke_rect(G, r, rad, 1.0, col(bd)); } }
+fn hline(x f32, y f32, w f32, v int) { ui::fill_rect(G, rr(x, snp(y), w, 1.0 / ZS), 0.0, col(v)); }
+fn shadow(r ui::Rect, rad f32) { for k in 0..9 { let g = (9 - k) as f32 * 2.7; ui::fill_rect(G, rr(r.x - g, r.y - g + 7.0, r.w + g * 2.0, r.h + g * 2.0), rad + g, ui::rgba(0, 0, 0, 13)); } }
+fn tw(f ui::Font, s const byte[:]) f32 { ui::text_width(f, s) }
+fn tx(x f32, y f32, h f32, s const byte[:], f ui::Font, fg int) f32 { let w = tw(f, s); if s.len > 0 { let fh = ui::font_height(f); ui::draw_text(G, rr(snp(x), snp(y + (h - fh) * 0.5), w + 9.0, fh + 2.0), s, f, none(), col(fg)); } w }
+fn tc(x f32, y f32, w f32, h f32, s const byte[:], f ui::Font, fg int) { let t = fit(s, f, w); tx(x + (w - tw(f, t)) * 0.5, y, h, t, f, fg); }
+fn tr(x f32, y f32, h f32, s const byte[:], f ui::Font, fg int) f32 { let w = tw(f, s); tx(x - w, y, h, s, f, fg); w }
+fn fit(s const byte[:], f ui::Font, w f32) byte[>..] { if ui::text_width(f, s) <= w { return str(s); } var lo = 0; var hi = s.len; while lo < hi { let m = (lo + hi + 1) / 2; if ui::text_width(f, str(s[..m], "\xe2\x80\xa6")) <= w { lo = m; } else { hi = m - 1; } } while lo > 0 && cont(s, lo) { lo--; } str(trim(s[..lo]), "\xe2\x80\xa6") }
+fn copied(k const byte[:]) bool { CPK == k && NOW - CPT < 1.4 }
+fn clip_put(k const byte[:], t const byte[:]) { if LIVE { let _c = gfx::set_clipboard(t); } CPK = str(k); CPT = NOW; DIRTY = 3; }
+fn toast(t const byte[:], label const byte[:], a const byte[:]) { TOAST = str(t); TOAST_L = str(label); TOAST_A = str(a); TOAST_T = clock(); DIRTY = 3; }
+let ICONS = "|plus:P12 5 12 19;P5 12 19 12|search:O11 11 7;P16.2 16.2 21 21|folder:Z3 6 9 6 11.5 9 21 9 21 19 3 19|file:Z6 3 14 3 19 8 19 21 6 21;P14 3 14 8 19 8|gear:O12 12 2.8;O12 12 6.7;P12 2.4 12 5.3;P12 18.7 12 21.6;P2.4 12 5.3 12;P18.7 12 21.6 12;P16.7 7.3 18.8 5.2;P7.3 7.3 5.2 5.2;P7.3 16.7 5.2 18.8;P16.7 16.7 18.8 18.8|side:R3 4 18 16 2;P9 4 9 20|term:R3 4 18 16 2;P7 9 10 12 7 15;P12.5 15 17 15|diff:P12 4 12 14;P7 9 17 9;P7 19 17 19|steps:P9 6 20 6;P9 12 20 12;P9 18 20 18;D4.5 6 1.4;D4.5 12 1.4;D4.5 18 1.4|up:P12 19 12 5;P6 11 12 5 18 11|stop:F7 7 10 10|copy:R9 9 12 12 2;P5 15 4 15 3 14 3 4 4 3 14 3 15 4 15 5|check:P5 12.5 10 17.5 19 7|x:P6 6 18 18;P18 6 6 18|down:P6 9 12 15 18 9|right:P9 6 15 12 9 18|left:P15 6 9 12 15 18|retry:A12 12 8 -40 230;P20.5 3.5 19 8 14.5 7.2|bolt:Z13 2.5 5 13.5 11 13.5 10 21.5 19 10 13 10|cpu:R6 6 12 12 2;R10 10 4 4 0;P9 2.5 9 6;P15 2.5 15 6;P9 18 9 21.5;P15 18 15 21.5;P2.5 9 6 9;P2.5 15 6 15;P18 9 21.5 9;P18 15 21.5 15|chat:Z4 5 20 5 20 17 11 17 7 21 7 17 4 17|map:Z3 6 9 4 15 6 21 4 21 18 15 20 9 18 3 20;P9 4 9 18;P15 6 15 20|hammer:P13 7 4.5 15.5;P4.5 15.5 7.5 18.5;P7.5 18.5 16 10;P11 5 18 12;P11 5 14.5 3.5;P14.5 3.5 20 9;P20 9 18 12|fast:P5 5 12 12 5 19;P12 5 19 12 12 19|archive:R3 4 18 5 1;P5 9 5 20 19 20 19 9;P10 13 14 13|undo:P8 4 4 8 8 12;P4 8 14 8 18 10 19.5 13.5 18 17 14 19 8 19|globe:O12 12 9;P3 12 21 12;B12 3 7 8 7 16 12 21;B12 3 17 8 17 16 12 21|pencil:Z4 20 5 15.5 16 4.5 19.5 8 8.5 19|eye:B2 12 6 5 18 5 22 12;B2 12 6 19 18 19 22 12;O12 12 3|spark:P12 3 13.8 10.2 21 12 13.8 13.8 12 21 10.2 13.8 3 12 10.2 10.2 12 3|clock:O12 12 9;P12 7 12 12 15.5 14|warn:Z12 3.5 21.5 20 2.5 20;P12 10 12 14;D12 17 1|play:Z7 4 19 12 7 20|link:P10 14 14 10;P8 11 5 14 5 17 7 19 10 19 13 16;P11 8 14 5 17 5 19 7 19 10 16 13|box:R4 4 16 16 3|boxon:R4 4 16 16 3;P8 12.5 11 15.5 16.5 9|expand:P14 4 20 4 20 10;P10 20 4 20 4 14;P20 4 14 10;P4 20 10 14|save:Z4 4 16 4 20 8 20 20 4 20;P8 4 8 9 15 9 15 4;P8 20 8 14 16 14 16 20|brain:O8.5 9 4.5;O15.5 9 4.5;O12 15.5 4.5|";
+fn nums(s const byte[:], o f32[>..]&) { o.clear(); var i = 0; while i < s.len { while i < s.len && s[i] == ' ' { i++; } if i >= s.len { break; } var neg = false; if s[i] == '-' { neg = true; i++; } var v f32 = 0.0; while i < s.len && s[i] >= '0' && s[i] <= '9' { v = v * 10.0 + ((s[i] - '0') as int) as f32; i++; } if i < s.len && s[i] == '.' { i++; var m f32 = 0.1; while i < s.len && s[i] >= '0' && s[i] <= '9' { v += ((s[i] - '0') as int) as f32 * m; m = m * 0.1; i++; } } o.push(if neg { 0.0 - v } else { v }); } }
+var IA = gfx::Texture{ id: 0 }; var IK byte[>..][>..] = []; var IR int[>..] = []; var IX = 0; var IY = 0; var IH = 0;
+fn sdl2(px f32, py f32, ax f32, ay f32, bx f32, by f32) f32 { let dx = bx - ax; let dy = by - ay; let q = dx * dx + dy * dy; let t = if q <= 0.0 { 0.0 } else { min(max(((px - ax) * dx + (py - ay) * dy) / q, 0.0), 1.0) }; let ex = px - ax - dx * t; let ey = py - ay - dy * t; sqrt(ex * ex + ey * ey) }
+fn forge(path const byte[:], px int, o byte[>..]&) {
+	var ln f32[>..] = []; var ci f32[>..] = []; var bx f32[>..] = []; var v f32[>..] = []; let k = px as f32 / 24.0; let hw = max(1.25, 1.8 * k) * 0.5;
+	for seg in split(path, ';') {
+		let op = seg[0]; nums(seg[1..], v); if op != 'A' { for i in 0..v.len { v[i] = v[i] * k; } }
+		if op == 'P' || op == 'Z' { var i = 0; while i + 3 < v.len { ln.push(v[i]); ln.push(v[i + 1]); ln.push(v[i + 2]); ln.push(v[i + 3]); i += 2; } if op == 'Z' { let e = v.len; ln.push(v[e - 2]); ln.push(v[e - 1]); ln.push(v[0]); ln.push(v[1]); } }
+		if op == 'O' || op == 'D' { ci.push(v[0]); ci.push(v[1]); ci.push(v[2]); ci.push(if op == 'O' { hw } else { 0.0 }); }
+		if op == 'R' || op == 'F' { bx.push(v[0] + v[2] * 0.5); bx.push(v[1] + v[3] * 0.5); bx.push(v[2] * 0.5); bx.push(v[3] * 0.5); bx.push(if op == 'R' { v[4] } else { 2.0 * k }); bx.push(if op == 'R' { hw } else { 0.0 }); }
+		if op == 'B' || op == 'A' { var ox f32 = 0.0; var oy f32 = 0.0; for i in 0..18 { let t = i as f32 / 17.0; let u = 1.0 - t; var nx f32 = 0.0; var ny f32 = 0.0; if op == 'B' { nx = u * u * u * v[0] + 3.0 * u * u * t * v[2] + 3.0 * u * t * t * v[4] + t * t * t * v[6]; ny = u * u * u * v[1] + 3.0 * u * u * t * v[3] + 3.0 * u * t * t * v[5] + t * t * t * v[7]; } else { let a = (v[3] + (v[4] - v[3]) * t) * 0.0174533; nx = (v[0] + v[2] * cos(a)) * k; ny = (v[1] + v[2] * sin(a)) * k; } if i > 0 { ln.push(ox); ln.push(oy); ln.push(nx); ln.push(ny); } ox = nx; oy = ny; } }
+	}
+	o.clear(); for y in 0..px { for x in 0..px {
+		let cx = x as f32 + 0.5; let cy = y as f32 + 0.5; var d f32 = 99.0; var i = 0;
+		while i < ln.len { d = min(d, sdl2(cx, cy, ln[i], ln[i + 1], ln[i + 2], ln[i + 3]) - hw); i += 4; } i = 0;
+		while i < ci.len { let ex = cx - ci[i]; let ey = cy - ci[i + 1]; let q = sqrt(ex * ex + ey * ey) - ci[i + 2]; d = min(d, if ci[i + 3] > 0.0 { abs(q) - ci[i + 3] } else { q }); i += 4; } i = 0;
+		while i < bx.len { let ax = abs(cx - bx[i]) - bx[i + 2] + bx[i + 4]; let ay = abs(cy - bx[i + 1]) - bx[i + 3] + bx[i + 4]; let mx = max(ax, 0.0); let my = max(ay, 0.0); let q = sqrt(mx * mx + my * my) + min(max(ax, ay), 0.0) - bx[i + 4]; d = min(d, if bx[i + 5] > 0.0 { abs(q) - bx[i + 5] } else { q }); i += 6; }
+		o.push(255); o.push(255); o.push(255); o.push((min(max(0.5 - d, 0.0), 1.0) * 255.0) as int as! byte);
+	} }
+}
+fn ico_p(key const byte[:], path const byte[:], x f32, y f32, s f32, fg int) {
+	if x + s < CLIP.x || y + s < CLIP.y || x > CLIP.x + CLIP.w || y > CLIP.y + CLIP.h { return; } let px = (s * ZS + 0.5) as int; let id = str(key, " ", px); var f = -1; for i in 0..IK.len { if IK[i] == id { f = i; break; } }
+	if f < 0 {
+		if IA.id == 0 { IA = gfx::create_texture(gfx::TextureDesc{ width: 1024, height: 1024 }); var z byte[>..] = []; z.resize(4194304, 0); let _z = gfx::update_texture(IA, z); }
+		if IX + px + 2 > 1024 { IX = 0; IY += IH; IH = 0; } if IY + px + 2 > 1024 { IK.clear(); IR.clear(); IX = 0; IY = 0; IH = 0; DIRTY = 3; } var o byte[>..] = []; forge(path, px, o); let _u = gfx::update_texture(IA, gfx::Region{ x: (IX + 1) as i32, y: (IY + 1) as i32, w: px as i32, h: px as i32 }, o);
+		f = IK.len; IK.push(copy(id)); IR.push(IX + 1); IR.push(IY + 1); IX += px + 2; IH = max(IH, px + 2);
+	}
+	ui::draw_image(G, rr(snp(x), snp(y), s, s), ui::subimage_id(IA.id, 1024, 1024, rr(IR[f * 2] as f32, IR[f * 2 + 1] as f32, px as f32, px as f32)), col(fg));
+}
+fn ico(n const byte[:], x f32, y f32, s f32, fg int) { let q = find(ICONS, str("|", n, ":"), 0); if q >= 0 { ico_p(n, ICONS[q + n.len + 2..find(ICONS, "|", q + 1)], x, y, s, fg); } }
+fn spin(x f32, y f32, s f32, fg int) { let a = ((NOW * 22.0) as int % 18) * 20; ico_p("ring", "O12 12 8.5", x, y, s, C_BORDER2); ico_p(str("arc", a), str("A12 12 8.5 ", a, " ", a + 105), x, y, s, fg); }
+fn tip(r ui::Rect, t const byte[:]) { if t.len > 0 && hov(r) { TIPN = str(t); TIPR = r; } }
+fn ibtn(ic const byte[:], x f32, y f32, s f32, t const byte[:], on bool) bool {
+	let r = rr(x, y, s, s); let hv = hov(r); let hit = tap(r, t); if hv || on { box(r, 7.0, if hv { C_HOV } else { C_PANEL2 }, -1); }
+	let z = min(s - 12.0, 17.0); ico(ic, x + (s - z) * 0.5, y + (s - z) * 0.5, z, if on { C_ASOFT } else if hv { C_TEXT } else { C_SOFT }); tip(r, t); hit
+}
+fn btnw(label const byte[:]) f32 { tw(F_SMSB, label) + 28.0 }
+fn btn(x f32, y f32, w f32, h f32, label const byte[:], kind int) bool {
+	let r = rr(x, y, w, h); let hv = hov(r); let hit = tap(r, label);
+	box(r, 8.0, if kind == 1 { if hv { C_ASOFT } else { C_ACCENT } } else if hv { C_HOV } else if kind == 2 { -1 } else { C_PANEL2 }, if kind == 0 { C_BORDER2 } else { -1 });
+	tc(x + 7.0, y, w - 14.0, h, label, F_SMSB, if kind == 1 { C_INK } else if hv { C_TEXT } else { C_SOFT }); hit
+}
+fn scroller(r ui::Rect, total f32, sc f32&, id int) {
+	let mx = max(total - r.h, 0.0); if hov(r) && WHL != 0.0 { sc -= WHL * 77.0; WHL = 0.0; }
+	if mx > 0.0 {
+		let th = max(r.h * r.h / total, 32.0); let ty = r.y + (r.h - th) * (min(max(sc, 0.0), mx) / mx); let bar = rr(r.x + r.w - 9.0, ty, 9.0, th); let hv = hov(bar) || DRAG == id;
+		if hov(bar) && MPRESS { MPRESS = false; DRAG = id; DOFF = MY - ty; } if DRAG == id && MDOWN { sc = (MY - DOFF - r.y) / max(r.h - th, 1.0) * mx; }
+		if hv || hov(r) { ui::fill_rect(G, rr(r.x + r.w - 7.0, ty + 2.0, 5.0, th - 4.0), 2.5, col(if hv { C_DIM } else { C_BORDER2 })); }
+	}
+	sc = min(max(sc, 0.0), mx);
+}
+fn ed_set(e Ed&, s const byte[:]) { e.b = str(s); e.cur = e.b.len; e.sel = e.cur; e.rev++; e.und.clear(); e.uc.clear(); e.sx = 0.0; e.sy = 0.0; e.uk = 0; }
+fn ed_mark(e Ed&, kind int) {
+	if kind == 0 || kind != e.uk || NOW - e.ut > 0.7 { e.und.push(copy(e.b)); e.uc.push(e.cur); if e.und.len > (if e.b.len > 100000 { 17 } else { 77 }) { var u byte[>..][>..] = []; var c int[>..] = []; for k in 1..e.und.len { u.push(copy(e.und[k])); c.push(e.uc[k]); } e.und = copy(u); e.uc = copy(c); } }
+	e.uk = kind; e.ut = NOW;
+}
+fn ed_put(e Ed&, s const byte[:], kind int) { ed_mark(e, kind); let a = min(e.cur, e.sel); let z = max(e.cur, e.sel); var o byte[>..] = []; o.append(e.b[..a]); o.append(s); o.append(e.b[z..]); e.b = copy(o); e.cur = a + s.len; e.sel = e.cur; e.rev++; e.gx = -1.0; }
+fn ed_step(b const byte[:], i int, dir int, word bool) int {
+	var k = i;
+	if dir < 0 { if word { while k > 0 && !wch(b[k - 1]) { k--; } while k > 0 && wch(b[k - 1]) { k--; } } else if k > 0 { k--; while k > 0 && cont(b, k) { k--; } } return k; }
+	if word { while k < b.len && !wch(b[k]) { k++; } while k < b.len && wch(b[k]) { k++; } } else if k < b.len { k++; while cont(b, k) { k++; } } k
+}
+fn ed_show(e Ed&, a int, z int) byte[>..] { if !e.mask { return str(e.b[a..z]); } var o byte[>..] = []; for i in a..z { if !cont(e.b, i) { o.append("\xe2\x80\xa2"); } } o }
+fn ed_wrap(e Ed&, f ui::Font, w f32) {
+	if e.lrev == e.rev && e.lw == w { return; } e.lrev = e.rev; e.lw = w; e.ls.clear(); e.le.clear(); var i = 0;
+	while i <= e.b.len {
+		var j = i; while j < e.b.len && e.b[j] != '\n' { j++; } var s = i;
+		if w > 0.0 {
+			var k = i; var x f32 = 0.0;
+			while k < j {
+				var g = k; while g < j && e.b[g] != ' ' { g++; } let ew = tw(f, e.b[k..g]); var q = g; while q < j && e.b[q] == ' ' { q++; }
+				if x > 0.0 && x + ew > w { e.ls.push(s); e.le.push(k); s = k; x = 0.0; }
+				if x == 0.0 && ew > w { var n = min(g - k, (w / 2.0) as int + 1); while n > 1 && (cont(e.b, k + n) || tw(f, e.b[k..k + n]) > w) { n--; } e.ls.push(s); e.le.push(k + n); s = k + n; k = s; continue; }
+				x += tw(f, e.b[k..q]); k = q;
+			}
+		}
+		e.ls.push(s); e.le.push(j); i = j + 1;
+	}
+}
+fn ed_row(e Ed&, off int) int { var lo = 0; var hi = e.ls.len - 1; while lo < hi { let m = (lo + hi + 1) / 2; if e.ls[m] <= off { lo = m; } else { hi = m - 1; } } lo }
+fn ed_at(e Ed&, f ui::Font, row int, x f32) int {
+	let r = min(max(row, 0), e.ls.len - 1); let a = e.ls[r]; let z = e.le[r]; if x <= 0.0 { return a; } var lo = a; var hi = z;
+	while lo < hi { let m = (lo + hi + 1) / 2; if tw(f, ed_show(e, a, m)) <= x { lo = m; } else { hi = m - 1; } } while lo > a && cont(e.b, lo) { lo--; }
+	if lo < z { let n = ed_step(e.b, lo, 1, false); if tw(f, ed_show(e, a, n)) - x < x - tw(f, ed_show(e, a, lo)) { lo = n; } } min(lo, z)
+}
+fn ed_paste(e Ed&, multi bool) { if !LIVE { return; } let t = gfx::clipboard(); var o byte[>..] = []; for ch in t { if ch == '\r' { continue; } o.push(if ch == '\n' && !multi { ' ' } else { ch }); } if o.len > 0 { ed_put(e, o, 0); } }
+fn ed_keys(e Ed&, f ui::Font, mode int, page int) int {
+	var fl = 0;
+	for i in 0..EVQ.len {
+		if EVQ[i].u { continue; }
+		if EVQ[i].k == 2 { let t = copy(EVQ[i].t); ed_put(e, t, 1); EVQ[i].u = true; fl = fl | 2; continue; }
+		let s = EVQ[i].sc; let k = EVQ[i].kc; let sh = (EVQ[i].m & 1) != 0; let ct = (EVQ[i].m & 2) != 0; let a = min(e.cur, e.sel); let z = max(e.cur, e.sel); let row = ed_row(e, e.cur); var u = true; var mv = -1;
+		if s == 40 || s == 88 { if mode == 2 || (mode == 1 && sh) { ed_put(e, "\n", 0); fl = fl | 2; } else { fl = fl | 1; } }
+		else if s == 42 { if a == z { e.sel = ed_step(e.b, e.cur, -1, ct); } if e.sel != e.cur { ed_put(e, "", 2); fl = fl | 2; } }
+		else if s == 76 { if a == z { e.sel = ed_step(e.b, e.cur, 1, ct); } if e.sel != e.cur { ed_put(e, "", 2); fl = fl | 2; } }
+		else if s == 80 { mv = if a != z && !sh { a } else { ed_step(e.b, e.cur, -1, ct) }; e.gx = -1.0; }
+		else if s == 79 { mv = if a != z && !sh { z } else { ed_step(e.b, e.cur, 1, ct) }; e.gx = -1.0; }
+		else if s == 74 { mv = if ct { 0 } else { e.ls[row] }; e.gx = -1.0; }
+		else if s == 77 { mv = if ct { e.b.len } else { e.le[row] }; e.gx = -1.0; }
+		else if s == 82 || s == 81 || s == 75 || s == 78 {
+			let d = if s == 82 { -1 } else if s == 81 { 1 } else if s == 75 { 0 - page } else { page }; if mode == 0 { u = false; }
+			else if row + d < 0 { if s == 82 && row == 0 { fl = fl | 4; } mv = 0; } else if row + d >= e.ls.len { mv = e.b.len; } else { if e.gx < 0.0 { e.gx = tw(f, ed_show(e, e.ls[row], e.cur)); } mv = ed_at(e, f, row + d, e.gx); if row + d + 1 < e.ls.len && mv == e.ls[row + d + 1] && mv > e.ls[row + d] { mv = ed_step(e.b, mv, -1, false); } }
+		}
+		else if s == 43 && mode == 2 && !sh { ed_put(e, "    ", 0); fl = fl | 2; }
+		else if ct && k == 'a' { e.sel = 0; e.cur = e.b.len; }
+		else if ct && (k == 'c' || k == 'x') { if a != z && !e.mask { clip_put("", e.b[a..z]); if k == 'x' { ed_put(e, "", 0); fl = fl | 2; } } else { u = false; } }
+		else if ct && k == 'v' { ed_paste(e, mode > 0); fl = fl | 2; }
+		else if ct && k == 'z' { if e.und.len > 0 { let n = e.und.len - 1; e.b = copy(e.und[n]); e.cur = min(e.uc[n], e.b.len); e.sel = e.cur; let _u = e.und.pop(); let _c = e.uc.pop(); e.rev++; e.uk = 0; fl = fl | 2; } }
+		else { u = false; }
+		if mv >= 0 { e.cur = mv; if !sh { e.sel = mv; } e.ut = NOW; }
+		if u { EVQ[i].u = true; e.ut = NOW; ed_wrap(e, f, e.lw); }
+	}
+	fl
+}
+fn ed_ui(e Ed&, r ui::Rect, f ui::Font, lhh f32, id int, mode int, wrap bool, hint const byte[:]) int {
+	let ww f32 = if mode > 0 && wrap { r.w - 2.0 } else { 0.0 }; ed_wrap(e, f, ww); var fl = 0; let area = rr(r.x - 7.0, r.y - 5.0, r.w + 14.0, r.h + 10.0); let hv = hov(area); reg(area, str("edit ", hint)); if hv { CUR = 1; }
+	let old = CLIP; let tot = e.ls.len as f32 * lhh; if mode > 0 { let bar = rr(area.x, r.y, area.w, r.h); if tot > r.h + 1.0 { scroller(bar, tot, e.sy, 900 + id); } else { e.sy = 0.0; } }
+	if (hv && MPRESS) || (DRAG == id && MDOWN) {
+		let row = if mode == 0 { 0 } else { ((MY - r.y + e.sy) / lhh) as int }; let p = ed_at(e, f, row, MX - r.x + e.sx);
+		if MPRESS { MPRESS = false; FOC = id; e.gx = -1.0; e.ut = NOW; if MCLK == 2 { e.sel = p; while e.sel > 0 && wch(e.b[e.sel - 1]) { e.sel--; } e.cur = p; while e.cur < e.b.len && wch(e.b[e.cur]) { e.cur++; } } else if MCLK >= 3 { let q = ed_row(e, p); e.sel = e.ls[q]; e.cur = e.le[q]; } else { e.cur = p; if !MSHIFT { e.sel = p; } DRAG = id; } } else { e.cur = p; }
+	}
+	let on = FOC == id && LAYER >= TOP; if on { fl = ed_keys(e, f, mode, max((r.h / lhh) as int - 1, 1)); ed_wrap(e, f, ww); }
+	let cr = ed_row(e, e.cur); let cxx = tw(f, ed_show(e, e.ls[cr], e.cur)); let key = e.cur * 31 + e.rev;
+	if key != e.seen { e.seen = key; if mode > 0 { let cy = cr as f32 * lhh; if cy < e.sy { e.sy = cy; } if cy + lhh > e.sy + r.h { e.sy = cy + lhh - r.h; } } if ww == 0.0 { if cxx < e.sx { e.sx = max(cxx - 40.0, 0.0); } if cxx > e.sx + r.w - 4.0 { e.sx = cxx - r.w + 40.0; } } }
+	let vr = rr(max(r.x - 2.0, old.x), max(r.y - 1.0, old.y), min(r.w + 4.0, old.x + old.w - r.x + 2.0), min(r.y + r.h + 1.0, old.y + old.h) - max(r.y - 1.0, old.y)); clip(vr);
+	let a = min(e.cur, e.sel); let z = max(e.cur, e.sel); let r0 = max((e.sy / lhh) as int, 0); let oy = if mode == 0 { r.y + (r.h - lhh) * 0.5 } else { r.y - e.sy };
+	if e.b.len == 0 { tx(r.x, oy, lhh, fit(hint, f, r.w), f, C_DIM); }
+	for k in r0..min(r0 + (r.h / lhh) as int + 2, e.ls.len) {
+		let y = oy + k as f32 * lhh; let s0 = e.ls[k]; let s1 = e.le[k];
+		if a < z && a <= s1 && z >= s0 { let x0 = tw(f, ed_show(e, s0, max(a, s0))); let x1 = tw(f, ed_show(e, s0, min(z, s1))) + (if z > s1 { 5.0 } else { 0.0 }); ui::fill_rect(G, rr(r.x + x0 - e.sx, y, x1 - x0, lhh), 2.0, col(C_SEL)); }
+		if s1 > s0 { let t = ed_show(e, s0, min(s1, s0 + 4000)); if e.lang.len > 0 { var st byte[>..] = []; hl(t, e.lang, st); seg(t, st, r.x - e.sx, y, lhh, f, C_TEXT, -1, -1); } else { tx(r.x - e.sx, y, lhh, t, f, C_TEXT); } }
+	}
+	if on && (SHOT || ((NOW - e.ut) * 1.9) as int % 2 == 0) { let y = oy + (if mode == 0 { 0.0 } else { cr as f32 * lhh }); ui::fill_rect(G, rr(snp(r.x + cxx - e.sx) - 1.0, y + 3.0, 2.0, lhh - 5.0), 1.0, col(C_ASOFT)); if LIVE { let _i = gfx::set_ime_area(((r.x + cxx) * ZS) as int, (y * ZS) as int, 2, (lhh * ZS) as int); let im = gfx::ime_text(); if im.len > 0 { box(rr(r.x + cxx, y, tw(f, im) + 4.0, lhh), 0.0, C_PANEL2, -1); tx(r.x + cxx + 2.0, y, lhh, im, f, C_ASOFT); } } }
+	clip(old); fl
+}
+fn sfont(st int, f ui::Font) ui::Font { if st == 1 { F_SEMI } else if st == 2 { F_MONO } else { f } }
+fn scol(st int, fg int) int { if st >= 16 || st == 3 { C_ASOFT } else if st == 2 { C_TEXT } else if st == 4 { C_ASOFT } else if st == 5 { C_STR } else if st == 6 || st == 8 { C_DIM } else if st == 7 { C_GOLD } else if st == 9 { C_ADD } else if st == 10 { C_ERR } else { fg } }
+fn stw(t const byte[:], s const byte[:], a int, z int, f ui::Font) f32 {
+	if z <= a { return 0.0; } if s.len < z { return ui::text_width(f, t[a..z]); } var w f32 = 0.0; var i = a;
+	while i < z { var j = i + 1; while j < z && s[j] == s[i] { j++; } w += ui::text_width(sfont(s[i] as int, f), t[i..j]) + (if s[i] == 2 { 9.0 } else { 0.0 }); i = j; } w
+}
+fn seg(t const byte[:], s const byte[:], x f32, y f32, h f32, f ui::Font, fg int, bi int, li int) {
+	if s.len < t.len { tx(x, y, h, t, f, fg); return; } var i = 0; var xx = x;
+	while i < t.len {
+		var j = i + 1; while j < t.len && s[j] == s[i] { j++; } let st = s[i] as int; let ff = sfont(st, f); let w = tw(ff, t[i..j]);
+		let cp f32 = if st == 2 { 4.5 } else { 0.0 }; if st == 2 { ui::fill_rect(G, rr(xx, y + 2.0, w + 9.0, h - 4.0), 4.0, col(C_PANEL2)); }
+		tx(xx + cp, y, h, t[i..j], ff, scol(st, fg));
+		if st >= 16 { let r = rr(xx, y, w, h); hline(xx, y + h - 4.0, w, C_BORDER2); if bi >= 0 && bi < BL.len && st - 16 < BL[bi].links.len && hov(r) { CUR = 11; TIPN = str(BL[bi].links[st - 16]); TIPR = r; if MPRESS { MPRESS = false; act(str("go:", BL[bi].links[st - 16])); } } }
+		xx += w + cp * 2.0; i = j;
+	}
+}
+fn open_link(u const byte[:]) { let v = str(u); if starts_with(v, "http://") || starts_with(v, "https://") { run_command(str("setsid -f xdg-open ", desk_shq(v), " >/dev/null 2>&1")); } else { let p = if starts_with(v, "/") { copy(v) } else { joinp(WS, v) }; if file_exists(p) { show_file(p); } } }
+fn sub(s const byte[:], a int, z int) byte[>..] { if s.len < z { str("") } else { str(s[a..z]) } }
+fn put_line(t const byte[:], s const byte[:], a int, z int, proto Line&, out Line[>..]&, first bool) {
+	var e = z; while e > a && t[e - 1] == ' ' && proto.k != 2 { e--; } var l = copy(proto); l.t = str(t[a..e]); l.s = sub(s, a, e); l.j = !first; if !first { l.mk.clear(); } out.push(copy(l));
+}
+fn wrap_st(t const byte[:], s const byte[:], f ui::Font, w f32, proto Line&, out Line[>..]&) {
+	var a = 0; var i = 0; var x f32 = 0.0; var first = true;
+	while i < t.len {
+		var e = i; while e < t.len && t[e] != ' ' { e++; } var q = e; while q < t.len && t[q] == ' ' { q++; } let ww = stw(t, s, i, e, f);
+		if x > 0.0 && x + ww > w { put_line(t, s, a, i, proto, out, first); first = false; a = i; x = 0.0; }
+		if x == 0.0 && ww > w { var n = min(e - i, (w / 2.0) as int + 1); while n > 1 && (cont(t, i + n) || stw(t, s, i, i + n, f) > w) { n--; } put_line(t, s, a, i + n, proto, out, first); first = false; a = i + n; i = a; continue; }
+		x += stw(t, s, i, q, f); i = q;
+	}
+	if a < t.len || first { put_line(t, s, a, t.len, proto, out, first); }
+}
+fn wrap_mono(s const byte[:], w f32, out Line[>..]&) { var p = Line{}; p.k = 2; wrap_st(s, "", F_MONO, w, p, out); }
+let KWS = " fn func function def class struct enum impl trait interface type let var const val mut pub static final async await return if else elif then fi for while loop do done in of match switch case break continue import from use include require package module export default extern new delete try catch except finally raise throw throws with as is not and or true false null nil None True False self this super void int float double char bool string str byte long unsigned signed auto template typename namespace using public private protected virtual override yield lambda pass global select where insert update into values create table order by group join left right on limit echo exit local set ";
+fn hl(t const byte[:], lang const byte[:], st byte[>..]&) {
+	st.clear(); st.resize(t.len, 0); if t.len == 0 || lang.len == 0 || find(" text txt md markdown output log csv plain ", str(" ", lang, " "), 0) >= 0 { return; }
+	if lang == "diff" || lang == "patch" { let v = if t[0] == '+' { 9 } else if t[0] == '-' { 10 } else if t[0] == '@' { 6 } else { 0 }; for i in 0..t.len { st[i] = v as! byte; } return; }
+	let hash = find(" py python sh bash zsh shell toml yaml yml rb ruby r make makefile dockerfile nix ini conf cfg perl pl ", str(" ", lang, " "), 0) >= 0; let dash = find(" sql lua haskell hs ", str(" ", lang, " "), 0) >= 0; var i = 0;
+	while i < t.len {
+		let ch = t[i]; var j = i + 1; var v = 0;
+		if (hash && ch == '#') || (!hash && ch == '/' && j < t.len && (t[j] == '/' || t[j] == '*')) || (dash && ch == '-' && j < t.len && t[j] == '-') { j = t.len; v = 6; }
+		else if ch == '"' || ch == '`' || (ch == '\'' && find(t, "'", j) > 0) { while j < t.len && t[j] != ch { j += if t[j] == '\\' { 2 } else { 1 }; } j = min(j + 1, t.len); v = 5; }
+		else if ch >= '0' && ch <= '9' { while j < t.len && (wch(t[j]) || t[j] == '.') { j++; } v = 7; }
+		else if wch(ch) { while j < t.len && wch(t[j]) { j++; } if j - i > 1 && j - i < 12 && find(KWS, str(" ", t[i..j], " "), 0) >= 0 { v = 4; } }
+		if v > 0 { for k in i..j { st[k] = v as! byte; } } i = j;
+	}
+}
+fn tame(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < s.len {
+		let v = s[i] as int; if v < 0x80 { if v >= 32 || v == 10 { o.push(s[i]); } else if v == 9 { o.append("    "); } i++; continue; }
+		let n = if v >= 0xF0 { 4 } else if v >= 0xE0 { 3 } else { 2 }; if i + n > s.len { break; } let g = str(s[i..i + n]); i += n;
+		if g == "\xe2\x9c\x85" { o.append("\xe2\x9c\x93"); } else if g == "\xe2\x9d\x8c" { o.append("\xe2\x9c\x97"); } else if n == 4 || g == "\xef\xb8\x8f" || g == "\xe2\x80\x8d" || g == "\xe2\x80\x8b" { if o.len > 0 && o[o.len - 1] == ' ' && (i >= s.len || find(" .,;:!?)\n", s[i..i + 1], 0) >= 0) { let _p = o.pop(); } } else if g == "\xe2\x80\x91" { o.push('-'); } else if g == "\xe2\x80\xaf" || g == "\xc2\xa0" { o.push(' '); } else { o.append(g); }
+	}
+	o
+}
+fn put_st(t byte[>..]&, st byte[>..]&, s const byte[:], v int) { t.append(s); for i in 0..s.len { st.push(v as! byte); } }
+fn inl(s const byte[:], t byte[>..]&, st byte[>..]&, links byte[>..][>..]&) {
+	t.clear(); st.clear(); var i = 0; var bold = false; var strike = false; var em = 0 as! byte;
+	while i < s.len {
+		let ch = s[i]; let cur = if strike { 8 } else if bold { 1 } else { 0 }; let nx = if i + 1 < s.len { s[i + 1] } else { ' ' };
+		if ch == '\\' && find("\\`*_{}[]()#+-.!|~<>", s[min(i + 1, s.len)..min(i + 2, s.len)], 0) >= 0 && i + 1 < s.len { put_st(t, st, s[i + 1..i + 2], cur); i += 2; continue; }
+		if ch == '`' { var n = 1; while i + n < s.len && s[i + n] == '`' { n++; } let z = find(s, s[i..i + n], i + n); if z > 0 { put_st(t, st, trim(s[i + n..z]), 2); i = z + n; continue; } }
+		if (ch == '*' || ch == '_') && nx == ch && (bold || find(s, s[i..i + 2], i + 2) > 0) { bold = !bold; i += 2; continue; }
+		if ch == '~' && nx == '~' { strike = !strike; i += 2; continue; }
+		if (ch == '*' || ch == '_') && em == ch && i > 0 && s[i - 1] != ' ' && (ch == '*' || !wch(nx)) { em = 0 as! byte; i++; continue; }
+		if (ch == '*' || ch == '_') && em == 0 && nx != ' ' && (i == 0 || !wch(s[i - 1])) && find(s, s[i..i + 1], i + 2) > 0 { em = ch; i++; continue; }
+		if ch == '[' || (ch == '!' && nx == '[') { let b = if ch == '!' { i + 1 } else { i }; let rb = find(s, "](", b); if rb > 0 && find(s[b + 1..rb], "[", 0) < 0 { let rp = find(s, ")", rb); if rp > 0 { links.push(str(s[rb + 2..rp])); var lt byte[>..] = []; for c in s[b + 1..rb] { if c != '`' && c != '*' { lt.push(c); } } put_st(t, st, lt, min(15 + links.len, 250)); i = rp + 1; continue; } } }
+		if ch == 'h' && (starts_with(s[i..], "http://") || starts_with(s[i..], "https://")) { var j = i; while j < s.len && s[j] != ' ' && s[j] != ')' && s[j] != '>' && s[j] != '"' && s[j] != '|' { j++; } while j > i && (s[j - 1] == '.' || s[j - 1] == ',' || s[j - 1] == ';' || s[j - 1] == ':' || s[j - 1] == '*') { j--; } links.push(str(s[i..j])); put_st(t, st, s[i..j], min(15 + links.len, 250)); i = j; continue; }
+		put_st(t, st, s[i..i + 1], cur); i++;
+	}
+}
+fn cells(s const byte[:]) byte[>..][>..] { var t = str(trim(s)); if t.len > 0 && t[0] == '|' { t = str(t[1..]); } if t.len > 0 && t[t.len - 1] == '|' { t = str(t[..t.len - 1]); } var o byte[>..][>..] = []; for x in split(t, '|') { o.push(str(trim(x))); } o }
+fn table(rows byte[>..][>..]&, w f32, b Block&) {
+	var cw f32[>..] = []; var tt byte[>..] = []; var ss byte[>..] = [];
+	for i in 0..rows.len { if i == 1 { continue; } let c = cells(rows[i]); for k in 0..c.len { inl(c[k], tt, ss, b.links); let m = stw(tt, ss, 0, tt.len, if i == 0 { F_SEMI } else { F_BODY }) + (if contains(c[k], "`") { 14.0 } else { 0.0 }); if k >= cw.len { cw.push(m); } else { cw[k] = max(cw[k], m); } } }
+	if cw.len == 0 { return; } let avail = w - 20.0 * cw.len as f32; var tot f32 = 0.0; for m in cw { tot += m; } var gd = 0;
+	while tot > avail && gd < 400 { var bi = 0; for k in 0..cw.len { if cw[k] > cw[bi] { bi = k; } } cw[bi] = cw[bi] * 0.93; tot = 0.0; for m in cw { tot += m; } gd++; }
+	for i in 0..rows.len {
+		if i == 1 { continue; } let c = cells(rows[i]); var cl Line[>..][>..] = []; var mx = 1;
+		for k in 0..cw.len { var o Line[>..] = []; if k < c.len { inl(c[k], tt, ss, b.links); } else { tt.clear(); ss.clear(); } var p = Line{}; wrap_st(tt, ss, if i == 0 { F_SEMI } else { F_BODY }, cw[k] + 1.0, p, o); mx = max(mx, o.len); cl.push(copy(o)); }
+		for q in 0..mx { var l = Line{}; l.k = 7; l.n = if i == 0 { 1 } else { 0 }; l.b = q == mx - 1; l.j = q > 0; var x f32 = 0.0; for k in 0..cw.len { if k > 0 { l.t.push(0x1f as! byte); l.s.push(0x1f as! byte); } if q < cl[k].len { l.t.append(cl[k][q].t); l.s.append(cl[k][q].s); } l.c.push(x); x += cw[k] + 20.0; } b.lines.push(copy(l)); }
+	}
+}
+fn gapl(b Block&) { if b.lines.len > 0 && b.lines[b.lines.len - 1].k != 8 { var l = Line{}; l.k = 8; b.lines.push(copy(l)); } }
+fn rich(b Block&, w f32) {
+	b.lines.clear(); b.codes.clear(); b.links.clear(); let src = tame(b.text); let ls = split(src, '\n'); var i = 0; var code = false; var lang byte[>..] = []; var cb byte[>..] = []; var cn = 0; var tt byte[>..] = []; var ss byte[>..] = []; var lx f32 = 0.0;
+	while i < ls.len {
+		let raw = str(ls[i]); let t = str(trim(raw)); i++;
+		if starts_with(t, "```") || starts_with(t, "~~~") {
+			var l = Line{}; if !code { code = true; lang = lc(trim(t[3..])); let sp = find(lang, " ", 0); if sp > 0 { lang = str(lang[..sp]); } cb.clear(); cn = 0; gapl(b); l.k = 3; l.n = b.codes.len; l.t = copy(lang); b.lines.push(copy(l)); } else { code = false; b.codes.push(copy(cb)); l.k = 4; b.lines.push(copy(l)); gapl(b); } continue;
+		}
+		if code { if cn > 0 { cb.push('\n'); } cn++; cb.append(raw); hl(raw, lang, ss); var p = Line{}; p.k = 2; p.x = 14.0; wrap_st(raw, ss, F_MONO, w - 28.0, p, b.lines); continue; }
+		if t.len == 0 { gapl(b); continue; }
+		if t.len >= 3 && (starts_with(t, "---") || starts_with(t, "***") || starts_with(t, "___")) && find(t, " ", 0) < 0 && t[t.len - 1] == t[0] { var l = Line{}; l.k = 6; b.lines.push(copy(l)); continue; }
+		if t[0] == '|' && i < ls.len && starts_with(trim(ls[i]), "|") && find(ls[i], "--", 0) >= 0 { var rows byte[>..][>..] = []; rows.push(copy(t)); while i < ls.len && starts_with(trim(ls[i]), "|") { rows.push(str(trim(ls[i]))); i++; } gapl(b); table(rows, w, b); gapl(b); continue; }
+		var lead = 0; while lead < raw.len && raw[lead] == ' ' { lead++; } var p = Line{}; var body = copy(t); var hn = 0; while hn < t.len && t[hn] == '#' { hn++; } var dn = 0; while dn < t.len && t[dn] >= '0' && t[dn] <= '9' { dn++; }
+		if hn > 0 && hn < 7 && hn < t.len && t[hn] == ' ' { p.k = 1; p.n = hn; body = str(trim(t[hn..])); gapl(b); lx = 0.0; }
+		else if starts_with(t, "> ") || t == ">" { p.k = 5; p.x = 16.0; body = str(trim(t[1..])); }
+		else if starts_with(t, "- ") || starts_with(t, "* ") || starts_with(t, "+ ") || starts_with(t, "\xe2\x80\xa2 ") { body = str(trim(t[if t[0] == '-' || t[0] == '*' || t[0] == '+' { 1 } else { 3 }..])); p.x = min(lead / 2, 5) as f32 * 18.0 + 20.0; lx = p.x; p.mk = str("\xe2\x80\xa2"); if starts_with(body, "[ ] ") { p.mk = str("box"); body = str(body[4..]); } else if starts_with(body, "[x] ") || starts_with(body, "[X] ") { p.mk = str("boxon"); body = str(body[4..]); } }
+		else if dn > 0 && dn < 4 && dn + 1 < t.len && (t[dn] == '.' || t[dn] == ')') && t[dn + 1] == ' ' { p.mk = str(t[..dn + 1]); p.x = min(lead / 2, 5) as f32 * 18.0 + 25.0; lx = p.x; body = str(trim(t[dn + 1..])); }
+		else if lead >= 2 && lx > 0.0 { p.x = lx; } else { lx = 0.0; }
+		inl(body, tt, ss, b.links); if p.k == 1 { for q in 0..ss.len { if ss[q] == 1 { ss[q] = 0; } } }
+		wrap_st(tt, ss, lfont(p), w - p.x, p, b.lines);
+	}
+	if code { b.codes.push(copy(cb)); var l = Line{}; l.k = 4; b.lines.push(copy(l)); }
+	while b.lines.len > 0 && b.lines[b.lines.len - 1].k == 8 { let _l = b.lines.pop(); }
+}
+fn lnh(l Line&) f32 { if l.k == 1 { if l.n <= 2 { 34.0 } else { 28.0 } } else if l.k == 2 || l.k == 9 { 20.0 } else if l.k == 3 { 36.0 } else if l.k == 4 || l.k == 8 { 10.0 } else if l.k == 7 { if l.b { 32.0 } else { 23.0 } } else { 23.0 } }
+fn lfont(l Line&) ui::Font { if l.k == 1 { if l.n <= 2 { F_H } else { F_SEMI } } else if l.k == 2 || l.k == 9 { F_MONO } else { F_BODY } }
+fn lines_h(ls Line[>..]&) f32 { var h f32 = 0.0; for i in 0..ls.len { h += lnh(ls[i]); } h }
+fn pcmp(a int[3]&, b int, l int, o int) int { if a[0] != b { a[0] - b } else if a[1] != l { a[1] - l } else { a[2] - o } }
+fn span_of(bi int, li int, n int) int, int {
+	if !SEL_ON || bi < 0 { return 0, 0; } var lo = SA; var hi = SZ; if pcmp(lo, hi[0], hi[1], hi[2]) > 0 { lo = SZ; hi = SA; }
+	if pcmp(lo, bi, li, n) > 0 || pcmp(hi, bi, li, 0) < 0 { return 0, 0; }
+	let a = if lo[0] == bi && lo[1] == li { min(lo[2], n) } else { 0 }; let z = if hi[0] == bi && hi[1] == li { min(hi[2], n) } else { n }; return a, z;
+}
+fn sel_text() byte[>..] {
+	var o byte[>..] = []; let b0 = min(SA[0], SZ[0]); let b1 = max(SA[0], SZ[0]);
+	for b in b0..b1 + 1 { if b < 0 || b >= BL.len || BL[b].kind > 1 { continue; } for l in 0..BL[b].lines.len { let n = BL[b].lines[l].t.len; let a, z = span_of(b, l, n); let k = BL[b].lines[l].k; if a == z && (n > 0 || o.len == 0) { continue; } if o.len > 0 { o.append(if BL[b].lines[l].j { " " } else { "\n" }); } if a == 0 && BL[b].lines[l].mk.len > 0 { o.append(str(if BL[b].lines[l].mk == "\xe2\x80\xa2" { str("-") } else { copy(BL[b].lines[l].mk) }, " ")); } for ch in BL[b].lines[l].t[a..z] { o.push(if k == 7 && ch as int == 31 { '\t' } else { ch }); } } if b < b1 && o.len > 0 { o.push('\n'); } } o
+}
+fn draw_rich(b Block&, x f32, y f32, w f32, bi int, fg int) {
+	var yy = y;
+	for li in 0..b.lines.len {
+		let k = b.lines[li].k; let h = lnh(b.lines[li]); let lx = x + b.lines[li].x; let on = yy + h > CLIP.y && yy < CLIP.y + CLIP.h;
+		if k == 3 {
+			var bh = h; var q = li + 1; while q < b.lines.len && b.lines[q].k == 2 { bh += 20.0; q++; } if q < b.lines.len && b.lines[q].k == 4 { bh += 10.0; }
+			if yy + bh > CLIP.y && yy < CLIP.y + CLIP.h { box(rr(x, yy, w, bh), 9.0, C_BG2, C_BORDER); if on { tx(x + 14.0, yy, 32.0, if b.lines[li].t.len > 0 { copy(b.lines[li].t) } else { str("code") }, F_SMALL, C_DIM); let ck = str("code", bi, "-", b.lines[li].n); if ibtn(if copied(ck) { "check" } else { "copy" }, x + w - 34.0, yy + 3.0, 28.0, if copied(ck) { "Copied" } else { "Copy code" }, false) && b.lines[li].n < b.codes.len { clip_put(ck, b.codes[b.lines[li].n]); } } }
+		}
+		if on {
+			if k == 6 { hline(x, yy + 11.0, w, C_BORDER); }
+			if k == 5 { ui::fill_rect(G, rr(x, yy, 3.0, h), 1.0, col(C_BORDER2)); }
+			if k == 7 { var a0 = 0; for q in 0..b.lines[li].c.len { var z0 = a0; while z0 < b.lines[li].t.len && b.lines[li].t[z0] != 0x1f { z0++; } seg(b.lines[li].t[a0..z0], b.lines[li].s[a0..z0], x + b.lines[li].c[q], yy, 23.0, if b.lines[li].n == 1 { F_SEMI } else { F_BODY }, if b.lines[li].n == 1 { C_TEXT } else { C_SOFT }, bi, li); a0 = min(z0 + 1, b.lines[li].t.len); } if b.lines[li].b { hline(x, yy + h - 5.0, w, if b.lines[li].n == 1 { C_BORDER2 } else { C_BORDER }); } }
+			let mk = copy(b.lines[li].mk); if starts_with(mk, "box") { ico(mk, lx - 22.0, yy + 3.0, 17.0, if mk == "boxon" { C_ASOFT } else { C_DIM }); } else if mk.len > 0 { tr(lx - 8.0, yy, h, mk, F_BODY, C_DIM); }
+			if k <= 2 || k == 5 || k == 7 {
+				let f = lfont(b.lines[li]); if bi >= 0 { TLS.push(Tl{ b: bi, l: li, x: lx, y: yy, h: h }); }
+				let a, z = span_of(bi, li, b.lines[li].t.len); if z > a { let x0 = if k == 7 { 0.0 } else { stw(b.lines[li].t, b.lines[li].s, 0, a, f) }; let x1 = if k == 7 { w } else { stw(b.lines[li].t, b.lines[li].s, 0, z, f) }; ui::fill_rect(G, rr(lx + x0 - 1.0, yy, x1 - x0 + 2.0, h), 2.0, cola(C_ACCENT, if k == 7 { 40 } else { 77 })); }
+				if k != 7 { seg(b.lines[li].t, b.lines[li].s, lx, yy, h, f, if k == 5 { C_SOFT } else { fg }, bi, li); }
+			}
+		}
+		yy += h;
+	}
+}
+fn sel_mouse(r ui::Rect) {
+	let drag = DRAG == 800 && MDOWN; if !(hov(r) && MPRESS) && !drag { if MREL && DRAG == 800 && SA == SZ { SEL_ON = false; } return; }
+	var best = -1; for i in 0..TLS.len { if TLS[i].y <= MY { best = i; } } if best < 0 { if TLS.len == 0 { return; } best = 0; }
+	let b = TLS[best].b; let l = TLS[best].l; if b >= BL.len || l >= BL[b].lines.len { return; } let f = lfont(BL[b].lines[l]); let t = copy(BL[b].lines[l].t); let s = copy(BL[b].lines[l].s); let mx = MX - TLS[best].x; var o = 0;
+	if MY > TLS[best].y + TLS[best].h { o = t.len; } else { while o < t.len { let n = ed_step(t, o, 1, false); if (stw(t, s, 0, o, f) + stw(t, s, 0, n, f)) * 0.5 > mx { break; } o = n; } }
+	if MPRESS { MPRESS = false; DRAG = 800; SEL_ON = true; SA = [b, l, o]; SZ = [b, l, o]; if MCLK == 2 { var a = o; while a > 0 && wch(t[a - 1]) { a--; } var z = o; while z < t.len && wch(t[z]) { z++; } SA = [b, l, a]; SZ = [b, l, z]; DRAG = 0; } if MCLK >= 3 { SA = [b, l, 0]; SZ = [b, l, t.len]; DRAG = 0; } } else { SZ = [b, l, o]; }
+}
+fn detab(b const byte[:]) byte[>..] { var o byte[>..] = []; var col = 0; for ch in b { if ch == '\t' { let n = 4 - col % 4; for i in 0..n { o.push(' '); } col += n; } else { o.push(ch); col = if ch == '\n' { 0 } else { col + 1 }; } } o }
+fn retab(b const byte[:]) byte[>..] {
+	var o byte[>..] = []; var bol = true; var sp = 0;
+	for ch in b {
+		if bol && ch == ' ' { sp++; continue; }
+		if bol { for i in 0..sp / 4 { o.push('\t'); } for i in 0..sp % 4 { o.push(' '); } sp = 0; bol = false; }
+		o.push(ch); if ch == '\n' { bol = true; }
+	}
+	for i in 0..sp / 4 { o.push('\t'); } for i in 0..sp % 4 { o.push(' '); }
+	o
+}
+fn has_lead_tab(b const byte[:]) bool { var bol = true; for ch in b { if bol && ch == '\t' { return true; } bol = ch == '\n'; } false }
+fn has_crlf(b const byte[:]) bool { find(b, "\r\n", 0) >= 0 }
+fn strip_cr(b const byte[:]) byte[>..] { var o byte[>..] = []; for i in 0..b.len { if b[i] == '\r' && i + 1 < b.len && b[i + 1] == '\n' { continue; } o.push(b[i]); } o }
+fn add_cr(b const byte[:]) byte[>..] { var o byte[>..] = []; for ch in b { if ch == '\n' { o.push('\r'); } o.push(ch); } o }
+fn hunk_start(l const byte[:]) int { let p = find(l, "+", 0); if !starts_with(l, "@@") || p < 0 { return 0; } let e = find(l, ",", p); let q = find(l, " ", p); let end = if e > 0 && (q < 0 || e < q) { e } else { q }; if end < 0 { return 0; } let v, ok = parse_int(l[p + 1..end]); if ok { v } else { 0 } }
+fn diff_lines(text const byte[:], out Line[>..]&) {
+	out.clear(); var no = 0; var inh = false; var any = false;
+	for ln in split(text, '\n') {
+		if starts_with(ln, "@@") { no = hunk_start(ln); inh = true; if any { var g = Line{}; g.k = 9; g.n = 3; out.push(copy(g)); } any = true; continue; }
+		if !inh || ln.len == 0 || ln[0] == '\\' { continue; } let ch = ln[0]; var l = Line{}; l.k = 9; l.n = if ch == '+' { 1 } else if ch == '-' { 2 } else { 0 }; l.t = tame(detab(ln[1..])); if ch != '-' { l.mk = str(no); no++; } out.push(copy(l));
+	}
+	if !inh && find(text, "Binary files", 0) >= 0 { var g = Line{}; g.k = 9; g.t = str("Binary file"); out.push(copy(g)); }
+}
+fn edit_diff(old const byte[:], new const byte[:], out Line[>..]&) {
+	out.clear(); let a = split(old, '\n'); let b = split(new, '\n'); let an = if old.len == 0 { 0 } else { a.len }; var p = 0; while p < an && p < b.len && a[p] == b[p] { p++; } var q = 0; while q < an - p && q < b.len - p && a[an - 1 - q] == b[b.len - 1 - q] { q++; }
+	for i in max(p - 2, 0)..p { var l = Line{}; l.k = 9; l.t = tame(detab(a[i])); out.push(copy(l)); }
+	for i in p..an - q { var l = Line{}; l.k = 9; l.n = 2; l.t = tame(detab(a[i])); out.push(copy(l)); }
+	for i in p..b.len - q { if i == b.len - 1 && b[i].len == 0 { continue; } var l = Line{}; l.k = 9; l.n = 1; l.t = tame(detab(b[i])); out.push(copy(l)); }
+	for i in b.len - q..min(b.len - q + 2, b.len) { if i == b.len - 1 && b[i].len == 0 { continue; } var l = Line{}; l.k = 9; l.t = tame(detab(b[i])); out.push(copy(l)); }
+}
+fn draw_diff(ls Line[>..]&, x f32, y f32, w f32, mx int, num bool) {
+	let gw f32 = if num { 48.0 } else { 14.0 };
+	for i in 0..min(ls.len, mx) {
+		let yy = y + i as f32 * 20.0; if yy + 20.0 < CLIP.y || yy > CLIP.y + CLIP.h { continue; } let n = ls[i].n; if n == 1 || n == 2 { ui::fill_rect(G, rr(x + 1.0, yy, w - 2.0, 20.0), 0.0, col(if n == 1 { C_ADDBG } else { C_DELBG })); }
+		if n == 3 { hline(x + 12.0, yy + 10.0, w - 24.0, C_BORDER); continue; }
+		if num { tr(x + 36.0, yy, 20.0, ls[i].mk, F_MONO, C_DIM); } if n > 0 { tx(x + gw - 6.0, yy, 20.0, if n == 1 { "+" } else { "-" }, F_MONO, if n == 1 { C_ADD } else { C_ERR }); }
+		tx(x + gw + 8.0, yy, 20.0, fit(ls[i].t, F_MONO, w - gw - 20.0), F_MONO, if n == 0 { C_SOFT } else { C_TEXT });
+	}
+}
+fn open_file(p const byte[:]) {
+	ED_PATH = str(p); ED_ORIG.clear(); ed_set(FE, ""); ED_MSG.clear(); var raw byte[>..] = []; if !read_file(p, raw) { ED_MSG = str("Could not read ", base_name(p)); return; }
+	if find(raw[..min(raw.len, 4096)], "\x00", 0) >= 0 { ED_MSG = str("This file is not text."); ED_RAW.clear(); return; }
+	ED_TABS = has_lead_tab(raw); ED_CRLF = has_crlf(raw); ED_RAW = copy(raw); ed_set(FE, detab(strip_cr(raw))); FE.cur = 0; FE.sel = 0; FE.lang = ext_lang(p); ED_ORIG = copy(FE.b);
+}
+fn ed_disk() byte[>..] { if FE.b == ED_ORIG { return copy(ED_RAW); } let t = if ED_TABS { retab(FE.b) } else { copy(FE.b) }; if ED_CRLF { add_cr(t) } else { t } }
+fn save_file() { if ED_PATH.len == 0 || ED_MSG.len > 0 { return; } if write_file(ED_PATH, ed_disk()) { ED_ORIG = copy(FE.b); ED_RAW.clear(); read_file(ED_PATH, ED_RAW); toast(str("Saved ", base_name(ED_PATH)), "", ""); } else { toast(str("Could not save ", base_name(ED_PATH)), "", ""); } }
+fn ext_lang(p const byte[:]) byte[>..] { var k = p.len - 1; while k > 0 && p[k] != '.' && p[k] != '/' { k--; } if k <= 0 || p[k] != '.' { return str(""); } lc(p[k + 1..]) }
+fn show_file(p const byte[:]) { open_file(p); PANEL_ON = true; PTAB = 1; DIRTY = 3; }
+fn plain(t const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < t.len {
+		let ch = t[i];
+		if ch == 27 && i + 1 < t.len && t[i + 1] == '[' { i += 2; while i < t.len && !((t[i] >= 'A' && t[i] <= 'Z') || (t[i] >= 'a' && t[i] <= 'z')) { i++; } i++; continue; }
+		if ch == 27 && i + 1 < t.len && t[i + 1] == ']' { i += 2; while i < t.len && t[i] != 7 && !(t[i] == 27 && i + 1 < t.len && t[i + 1] == '\\') { i++; } i += if i < t.len && t[i] == 7 { 1 } else { 2 }; continue; }
+		if ch == '\r' { i++; continue; }
+		if ch == '\t' { o.append("    "); i++; continue; }
+		o.push(ch); i++;
+	}
+	o
+}
+var SIDE_ON = true; var PANEL_ON = false; var PTAB = 0; var PBIG = false; var PSC f32[4] = [0.0, 0.0, 0.0, 0.0]; var TSC f32 = 0.0; var SSC f32 = 0.0; var HS f32[>..] = []; var GRP int[>..] = []; var PLI = -1; var PLSHOW = false;
+var MENU = 0; var MR = ui::Rect{0.0, 0.0, 0.0, 0.0}; var MSEL = 0; var MSC f32 = 0.0; var PAL = false; var PSEL = 0; var PLSC f32 = 0.0; var SHEET = false; var SEC = 0; var SHSC f32 = 0.0; var CDIS byte[>..] = []; var CSEL = 0; var CKIND = 0; var CTOK = 0; var CITEMS Mi[>..] = [];
+var TLINES Line[>..] = []; var TLW f32 = 0.0; var TLEN = -1; var SPT byte[>..][>..] = []; var ALLDL = false; var CTX_T = -10.0; var LASTC = -10.0; var OPENED byte[>..] = [];
+let FACES = "|file_read:Reading:Read:eye|file_write:Writing:Wrote:file|file_edit:Editing:Edited:pencil|file_search:Searching for:Searched for:search|terminal:Running:Ran:term|web_search:Searching the web for:Searched the web for:globe|web_fetch:Opening:Opened:globe|browser_action:Using the browser:Used the browser:globe|todo_list:Updating the to-do list:Updated the to-do list:steps|propose_plan:Drafting a plan:Drafted a plan:map|memory_recall:Checking memory for:Checked memory for:brain|memory_put:Saving to memory:Saved to memory:brain|memory_dream:Tidying memory:Tidied memory:brain|skills_list:Checking skills:Checked skills:spark|skill_view:Reading a skill:Read a skill:spark|skill_propose:Drafting a skill:Drafted a skill:spark|spawn_subagents:Starting helpers:Started helpers:spark|session_search:Searching past chats for:Searched past chats for:clock|context_read:Rereading the chat:Reread the chat:clock|process_manage:Checking processes:Checked processes:cpu|cron_manage:Updating schedules:Updated schedules:clock|vision_analyze:Looking at:Looked at:eye|video_make:Making a video:Made a video:play|mcp_call:Using a connected tool:Used a connected tool:link|mcp_search:Finding a connected tool:Found connected tools:link|clarify:Asking you:Asked you:chat|";
+fn face(tool const byte[:], k int) byte[>..] { let q = find(FACES, str("|", tool, ":"), 0); if q < 0 || tool.len == 0 { return if k == 3 { str("spark") } else { str(if k == 1 { "Using " } else { "Used " }, tool) }; } let p = split(FACES[q + 1..find(FACES, "|", q + 1)], ':'); str(p[k]) }
+fn arg_of(a const byte[:], key const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(a, d); if e.len == 0 { str(jstr(d, json::member(d, r, key))) } else { after(a, str(key, ": "), ',') } }
+fn det_of(b Block&) byte[>..] { for key in split("path,command,query,url,pattern,goal,action,name,title", ',') { let v = arg_of(b.args, key); if v.len > 0 { return if key == "path" { relp(v) } else { clean_label(cut_utf8(v, 277)) }; } } str("") }
+fn note_face(t const byte[:]) byte[>..] {
+	if starts_with(t, "[denied") { let q = find(t, ". Do not run it.", 0); let a = find(t, "denied this command: ", 0); return str("You declined ", if a >= 0 && q > a + 21 { clean_label(str(t[a + 21..q])) } else { str("a command") }); }
+	if starts_with(t, "[plan approved") { return str("You approved the plan"); } if starts_with(t, "[plan rejected") { return str("You rejected the plan"); }
+	if starts_with(t, "[approved]") { return str("You approved a skill"); } if starts_with(t, "[rejected]") { return str("You rejected a skill"); }
+	if starts_with(t, "[the owner stopped") { return str("You stopped this run"); } str("-")
+}
+fn ran_row(i int) {
+	let t = copy(BL[i].text); let a = find(t, "approved and ran: ", 0); if starts_with(t, "[plan approved") { BL[i].kind = 5; return; } if starts_with(t, "[denied") { let dq = find(t, ". Do not run it.", 0); var k = i - 1; while k >= 0 && dq > 0 { if BL[k].kind == 2 && BL[k].st == 3 && BL[k].tool == "terminal" && contains(t[..dq], str("denied this command: ", arg_of(BL[k].args, "command"))) { BL[k].kind = 5; break; } k--; } return; } if a < 0 || !starts_with(t, "[approved") { return; } let q = find(t, "\nOutput:\n", a); let cmd = str(t[a + 18..if q < 0 { t.len } else { q }]); let z = find(t, "\nContinue the task.", max(q, 0)); let o = if q < 0 { str("") } else { str(trim(t[q + 9..if z < 0 { t.len } else { max(z, q + 9) }])) };
+	var j = i - 1; while j >= 0 { if BL[j].kind == 2 && BL[j].st == 3 && BL[j].tool == "terminal" && arg_of(BL[j].args, "command") == cmd { BL[j].kind = 5; break; } j--; }
+	BL[i].kind = 2; BL[i].tool = str("terminal"); BL[i].args = str("{\"command\":", json_q(cmd), "}"); BL[i].res = if o.len > 0 { copy(o) } else { str("No output") }; BL[i].st = if contains(o, "[exit ") { 2 } else { 1 };
+}
+fn prep() {
+	for i in 0..BL.len {
+		if BL[i].det.len > 0 { continue; } if BL[i].kind == 3 { ran_row(i); }
+		if BL[i].kind == 3 { if starts_with(BL[i].text, "[the owner redirects you]") { BL[i].kind = 0; BL[i].src = str("steer"); BL[i].text = str(trim(BL[i].text[25..])); BL[i].det = str("-"); STEER.clear(); } else { BL[i].det = note_face(BL[i].text); if i > 0 && BL[i - 1].kind == 1 && starts_with(BL[i].text, "[spine") { BL[i - 1].kind = 5; } } }
+		else if BL[i].kind == 2 { BL[i].det = det_of(BL[i]); if BL[i].det.len == 0 { BL[i].det = str("-"); } if BL[i].tool == "file_edit" || BL[i].tool == "file_write" { let old = arg_of(BL[i].args, "old_string"); let new = if BL[i].tool == "file_edit" { arg_of(BL[i].args, "new_string") } else { arg_of(BL[i].args, "content") }; edit_diff(old, new, BL[i].dl); for l in BL[i].dl { if l.n == 1 { BL[i].add++; } if l.n == 2 { BL[i].del++; } } } }
+		else { BL[i].det = str("-"); }
+	}
+}
+fn hid(i int) bool { BL[i].kind == 5 || (BL[i].kind == 3 && BL[i].det == "-") }
+fn asks(i int) bool { BL[i].kind == 2 && BL[i].st == 3 && ((BL[i].tok.len > 0 && pend_cmd(BL[i].tok) >= 0) || (BL[i].skill.len > 0 && has_skill(BL[i].skill))) }
+fn ask_at() int { var i = BL.len - 1; while i >= 0 { if asks(i) { return i; } i--; } -1 }
+fn groups() {
+	GRP.clear(); PLI = -1; for k in 0..BL.len { GRP.push(0); if BL[k].kind == 2 && BL[k].tool == "propose_plan" { PLI = k; } } if PLAN.state.len == 0 { PLI = -1; } var i = 0;
+	while i < BL.len {
+		if BL[i].kind != 2 { i++; continue; } var j = i; var n = 0; var ok = true;
+		while j < BL.len && (BL[j].kind == 2 || hid(j)) { if BL[j].kind == 2 { n++; if BL[j].st == 0 || asks(j) || j == PLI { ok = false; } } j++; }
+		if ok && n >= 3 && (j < BL.len || !here()) { GRP[i] = 1; for k in i + 1..j { GRP[k] = if BL[i].gop { 3 } else { 2 }; } } i = j;
+	}
+}
+fn cnt(n int, one const byte[:], many const byte[:]) byte[>..] { str(n, " ", if n == 1 { one } else { many }) }
+fn grp_label(i int) byte[>..] {
+	var rd = 0; var ed = 0; var cm = 0; var se = 0; var ot = 0; var rs byte[>..] = []; var j = i; while j < BL.len && (BL[j].kind == 2 || hid(j)) { if BL[j].kind == 2 { let t = copy(BL[j].tool); if t == "file_read" { let p = str("\n", arg_of(BL[j].args, "path"), "\n"); if !contains(rs, p) { rd++; rs.append(p); } } else if t == "file_edit" || t == "file_write" { ed++; } else if t == "terminal" { cm++; } else if find(t, "search", 0) >= 0 || t == "memory_recall" { se++; } else { ot++; } } j++; }
+	var o byte[>..] = []; if rd > 0 { o.append(str("read ", cnt(rd, "file", "files"))); } if ed > 0 { if o.len > 0 { o.append(", "); } o.append(str("made ", cnt(ed, "edit", "edits"))); } if cm > 0 { if o.len > 0 { o.append(", "); } o.append(str("ran ", cnt(cm, "command", "commands"))); } if se > 0 { if o.len > 0 { o.append(", "); } o.append(if se == 1 { str("searched once") } else { str("searched ", se, " times") }); } if ot > 0 { let mo = rd + ed + cm + se > 0; if o.len > 0 { o.append(", "); } o.append(str("used ", cnt(ot, if mo { "other tool" } else { "tool" }, if mo { "other tools" } else { "tools" }))); }
+	o[0] = (o[0] - 32) as! byte; o
+}
+fn final_at(i int) bool { var j = i + 1; while j < BL.len && (hid(j) || BL[j].kind == 7 || BL[j].kind == 4) { j++; } if j >= BL.len { !here() } else { BL[j].kind == 0 || BL[j].kind == 3 || BL[j].kind == 6 } }
+fn last_user(i int) byte[>..] { var j = min(i, BL.len - 1); while j >= 0 { if BL[j].kind == 0 { return copy(BL[j].text); } j--; } str("") }
+fn last_user_at() int { var j = BL.len - 1; while j >= 0 && BL[j].kind != 0 { j--; } j }
+fn redo(i int, brain const byte[:]) { let p = last_user(i); if p.len > 0 && !RUNNING { ONCE = str(brain); start_turn(p); } }
+fn secs(ms int) byte[>..] { if ms < 1 { str("under 1 ms") } else if ms < 1000 { str(ms, " ms") } else if ms < 10000 { str(ms / 1000, ".", (ms % 1000) / 100, " s") } else if ms < 60000 { str(ms / 1000, " s") } else { str(ms / 60000, " min ", (ms % 60000) / 1000, " s") } }
+fn b_user(i int, x f32, y f32, w f32, dr bool) f32 {
+	let mw = min(w * 0.84, w - 40.0) - 32.0; let st = BL[i].src == "steer";
+	if BL[i].lw != w { BL[i].lines.clear(); let src = tame(BL[i].text); for ln in split(src, '\n') { var s byte[>..] = []; s.resize(ln.len, 0); var k = 0; while k < ln.len { if ln[k] == '@' && (starts_with(ln[k..], "@file:") || starts_with(ln[k..], "@dir:") || starts_with(ln[k..], "@url:")) { while k < ln.len && ln[k] != ' ' { s[k] = 3; k++; } } else { k++; } } var p = Line{}; wrap_st(ln, s, F_BODY, mw, p, BL[i].lines); } BL[i].lw = w; }
+	let n = BL[i].lines.len; let big = n > 17 && !BL[i].full; let show = if big { 14 } else { n }; var tm f32 = 0.0; for k in 0..show { tm = max(tm, stw(BL[i].lines[k].t, BL[i].lines[k].s, 0, BL[i].lines[k].t.len, F_BODY)); }
+	let more f32 = if n > 17 { 26.0 } else { 0.0 }; let gap f32 = if i > 0 { 14.0 } else { 0.0 }; let lab f32 = gap + (if st { 22.0 } else { 0.0 }); let bh = show as f32 * 23.0 + 20.0 + more; if !dr { return lab + bh + 36.0; }
+	let bw = max(tm + 32.0, if n > 17 { 140.0 } else { 44.0 }); let bx = x + w - bw; if st { tr(x + w - 4.0, y + gap, 20.0, "You steered this run", F_SMALL, C_DIM); } let by = y + lab;
+	box(rr(bx, by, bw, bh), 14.0, C_PANEL2, -1); var yy = by + 10.0;
+	for k in 0..show { if yy + 23.0 > CLIP.y && yy < CLIP.y + CLIP.h { TLS.push(Tl{ b: i, l: k, x: bx + 16.0, y: yy, h: 23.0 }); let a, z = span_of(i, k, BL[i].lines[k].t.len); if z > a { let x0 = stw(BL[i].lines[k].t, BL[i].lines[k].s, 0, a, F_BODY); let x1 = stw(BL[i].lines[k].t, BL[i].lines[k].s, 0, z, F_BODY); ui::fill_rect(G, rr(bx + 15.0 + x0, yy, x1 - x0 + 2.0, 23.0), 2.0, cola(C_ACCENT, 77)); } seg(BL[i].lines[k].t, BL[i].lines[k].s, bx + 16.0, yy, 23.0, F_BODY, C_TEXT, -1, -1); } yy += 23.0; }
+	if n > 17 { let r = rr(bx + 10.0, yy, 100.0, 24.0); let hv = hov(r); if tap(r, "Show message") { BL[i].full = !BL[i].full; } tx(bx + 16.0, yy, 24.0, if big { "Show all" } else { "Show less" }, F_SMSB, if hv { C_ASOFT } else { C_DIM }); }
+	if hov(rr(x, y, w, lab + bh + 34.0)) { let ck = str("user", i); if ibtn(if copied(ck) { "check" } else { "copy" }, x + w - 30.0, by + bh + 3.0, 28.0, if copied(ck) { "Copied" } else { "Copy" }, false) { clip_put(ck, BL[i].text); } if ibtn("pencil", x + w - 62.0, by + bh + 3.0, 28.0, "Edit and resend", false) { ed_set(CE, BL[i].text); FOC = 1; } }
+	lab + bh + 36.0
+}
+fn b_text(i int, x f32, y f32, w f32, dr bool) f32 {
+	if BL[i].lw != w { rich(BL[i], w); BL[i].lw = w; } let h = lines_h(BL[i].lines); if dr { draw_rich(BL[i], x, y, w, i, C_TEXT); }
+	if !final_at(i) { return h + 12.0; } if !dr { return h + 50.0; }
+	let fy = y + h + 8.0; var fx = x; let mini = BL[i].who == "mini"; let ck = str("ans", i); let last = BL.len - i < 4 || hov(rr(x - 10.0, y, w + 20.0, h + 50.0));
+	if BL[i].who.len > 0 { ico(if mini { "bolt" } else { "cpu" }, fx, fy + 6.0, 16.0, if mini { C_ACCENT } else { C_DIM }); fx += 22.0; let nm = if mini { str("Adam Mini") } else if BACKEND == "helium" { str("Adam 8B") } else { str(active_model()) }; let t = str(nm, if BL[i].ms >= 0 { str(" \xc2\xb7 ", secs(BL[i].ms)) } else { str("") }, if mini && BL[i].src.len > 0 { str(" \xc2\xb7 ", BL[i].src) } else { str("") }); fx += tx(fx, fy, 28.0, t, F_SMALL, C_DIM) + 10.0; }
+	if last { if ibtn(if copied(ck) { "check" } else { "copy" }, fx, fy, 28.0, if copied(ck) { "Copied" } else { "Copy answer" }, false) { clip_put(ck, BL[i].text); } fx += 32.0; if !RUNNING { if ibtn("retry", fx, fy, 28.0, "Try again", false) { act(str("redo:", i, ":", if mini { "large" } else { "" })); } fx += 38.0; if mini && btn(fx, fy, btnw("Ask Adam 8B"), 28.0, "Ask Adam 8B", if BL[i].miss { 1 } else { 0 }) { act(str("redo:", i, ":large")); } } }
+	h + 50.0
+}
+fn more_row(i int, x f32, y f32, n int, mx int) { let r = rr(x + 8.0, y, 150.0, 24.0); let hv = hov(r); if tap(r, "Show all lines") { BL[i].full = !BL[i].full; } tx(x + 14.0, y, 24.0, if BL[i].full { str("Show less") } else { str("Show all ", n, " lines") }, F_SMSB, if hv { C_ASOFT } else { C_DIM }); }
+fn tool_lab(i int) byte[>..] { let st = BL[i].st; if st == 4 { return str(if BL[i].dl.len > 0 { "Suggested change to" } else { "Did not run" }); } if st != 2 { return face(BL[i].tool, if st == 0 && here() { 1 } else { 2 }); } if BL[i].tool == "terminal" { return str("Command failed"); } let fv = face(BL[i].tool, 1); let n = if ends_with(fv, " for") { fv.len - 4 } else { fv.len }; return str(fv[..n], " failed"); }
+fn b_tool(i int, x f32, y f32, w f32, dr bool) f32 {
+	if asks(i) { return b_ask(i, x, y, w, dr); } if i == PLI { return plan_card(x, y, w, dr); }
+	let ed = BL[i].dl.len > 0 && BL[i].st != 2; let shown = if ed { !BL[i].open } else { BL[i].open }; let st = BL[i].st; var h f32 = 30.0;
+	if dr {
+		let r = rr(x - 8.0, y, w + 16.0, 28.0); let hv = hov(r); if tap(r, str("step ", BL[i].tool)) { BL[i].open = !BL[i].open; DIRTY = 3; } if hv { box(r, 7.0, C_PANEL, -1); }
+		if st == 0 && here() { spin(x - 1.0, y + 5.0, 18.0, C_ACCENT); } else { ico(if st == 2 { str("warn") } else { face(BL[i].tool, 3) }, x, y + 6.0, 16.0, if st == 2 { C_ERR } else { C_DIM }); }
+		var xx = x + 25.0; xx += tx(xx, y, 28.0, tool_lab(i), F_BODY, if hv { C_TEXT } else { C_SOFT }) + 8.0;
+		let rt f32 = if ed { 92.0 } else { 30.0 }; if BL[i].det != "-" { xx += tx(xx, y, 28.0, fit(BL[i].det, F_MONO, max(x + w - xx - rt, 20.0)), F_MONO, C_DIM) + 10.0; }
+		if ed { if BL[i].add > 0 { xx += tx(xx, y, 28.0, str("+", BL[i].add), F_SMALL, C_ADD) + 7.0; } if BL[i].del > 0 { xx += tx(xx, y, 28.0, str("-", BL[i].del), F_SMALL, C_ERR) + 7.0; } }
+		if hv { ico(if shown { "down" } else { "right" }, x + w - 16.0, y + 6.0, 16.0, C_DIM); }
+	}
+	if BL[i].vid >= 0 { let v = BL[i].vid; let a = VA[v]; let ph = if a > 0.0 { min(280.0, 480.0 * a) } else { 0.0 }; if dr { if a > 0.0 { ui::draw_image(G, rr(x, y + h + 4.0, ph / a, ph), ui::image_id(VT[v] as u32), ui::rgb(255, 255, 255)); } let by = y + h + ph + 12.0; if btn(x, by, 77.0, 32.0, "Play", 1) { run_command(str("setsid -f xdg-open ", desk_shq(VP[v]), " >/dev/null 2>&1")); } if btn(x + 87.0, by, 120.0, 32.0, "Show folder", 0) { run_command(str("setsid -f xdg-open \"$(dirname ", desk_shq(VP[v]), ")\" >/dev/null 2>&1")); } } h += ph + 54.0; }
+	if !shown { return h + 2.0; }
+	if ed { let n = BL[i].dl.len; let m = if BL[i].full { min(n, 700) } else if n > 14 { 12 } else { n }; let bh = m as f32 * 20.0 + 12.0 + (if n > 14 { 26.0 } else { 0.0 }); if dr { box(rr(x, y + h + 2.0, w, bh), 9.0, C_BG2, C_BORDER); draw_diff(BL[i].dl, x, y + h + 8.0, w, m, false); if n > 14 { more_row(i, x, y + h + 8.0 + m as f32 * 20.0, n, m); } } return h + bh + 12.0; }
+	if BL[i].lw != w { BL[i].lines.clear(); let src = tame(plain(if BL[i].tool == "terminal" { str("$ ", arg_of(BL[i].args, "command"), "\n", BL[i].res) } else if BL[i].res.len > 0 { copy(BL[i].res) } else { copy(BL[i].args) })); for ln in split(trim(src), '\n') { if BL[i].lines.len < 700 { wrap_mono(ln, w - 28.0, BL[i].lines); } } BL[i].lw = w; }
+	let n = BL[i].lines.len; let m = if BL[i].full { n } else if n > 17 { 14 } else { n }; let bh = m as f32 * 20.0 + 16.0 + (if n > 17 { 26.0 } else { 0.0 });
+	if dr { box(rr(x, y + h + 2.0, w, bh), 9.0, C_BG2, C_BORDER); var yy = y + h + 10.0; for k in 0..m { if yy + 20.0 > CLIP.y && yy < CLIP.y + CLIP.h { tx(x + 14.0, yy, 20.0, BL[i].lines[k].t, F_MONO, if k == 0 && BL[i].tool == "terminal" { C_TEXT } else { C_SOFT }); } yy += 20.0; } if n > 17 { more_row(i, x, yy, n, m); } let ck = str("out", i); if hov(rr(x, y + h, w, bh)) && ibtn(if copied(ck) { "check" } else { "copy" }, x + w - 34.0, y + h + 7.0, 28.0, if copied(ck) { "Copied" } else { "Copy output" }, false) { clip_put(ck, if BL[i].res.len > 0 { copy(BL[i].res) } else { copy(BL[i].args) }); } }
+	h + bh + 12.0
+}
+fn decide(i int, how const byte[:]) {
+	if HELPING || RUNNING { return; } let term = BL[i].tok.len > 0; let k = pend_cmd(BL[i].tok); let cmd = if term && k >= 0 { copy(PC[k]) } else { copy(BL[i].skill) }; DIRTY = 3;
+	if !term { let ok = how != "deny"; var a = parts(str("skills\x1f", if ok { "approve" } else { "reject" }, "\x1f", BL[i].skill)); helper(a, if ok { str("[approved] I approved the skill ", cmd, ". Continue the task.") } else { str("[rejected] I rejected the skill ", cmd, ". Continue without it.") }, 0); return; }
+	if how == "deny" { var a = parts(str("term\x1fcancel\x1f", BL[i].tok)); helper(a, str("[denied] I denied this command: ", cmd, ". Do not run it. Continue without it or say what you need."), 0); return; }
+	var a = parts(str("term\x1fconfirm\x1f", BL[i].tok, "\x1f", how)); helper(a, str(if how == "once" { "[approved once]" } else if how == "session" { "[approved for this session]" } else { "[approved always]" }, " I approved and ran: ", cmd), 1);
+}
+fn b_ask(i int, x f32, y f32, w f32, dr bool) f32 {
+	let term = BL[i].tok.len > 0; let k = pend_cmd(BL[i].tok); let cmd = if term && k >= 0 { copy(PC[k]) } else { copy(BL[i].skill) }; var ls Line[>..] = []; for ln in split(tame(cmd), '\n') { wrap_mono(ln, w - 64.0, ls); } let n = min(ls.len, 10);
+	let two = w < 560.0; let h = 16.0 + 24.0 + 10.0 + n as f32 * 20.0 + 20.0 + 14.0 + 34.0 + (if two { 42.0 } else { 0.0 }) + 16.0; if !dr { return h + 14.0; }
+	box(rr(x, y, w, h), 12.0, C_PANEL, C_ACCENT); ico(if term { "term" } else { "spark" }, x + 16.0, y + 18.0, 19.0, C_ACCENT); tx(x + 44.0, y + 16.0, 24.0, if term { "Adam wants to run this command" } else { "Adam wants to save this skill" }, F_SEMI, C_TEXT);
+	box(rr(x + 16.0, y + 50.0, w - 32.0, n as f32 * 20.0 + 20.0), 8.0, C_BG2, C_BORDER); for q in 0..n { tx(x + 32.0, y + 60.0 + q as f32 * 20.0, 20.0, ls[q].t, F_MONO, C_TEXT); }
+	let by = y + 50.0 + n as f32 * 20.0 + 34.0; if HELPING { spin(x + 16.0, by + 7.0, 19.0, C_ACCENT); tx(x + 44.0, by, 34.0, "Running it now", F_BODY, C_SOFT); return h + 14.0; }
+	var bx = x + 16.0; let l1 = if term { "Run once" } else { "Save skill" }; if btn(bx, by, btnw(l1), 34.0, l1, 1) { act(str("decide:once:", i)); } bx += btnw(l1) + 8.0;
+	if btn(bx, by, btnw("Deny"), 34.0, "Deny", 0) { act(str("decide:deny:", i)); } bx += btnw("Deny") + 8.0;
+	if term { let y2 = if two { by + 42.0 } else { by }; if two { bx = x + 16.0; } if btn(bx, y2, btnw("Allow for this chat"), 34.0, "Allow for this chat", 2) { act(str("decide:session:", i)); } bx += btnw("Allow for this chat") + 8.0; if btn(bx, y2, btnw("Always allow"), 34.0, "Always allow", 2) { act(str("decide:always:", i)); } }
+	if !two { tr(x + w - 16.0, by, 34.0, "Enter runs, Esc denies", F_SMALL, C_DIM); } h + 14.0
+}
+fn plan_decide_ui(state const byte[:]) {
+	if RUNNING || HELPING || SID.len == 0 { return; }
+	PLAN.state = str(state);
+	if state == "approved" { PLAN.text = copy(PLE.b); }
+	PLAN_DIRTY = false;
+	plan_save(SID, PLAN);
+	note_add(SID, "plan", str("{\"state\":", json_q(state), ",\"rev\":", PLAN.rev, "}"));
+	if state == "approved" { start_turn(str("[plan approved] The owner approved this plan. Build it as written:\n", PLAN.text)); }
+	else { FOC = 1; toast("Plan rejected. Say what to change.", "", ""); }
+}
+fn plan_card(x f32, y f32, w f32, dr bool) f32 {
+	let pend = PLAN.state == "pending"; let edt = pend && FOC == 4; PLB.text = copy(PLE.b); let iw = w - 32.0; if !pend && !PLSHOW { if dr { let r = rr(x - 8.0, y, w + 16.0, 28.0); let hv = hov(r); if tap(r, "Show plan") { PLSHOW = true; } if hv { box(r, 7.0, C_PANEL, -1); } ico("map", x, y + 6.0, 16.0, C_DIM); tx(x + 25.0, y, 28.0, if PLAN.state == "approved" { "Plan approved" } else if PLAN.state == "rejected" { "Plan rejected" } else { "Plan recorded" }, F_BODY, C_SOFT); if hv { ico("right", x + w - 16.0, y + 6.0, 16.0, C_DIM); } } return 32.0; }
+	var eh f32 = 0.0; if edt { ed_wrap(PLE, F_BODY, iw - 26.0); eh = min(max(PLE.ls.len as f32 * 23.0, 92.0), 414.0) + 20.0; } else { if PLB.lw != iw - 4.0 || PLB.rev != PLE.rev { rich(PLB, iw - 4.0); PLB.lw = iw - 4.0; PLB.rev = PLE.rev; } eh = lines_h(PLB.lines); }
+	let h = 16.0 + 24.0 + 12.0 + eh + (if pend { 50.0 } else { 0.0 }) + 16.0; if !dr { return h + 14.0; }
+	box(rr(x, y, w, h), 12.0, C_PANEL, if pend { C_ACCENT } else { C_BORDER }); ico("map", x + 16.0, y + 18.0, 19.0, C_ACCENT); tx(x + 44.0, y + 16.0, 24.0, if pend { "Adam's plan" } else if PLAN.state == "approved" { "Plan approved" } else { "Plan" }, F_SEMI, C_TEXT);
+	if !pend { if ibtn("down", x + w - 42.0, y + 14.0, 28.0, "Hide plan", false) { PLSHOW = false; } } else if !edt { if ibtn("pencil", x + w - 42.0, y + 14.0, 28.0, "Edit the plan", false) { FOC = 4; } }
+	if edt { box(rr(x + 16.0, y + 52.0, iw, eh), 8.0, C_BG2, C_BORDER2); if (ed_ui(PLE, rr(x + 28.0, y + 62.0, iw - 24.0, eh - 20.0), F_BODY, 23.0, 4, 2, true, "Plan") & 2) != 0 { PLAN_DIRTY = true; } } else { draw_rich(PLB, x + 18.0, y + 52.0, iw - 4.0, -1, C_SOFT); }
+	if pend { let by = y + 52.0 + eh + 16.0; if btn(x + 16.0, by, btnw("Build this plan"), 34.0, "Build this plan", 1) { act("plandec:approved"); } if btn(x + 24.0 + btnw("Build this plan"), by, btnw("Reject"), 34.0, "Reject", 0) { act("plandec:rejected"); } } h + 14.0
+}
+fn chg_paths(s const byte[:]) byte[>..][>..] { var o byte[>..][>..] = []; for ln in split(s, '\n') { let p = split(ln, '\t'); if p.len >= 3 { o.push(str(p[2])); } } o }
+fn b_files(i int, x f32, y f32, w f32, dr bool) f32 {
+	let ls = split(trim(BL[i].text), '\n'); let n = min(ls.len, 5); let gone = BL[i].res == "undone"; let h = 46.0 + (if gone { 0.0 } else { n as f32 * 28.0 + 10.0 + (if BL[i].folded > n { 24.0 } else { 0.0 }) }); if !dr { return h + 16.0; }
+	box(rr(x, y, w, h), 11.0, C_PANEL, C_BORDER); ico("diff", x + 14.0, y + 14.0, 18.0, C_DIM); var xx = x + 42.0; xx += tx(xx, y, 46.0, if gone { str("Changes undone") } else { str(cnt(BL[i].folded, "file", "files"), " changed") }, F_SEMI, if gone { C_SOFT } else { C_TEXT }) + 10.0;
+	if !gone { xx += tx(xx, y, 46.0, str("+", BL[i].before), F_SMSB, C_ADD) + 8.0; if BL[i].after > 0 { tx(xx, y, 46.0, str("-", BL[i].after), F_SMSB, C_ERR); } }
+	let ul = if gone { "Redo" } else { "Undo" }; if BL[i].src == LASTP { spin(x + w - 38.0, y + 13.0, 20.0, C_ACCENT); if !busy(4) { LASTP.clear(); } } else { let uw = btnw(ul); if btn(x + w - uw - 8.0, y + 8.0, uw, 30.0, ul, 2) && !RUNNING { var ps = chg_paths(BL[i].text); LASTP = copy(BL[i].src); chg_move(BL[i].src, !gone, ps); } if !gone { let rw = btnw("Review"); if btn(x + w - uw - rw - 14.0, y + 8.0, rw, 30.0, "Review", 0) { PANEL_ON = true; PTAB = 0; chg_open(BL[i].src); } } }
+	if gone { return h + 16.0; } hline(x + 1.0, y + 46.0, w - 2.0, C_BORDER);
+	for k in 0..n { let p = split(ls[k], '\t'); if p.len < 3 { continue; } let ry = y + 51.0 + k as f32 * 28.0; let r = rr(x + 6.0, ry, w - 12.0, 28.0); let hv = hov(r); if tap(r, str("change ", p[2])) { PANEL_ON = true; PTAB = 0; chg_open(BL[i].src); OPENED = str(p[2]); } if hv { box(r, 7.0, C_HOV, -1); } ico("file", x + 16.0, ry + 6.0, 15.0, C_DIM); tx(x + 42.0, ry, 28.0, fit(p[2], F_MONO, w - 160.0), F_MONO, if hv { C_TEXT } else { C_SOFT }); let dw = if p[1] != "0" { tr(x + w - 18.0, ry, 28.0, str("-", p[1]), F_SMALL, C_ERR) + 8.0 } else { 0.0 }; if p[0] != "0" { tr(x + w - 18.0 - dw, ry, 28.0, str("+", p[0]), F_SMALL, C_ADD); } }
+	if BL[i].folded > n { tx(x + 42.0, y + 51.0 + n as f32 * 28.0, 24.0, str(BL[i].folded - n, " more in Review"), F_SMALL, C_DIM); } h + 16.0
+}
+fn b_row(i int, x f32, y f32, w f32, dr bool, ic const byte[:], t const byte[:]) f32 {
+	if BL[i].open && BL[i].lw != w { rich(BL[i], w - 32.0); BL[i].lw = w; } let bh = if BL[i].open { lines_h(BL[i].lines) + 24.0 } else { 0.0 }; if !dr { return 36.0 + bh; } let can = BL[i].kind == 4;
+	let r = rr(x - 8.0, y, w + 16.0, 28.0); let hv = can && hov(r); if can && tap(r, t) { BL[i].open = !BL[i].open; BL[i].lw = 0.0; } if hv { box(r, 7.0, C_PANEL, -1); } ico(ic, x, y + 6.0, 16.0, C_DIM); tx(x + 25.0, y, 28.0, fit(t, F_BODY, w - 60.0), F_BODY, C_DIM);
+	if BL[i].open { box(rr(x, y + 32.0, w, bh - 4.0), 9.0, C_BG2, C_BORDER); draw_rich(BL[i], x + 16.0, y + 42.0, w - 32.0, -1, C_SOFT); } 36.0 + bh
+}
+fn blk(i int, x f32, y f32, w f32, dr bool) f32 {
+	if GRP[i] == 2 || hid(i) { return 0.0; } let k = BL[i].kind;
+	if k == 0 { return b_user(i, x, y, w, dr); } if k == 1 { return b_text(i, x, y, w, dr); }
+	if k == 2 {
+		if GRP[i] != 1 { return b_tool(i, x, y, w, dr); }
+		if dr { let r = rr(x - 8.0, y, w + 16.0, 28.0); let hv = hov(r); if tap(r, "Steps group") { BL[i].gop = !BL[i].gop; DIRTY = 3; } if hv { box(r, 7.0, C_PANEL, -1); } ico(if BL[i].gop { "down" } else { "right" }, x, y + 6.0, 16.0, C_DIM); tx(x + 25.0, y, 28.0, fit(grp_label(i), F_BODY, w - 40.0), F_BODY, if hv { C_TEXT } else { C_SOFT }); }
+		return if BL[i].gop { 32.0 + b_tool(i, x, y + 32.0, w, dr) } else { 40.0 };
+	}
+	if k == 3 { let t = copy(BL[i].det); return b_row(i, x, y, w, dr, if starts_with(t, "You declined") || starts_with(t, "You rejected") || starts_with(t, "You stopped") { "x" } else { "check" }, t); }
+	if k == 4 { return b_row(i, x, y, w, dr, "archive", "Earlier messages were summarized to make room"); }
+	if k == 7 { return b_files(i, x, y, w, dr); }
+	if dr { box(rr(x, y, w, 60.0), 11.0, C_PANEL, C_BORDER2); ico("warn", x + 16.0, y + 20.0, 20.0, C_ASOFT); tx(x + 48.0, y, 60.0, fit("This chat is full. Start a new one to keep going.", F_BODY, w - 180.0), F_BODY, C_TEXT); if btn(x + w - 16.0 - btnw("New chat"), y + 13.0, btnw("New chat"), 34.0, "New chat", 1) { act("new"); } } 76.0
+}
+fn doing() byte[>..] {
+	if STOP_T != 0.0 { return str("Stopping"); } var i = BL.len - 1; while i >= 0 && hid(i) { i--; }
+	if i >= 0 && BL[i].kind == 2 && BL[i].st == 0 { return str(face(BL[i].tool, 1), if BL[i].det != "-" { str(" ", BL[i].det) } else { str("") }); }
+	if partial().len > 0 { return str("Writing"); } if want_large() && EP_ST == 0 && EP_ON && clock() - T0 > 1.0 { return str("Waking Adam 8B"); } str("Thinking")
+}
+fn transcript(x f32, y f32, w f32, h f32, cx f32, cw f32) {
+	let r = rr(x, y, w, h); let run = here(); var tot f32 = 24.0; HS.clear(); for i in 0..BL.len { let v = blk(i, cx, 0.0, cw, false); HS.push(v); tot += v; }
+	let pt = if run { str(trim(partial())) } else { str("") }; var dup = false; var j = BL.len - 1; while j >= 0 && BL[j].kind != 0 { if BL[j].kind == 1 && str(trim(BL[j].text)) == pt { dup = true; } j--; }
+	var ph f32 = 0.0; if pt.len > 0 && !dup { if PB_N != pt.len || PB.lw != cw { PB.text = copy(pt); rich(PB, cw); PB.lw = cw; PB_N = pt.len; } ph = lines_h(PB.lines) + 12.0; } tot += ph;
+	let loose = PLI < 0 && PLAN.state == "pending"; let plh = if loose { plan_card(cx, 0.0, cw, false) } else { 0.0 }; tot += plh; let sh f32 = if run { 36.0 } else { 0.0 }; let qh f32 = if STEER.len > 0 && run { 40.0 } else { 0.0 }; let eon = ERR.len > 0 && ERR_ID == SID; let eh f32 = if eon { 92.0 } else { 0.0 }; tot += sh + qh + eh + 24.0;
+	let mx = max(tot - h, 0.0); if FOLLOW { TSC = mx; } TSC = min(max(TSC, 0.0), mx); clip(r); var yy = y + 24.0 - TSC;
+	for i in 0..BL.len { if HS[i] > 0.0 && yy + HS[i] > y && yy < y + h { let _h = blk(i, cx, yy, cw, true); } yy += HS[i]; }
+	if ph > 0.0 { draw_rich(PB, cx, yy, cw, -1, C_TEXT); yy += ph; } if loose { let _p = plan_card(cx, yy, cw, true); yy += plh; }
+	if run { spin(cx - 1.0, yy + 6.0, 18.0, C_ACCENT); var xx = cx + 25.0; xx += tx(xx, yy, 30.0, fit(doing(), F_BODY, cw - 200.0), F_BODY, C_SOFT) + 12.0; spine_reload(); tx(xx, yy, 30.0, str((clock() - T0) as int, "s", if SPJ_N > 0 { str(" \xc2\xb7 step ", SPJ_N, " of 22") } else { str("") }, " \xc2\xb7 Esc stops"), F_SMALL, C_DIM); yy += sh; }
+	if qh > 0.0 { let sw = min(tw(F_BODY, STEER) + 56.0, cw * 0.84); box(rr(cx + cw - sw, yy, sw, 36.0), 14.0, C_PANEL, C_BORDER2); ico("clock", cx + cw - sw + 14.0, yy + 10.0, 16.0, C_DIM); tx(cx + cw - sw + 38.0, yy, 36.0, fit(STEER, F_BODY, sw - 52.0), F_BODY, C_SOFT); yy += qh; }
+	if eon { let off = EP_ST == 2; box(rr(cx, yy, cw, 78.0), 11.0, C_PANEL, C_BORDER2); ico("warn", cx + 16.0, yy + 15.0, 20.0, C_ERR); tx(cx + 48.0, yy + 10.0, 28.0, if off { "Adam 8B is not running" } else { "Something went wrong" }, F_SEMI, C_TEXT); tx(cx + 48.0, yy + 38.0, 24.0, fit(if off { str("Your message is saved. Start Adam, then try again.") } else { clean_label(ERR) }, F_SMALL, cw - 270.0), F_SMALL, C_DIM); if btn(cx + cw - 16.0 - btnw("Try again"), yy + 22.0, btnw("Try again"), 34.0, "Try again", if off { 0 } else { 1 }) { act(str("redo:", BL.len - 1, ":")); } if off && btn(cx + cw - 24.0 - btnw("Try again") - btnw("Start Adam"), yy + 22.0, btnw("Start Adam"), 34.0, "Start Adam", 1) { start_adam(); } }
+	sel_mouse(r); let was = TSC; scroller(rr(x, y, w - 2.0, h), tot, TSC, 801); if TSC != was { FOLLOW = TSC >= mx - 2.0; DIRTY = 3; } unclip();
+	if !FOLLOW && mx - TSC > 200.0 { let b = rr(cx + cw * 0.5 - 17.0, y + h - 44.0, 34.0, 34.0); let hv = hov(b); if tap(b, "Jump to latest") { FOLLOW = true; } box(b, 17.0, if hv { C_HOV } else { C_PANEL2 }, C_BORDER2); ico("down", b.x + 8.0, b.y + 9.0, 18.0, C_TEXT); COVN.push(b); }
+}
+fn mode_name(m const byte[:]) byte[>..] { str(if m == "ask" { "Ask" } else if m == "plan" { "Plan first" } else if m == "auto" { "Auto" } else { "Build" }) }
+fn mode_ic(m const byte[:]) byte[>..] { str(if m == "ask" { "chat" } else if m == "plan" { "map" } else if m == "auto" { "fast" } else { "hammer" }) }
+fn model_name() byte[>..] { if BACKEND != "helium" { let m = active_model(); return if m.len > 0 { str(m) } else { backend_name() }; } str(if D_BRAIN == "mini" { "Adam Mini" } else if D_BRAIN == "large" { "Adam 8B" } else { "Adam" }) }
+fn mi(t const byte[:], s const byte[:], ic const byte[:], a const byte[:], on bool) Mi { Mi{ t: str(t), s: str(s), ic: str(ic), a: str(a), on: on } }
+fn menu_items(k int, o Mi[>..]&) {
+	o.clear();
+	if k == 1 { o.push(mi("Build", "Edits files and asks before risky commands", "hammer", "mode:build", D_MODE == "build")); o.push(mi("Plan first", "Drafts a plan for you to approve", "map", "mode:plan", D_MODE == "plan")); o.push(mi("Ask", "Reads and answers without changing anything", "chat", "mode:ask", D_MODE == "ask")); o.push(mi("Auto", "Runs commands without stopping to ask", "fast", "mode:auto", D_MODE == "auto")); }
+	if k == 2 { let h = BACKEND == "helium"; o.push(mi("Adam", "Picks Mini or 8B for each message", "spark", "brain:auto", h && D_BRAIN == "auto")); o.push(mi("Adam Mini", "Instant facts, definitions and math", "bolt", "brain:mini", h && D_BRAIN == "mini")); o.push(mi("Adam 8B", "Coding, files and tools", "cpu", "brain:large", h && D_BRAIN == "large")); if !h { o.push(mi(model_name(), str("Running on ", backend_name()), "globe", "none", true)); } o.push(mi("Other models", "Ollama or any API", "gear", "settings:4", false)); }
+	if k == 3 { for p in RECENT { o.push(mi(base_name(p), tilde(p), "folder", str("ws:", p), p == WS)); } if WS == home() || RECENT.len == 0 { o.push(mi("Home folder", "Chat without a project", "folder", str("ws:", home()), WS == home())); } o.push(mi("Choose another folder", "", "plus", "folder", false)); }
+}
+fn open_menu(k int, r ui::Rect) { MENU = k; MR = r; MSC = 0.0; MSEL = 0; var o Mi[>..] = []; menu_items(k, o); for i in 0..o.len { if o[i].on { MSEL = i; } } DIRTY = 3; }
+fn nav(n int, s int&) bool { for i in 0..EVQ.len { if EVQ[i].u || EVQ[i].k != 1 { continue; } let k = EVQ[i].sc; if k == 82 { s = if s > 0 { s - 1 } else { n - 1 }; EVQ[i].u = true; } if k == 81 { s = if s < n - 1 { s + 1 } else { 0 }; EVQ[i].u = true; } if k == 40 || k == 88 { EVQ[i].u = true; return n > 0; } } false }
+fn mrow(m Mi&, r ui::Rect, sel bool) {
+	if sel { box(r, 8.0, C_HOV, -1); } let two = m.s.len > 0; ico(m.ic, r.x + 12.0, r.y + (r.h - 18.0) * 0.5, 18.0, if m.on { C_ASOFT } else { C_SOFT }); let w = r.w - 72.0;
+	if two { tx(r.x + 42.0, r.y + 6.0, 20.0, fit(m.t, F_BODY, w), F_BODY, C_TEXT); tx(r.x + 42.0, r.y + 26.0, 18.0, fit(m.s, F_SMALL, w), F_SMALL, C_DIM); } else { tx(r.x + 42.0, r.y, r.h, fit(m.t, F_BODY, w), F_BODY, C_TEXT); }
+	if m.on { ico("check", r.x + r.w - 28.0, r.y + (r.h - 17.0) * 0.5, 17.0, C_ASOFT); }
+}
+fn menu() {
+	var o Mi[>..] = []; menu_items(MENU, o); var h f32 = 14.0; for m in o { h += if m.s.len > 0 { 50.0 } else { 38.0 }; } let w f32 = 340.0; let x = min(max(MR.x, 10.0), WF - w - 10.0); let up = MR.y - h - 8.0; let y = if up > 10.0 { up } else { min(MR.y + MR.h + 8.0, HF - h - 10.0) };
+	let r = rr(x, y, w, h); if MPRESS && !inside(r, MX, MY) { MENU = 0; MPRESS = false; DIRTY = 3; return; } shadow(r, 12.0); box(r, 12.0, C_PANEL, C_BORDER2);
+	let go = nav(o.len, MSEL); var yy = y + 7.0; for i in 0..o.len { let rh f32 = if o[i].s.len > 0 { 50.0 } else { 38.0 }; let q = rr(x + 7.0, yy, w - 14.0, rh); if hov(q) && LASTC != MY as real { MSEL = i; } let t = tap(q, o[i].t); mrow(o[i], q, MSEL == i); if t || (go && MSEL == i) { let a = copy(o[i].a); MENU = 0; act(a); return; } yy += rh; }
+}
+fn chip(ic const byte[:], label const byte[:], x f32, y f32, t const byte[:], mxw f32) f32, bool {
+	let l = fit(label, F_SMSB, mxw); let lw = tw(F_SMSB, l); let w = if l.len > 0 { lw + 52.0 } else { 34.0 }; let r = rr(x, y, w, 30.0); let hv = hov(r); let hit = tap(r, t); if hv { box(r, 8.0, C_HOV, -1); }
+	ico(ic, x + 8.0, y + 7.0, 16.0, if hv { C_TEXT } else { C_SOFT }); if l.len > 0 { tx(x + 29.0, y, 30.0, l, F_SMSB, if hv { C_TEXT } else { C_SOFT }); ico("down", x + w - 19.0, y + 9.0, 12.0, C_DIM); } tip(r, t); return w, hit;
+}
+fn composer_h(cw f32) f32 { ed_wrap(CE, F_BODY, cw - 38.0); min(max(CE.ls.len, 1), 11) as f32 * 23.0 + 68.0 }
+fn send() {
+	let t = str(trim(CE.b)); if t.len == 0 { return; } if t[0] == '/' && CITEMS.len > 0 && CKIND == 2 { return; }
+	if RUNNING && RSID != SID { toast("Adam is still working in another chat.", "Go there", str("open:", RSID)); return; }
+	if here() { append_file(str(ctx_dir(), "/", RSID, ".ctl"), str("redirect ", clean_label(t), "\n")); STEER = if STEER.len > 0 { str(STEER, ". ", t) } else { copy(t) }; ed_set(CE, ""); FOLLOW = true; return; }
+	if HELPING { return; } if PLAN.state == "pending" && PLAN_DIRTY { PLAN.text = copy(PLE.b); plan_save(SID, PLAN); PLAN_DIRTY = false; }
+	ed_set(CE, ""); start_turn(t); FOC = 1;
+}
+fn compl() {
+	CKIND = 0; CITEMS.clear(); if FOC != 1 || CE.cur != CE.sel || TOP > 0 || CE.b == CDIS { return; } if CDIS.len > 0 && CE.b != CDIS { CDIS.clear(); } var k = CE.cur; while k > 0 && CE.b[k - 1] != ' ' && CE.b[k - 1] != '\n' { k--; } if k == CE.cur { return; } let q = lc(CE.b[k + 1..CE.cur]); CTOK = k;
+	if CE.b[k] == '/' && k == 0 { CKIND = 2; for m in cmds() { let nm = after(m.s, "/", ' '); if m.s.len > 0 && starts_with(nm, q) { CITEMS.push(mi(str("/", nm), m.t, m.ic, m.a, false)); } } }
+	if CE.b[k] == '@' && find(q, ":", 0) < 0 { CKIND = 1; index_files(); for pass in 0..3 { for f in FIDX { if CITEMS.len >= 7 { break; } let l = lc(f); let bn = lc(base_name(f)); let ok = if pass == 0 { starts_with(bn, q) } else if pass == 1 { find(bn, q, 0) > 0 } else { find(l, q, 0) >= 0 && find(bn, q, 0) < 0 }; if ok { CITEMS.push(mi(base_name(f), f, "file", str("mention:", f), false)); } } } }
+	if CITEMS.len == 0 { CKIND = 0; return; } if CSEL >= CITEMS.len { CSEL = 0; }
+	for i in 0..EVQ.len { if EVQ[i].u || EVQ[i].k != 1 { continue; } let s = EVQ[i].sc; if s == 43 { EVQ[i].sc = 40; } if s == 41 { CDIS = copy(CE.b); EVQ[i].u = true; CKIND = 0; CITEMS.clear(); return; } }
+	if nav(CITEMS.len, CSEL) { pick_compl(CSEL); }
+}
+fn pick_compl(i int) { let a = copy(CITEMS[i].a); let k = CKIND; CKIND = 0; CITEMS.clear(); if k == 2 { ed_set(CE, ""); act(a); return; } CE.sel = CTOK; ed_put(CE, str("@file:", a[8..], " "), 0); }
+fn pop_geo(cy f32, ch f32) int, bool { let a = ((cy - 77.0) / 38.0) as int; let b = ((HF - cy - ch - 30.0) / 38.0) as int; let n = min(CITEMS.len, 9); let up = a >= n || a >= b; return min(n, max(if up { a } else { b }, 1)), up; }
+fn popup(cx f32, cy f32, cw f32) {
+	if CKIND == 0 { return; } let n, up = pop_geo(cy, composer_h(cw)); let h = n as f32 * 38.0 + 14.0; let w = min(cw, 480.0); let y = if up { cy - h - 8.0 } else { cy + composer_h(cw) + 8.0 }; let r = rr(cx, y, w, h); shadow(r, 12.0); box(r, 12.0, C_PANEL, C_BORDER2); LAYER = 1; COVN.push(r);
+	if WHL != 0.0 && hov(r) { CSEL = min(max(CSEL + (if WHL > 0.0 { -1 } else { 1 }), 0), CITEMS.len - 1); WHL = 0.0; } let s0 = max(CSEL - n + 1, 0); if CITEMS.len > n { ui::fill_rect(G, rr(cx + w - 7.0, y + 9.0 + (h - 18.0) * s0 as f32 / CITEMS.len as f32, 3.0, (h - 18.0) * n as f32 / CITEMS.len as f32), 1.5, col(C_BORDER2)); }
+	for i in s0..s0 + n { let q = rr(cx + 7.0, y + 7.0 + (i - s0) as f32 * 38.0, w - 14.0, 38.0); if tap(q, CITEMS[i].t) { pick_compl(i); LAYER = 0; return; } if i == CSEL || hov(q) { box(q, 8.0, C_HOV, -1); } ico(CITEMS[i].ic, q.x + 11.0, q.y + 11.0, 16.0, C_SOFT); let a = tx(q.x + 38.0, q.y, 38.0, fit(CITEMS[i].t, F_BODY, w * 0.5), F_BODY, C_TEXT); tx(q.x + 50.0 + a, q.y, 38.0, fit(CITEMS[i].s, F_SMALL, q.w - a - 62.0), F_SMALL, C_DIM); } LAYER = 0;
+}
+fn composer(cx f32, cy f32, cw f32, ch f32) {
+	let run = here(); let r = rr(cx, cy, cw, ch); box(r, 15.0, C_PANEL, if FOC == 1 && TOP == 0 { C_BORDER2 } else { C_BORDER }); compl();
+	let hint = if run { str("Steer Adam while it works") } else if RUNNING { str("Adam is working in another chat") } else if PLAN.state == "rejected" && PLI >= 0 && last_user_at() < PLI { str("Say what to change in the plan") } else if BL.len > 0 { str("Reply or ask for a change") } else { str("Ask Adam anything") };
+	let fl = ed_ui(CE, rr(cx + 18.0, cy + 14.0, cw - 36.0, ch - 68.0), F_BODY, 23.0, 1, 1, true, hint);
+	if (fl & 2) != 0 { CSEL = 0; if want_large() && !RUNNING && !EP_ON && NOW - LAST_USE > 97.0 && NOW - EP_DONE_T > 97.0 { probe(); } }
+	if (fl & 1) != 0 { let k = ask_at(); if CE.b.len == 0 && k >= 0 && !run { act(str("decide:once:", k)); } else { act("send"); } } if (fl & 4) != 0 && CE.b.len == 0 { let u = last_user(BL.len - 1); if u.len > 0 { ed_set(CE, u); } }
+	let by = cy + ch - 40.0; var x = cx + 9.0; let tight = cw < 520.0;
+	let w1, h1 = chip("folder", if tight { str("") } else if WS == home() { str("Choose folder") } else { base_name(WS) }, x, by, "Project folder", 170.0); if h1 { open_menu(3, rr(x, by, w1, 30.0)); } x += w1 + 2.0;
+	let w2, h2 = chip(mode_ic(D_MODE), if tight { str("") } else { mode_name(D_MODE) }, x, by, "Mode (Shift Tab)", 120.0); if h2 { open_menu(1, rr(x, by, w2, 30.0)); } x += w2 + 2.0;
+	let w3, h3 = chip(if BACKEND != "helium" { "globe" } else if D_BRAIN == "mini" { "bolt" } else if D_BRAIN == "large" { "cpu" } else { "spark" }, model_name(), x, by, "Model", 150.0); if h3 { open_menu(2, rr(x, by, w3, 30.0)); }
+	let full = trim(CE.b).len > 0; let b = rr(cx + cw - 43.0, by - 2.0, 34.0, 34.0); let hv = hov(b);
+	if run && !full { if tap(b, "Stop") { stop_turn(); } box(b, 17.0, if hv { C_TEXT } else { C_SOFT }, -1); ico("stop", b.x + 7.0, b.y + 7.0, 20.0, C_BG); tip(b, "Stop (Esc)"); } else { if tap(b, "Send") && full { act("send"); } box(b, 17.0, if full { if hv { C_ASOFT } else { C_ACCENT } } else { C_PANEL2 }, -1); ico("up", b.x + 8.0, b.y + 8.0, 18.0, if full { C_INK } else { C_DIM }); if full { tip(b, if run { "Steer (Enter)" } else { "Send (Enter)" }); } }
+	popup(cx, cy, cw);
+}
+fn status_line() int, byte[>..] { if BACKEND == "helium" && D_BRAIN == "mini" { return if MH_ST == 2 { 2 } else if MH_ST == 0 { 0 } else { 1 }, str(if MH_ST == 2 { "Adam Mini is offline" } else { "Adam Mini is ready" }); } let nm = if BACKEND == "helium" { str("Adam") } else { backend_name() }; if busy(7) || EP_ST == 0 { return 0, if BACKEND == "helium" { str("Waking Adam 8B") } else { str("Connecting to ", nm) }; } if EP_ST == 1 { return 1, str(nm, " is ready"); } return 2, str(nm, " is offline"); }
+fn dot(x f32, y f32, st int) { if st == 0 { spin(x - 4.0, y - 4.0, 16.0, C_ACCENT); } else { ui::fill_circle(G, rr(x, y, 8.0, 8.0), col(if st == 1 { C_ADD } else { C_ERR })); } }
+fn hero(x f32, w f32, cx f32, cw f32, ch f32) {
+	let st, sl = status_line(); let nof = WS == home(); let tot = 52.0 + 18.0 + 38.0 + 8.0 + 24.0 + 26.0 + ch + 22.0 + 3.0 * 44.0; var y = max((HF - tot) * 0.45, 60.0); let mid = x + w * 0.5;
+	if HAS_LOGO { ui::draw_image(G, rr(snp(mid - 26.0), snp(y), 52.0, 52.0), LOGO, ui::rgb(255, 255, 255)); } y += 70.0; tc(cx, y, cw, 38.0, "What should we work on?", F_BIG, C_TEXT); y += 46.0;
+	let s2 = if st == 1 { str(sl, if BACKEND == "helium" { " \xc2\xb7 runs on this computer" } else { "" }) } else { copy(sl) }; let sw = tw(F_BODY, s2); if st == 2 && BACKEND == "helium" { let bw = btnw("Start Adam"); let x0 = mid - (sw + 18.0 + bw + 14.0) * 0.5; dot(x0, y + 8.0, st); tx(x0 + 18.0, y, 24.0, s2, F_BODY, C_SOFT); if btn(x0 + sw + 32.0, y - 3.0, bw, 30.0, "Start Adam", 1) { start_adam(); } } else { let x0 = mid - (sw + 18.0) * 0.5; dot(x0, y + 8.0, st); tx(x0 + 18.0, y, 24.0, s2, F_BODY, C_SOFT); }
+	y += 50.0; composer(cx, y, cw, ch); y += ch + 22.0; if CKIND > 0 { let _n, up = pop_geo(y - ch - 22.0, ch); if !up { return; } }
+	let t = split(if nof { "folder:Choose a project folder:Adam can then read, edit and run it:folder|bolt:Who was Ada Lovelace?:Instant from Adam Mini:say:Who was Ada Lovelace?|bolt:What is 17% of 2340?:Instant from Adam Mini:say:What is 17% of 2340?" } else { "eye:Explain how this project works:Reads the main files first:say:Explain how this project works. Read the main files first.|search:Find a bug and fix it:Shows every edit with undo:say:Find one real bug in this project and fix it. Show me what you changed.|check:Run the tests:Fixes what fails:say:Run this project's tests and fix anything that fails." }, '|');
+	for i in 0..t.len { let p = split(t[i], ':'); let r = rr(cx, y + i as f32 * 44.0, cw, 42.0); let hv = hov(r); if tap(r, p[1]) { if p[3] == "folder" { pick_folder(); } else { ed_set(CE, p[4]); FOC = 1; if nof { act("send"); } } } if hv { box(r, 10.0, C_PANEL, -1); } ico(p[0], cx + 14.0, r.y + 12.0, 18.0, if hv { C_ASOFT } else { C_DIM }); let a = tx(cx + 46.0, r.y, 42.0, fit(p[1], F_BODY, cw - 60.0), F_BODY, if hv { C_TEXT } else { C_SOFT }); if a + 60.0 + tw(F_SMALL, p[2]) < cw - 20.0 { tr(cx + cw - 14.0, r.y, 42.0, p[2], F_SMALL, C_DIM); } }
+}
+fn chat(x f32, w f32) {
+	let cw = min(760.0, w - 48.0); let cx = snp(x + (w - cw) * 0.5); let ch = composer_h(cw); prep(); groups(); if BL.len == 0 && !here() && ERR.len == 0 { hero(x, w, cx, cw, ch); return; }
+	let cy = HF - ch - 18.0; transcript(x, 50.0, w, cy - 58.0, cx, cw); composer(cx, cy, cw, ch);
+}
+fn head(x f32, w f32) {
+	ui::fill_rect(G, rr(x, 0.0, w, 50.0), 0.0, col(C_BG)); var xx = x + 14.0; if !SIDE_ON || WF < 700.0 { if ibtn("side", xx, 9.0, 32.0, "Show chats (Ctrl B)", false) { SIDE_ON = !SIDE_ON; } xx += 36.0; if ibtn("plus", xx, 9.0, 32.0, "New chat (Ctrl N)", false) { act("new"); } xx += 42.0; } else { xx += 8.0; }
+	let bs = 4.0 * 36.0 + 12.0; if BL.len > 0 { tx(xx, 0.0, 50.0, fit(if SID.len > 0 { sess_title(SID) } else { str("New chat") }, F_SEMI, w - bs - (xx - x) - 20.0), F_SEMI, C_TEXT); hline(x, 49.0, w, C_BORDER); }
+	if PANEL_ON { return; } let t = split("diff:Changes|file:Files|term:Terminal (Ctrl J)|steps:Steps", '|'); for i in 0..4 { let p = split(t[i], ':'); if ibtn(p[0], x + w - bs + i as f32 * 36.0, 9.0, 32.0, p[1], false) { open_panel(i); } }
+}
+fn open_panel(i int) { PANEL_ON = true; PTAB = i; if i == 0 { chg_last(); } if i == 2 { term_start(); FOC = 3; } DIRTY = 3; }
+fn chg_last() { var i = BL.len - 1; while i >= 0 { if BL[i].kind == 7 { chg_open(BL[i].src); return; } i--; } }
+fn day_of(mt int) int { let now = time_ns() / 1000000000 + TZO; let d0 = now - now % 86400; let m = mt + TZO; if m >= d0 { 0 } else if m >= d0 - 86400 { 1 } else if m >= d0 - 604800 { 2 } else { 3 } }
+fn archive(id const byte[:], back bool) {
+	if !safe_id(id) || (RUNNING && RSID == id) { return; } let d = ctx_dir(); let a = if back { str(d, "/.archive") } else { copy(d) }; let z = if back { copy(d) } else { str(d, "/.archive") }; make_dirs(z); run_command(str("mv -n -- ", desk_shq(a), "/", desk_shq(id), ".* ", desk_shq(z), "/ 2>/dev/null")); scan_sessions(); if !back { if SID == id { new_chat(); } toast("Chat archived", "Undo", str("unarchive:", id)); }
+}
+fn sidebar(sw f32) {
+	ui::fill_rect(G, rr(0.0, 0.0, sw, HF), 0.0, col(C_BG2)); ui::fill_rect(G, rr(sw - 1.0, 0.0, 1.0, HF), 0.0, col(C_BORDER)); if HAS_LOGO { ui::draw_image(G, rr(16.0, 13.0, 24.0, 24.0), LOGO, ui::rgb(255, 255, 255)); } tx(48.0, 0.0, 50.0, "Amni-AI", F_SEMI, C_TEXT); if ibtn("side", sw - 42.0, 9.0, 32.0, "Hide chats (Ctrl B)", false) { SIDE_ON = false; }
+	let t = split("plus:New chat:Ctrl N:new|search:Search:Ctrl K:palette", '|'); for i in 0..2 { let p = split(t[i], ':'); let r = rr(8.0, 56.0 + i as f32 * 36.0, sw - 17.0, 34.0); let hv = hov(r); if tap(r, p[1]) { act(p[3]); } if hv { box(r, 8.0, C_HOV, -1); } ico(p[0], 17.0, r.y + 8.0, 18.0, if hv { C_TEXT } else { C_SOFT }); tx(45.0, r.y, 34.0, p[1], F_BODY, if hv { C_TEXT } else { C_SOFT }); if hv { tr(r.x + r.w - 10.0, r.y, 34.0, p[2], F_SMALL, C_DIM); } }
+	let top f32 = 138.0; let bot = HF - 54.0; let area = rr(0.0, top, sw - 1.0, bot - top); var tot f32 = 8.0; var g = -1; for s in SS { let d = day_of(s.mt); if d != g { tot += 32.0; g = d; } tot += 34.0; } clip(area); var y = top - SSC; g = -1;
+	for i in 0..SS.len {
+		let d = day_of(SS[i].mt); if d != g { g = d; tx(17.0, y + 6.0, 26.0, if d == 0 { "Today" } else if d == 1 { "Yesterday" } else if d == 2 { "Previous 7 days" } else { "Earlier" }, F_SMALL, C_DIM); y += 32.0; }
+		if y + 34.0 > top && y < bot { let r = rr(8.0, y, sw - 17.0, 33.0); let hv = hov(r); let on = SS[i].id == SID; let run = RUNNING && RSID == SS[i].id; if on || hv { box(r, 8.0, if on { C_PANEL2 } else { C_PANEL }, -1); } var rt f32 = 18.0; if hv && !run { rt = 40.0; let id = copy(SS[i].id); if ibtn("archive", r.x + r.w - 31.0, y + 3.0, 27.0, "Archive", false) { act(str("archive:", id)); } } if run { rt = 40.0; spin(r.x + r.w - 26.0, y + 8.0, 17.0, C_ACCENT); } let tt = copy(SS[i].title); if tap(r, tt) { act(str("open:", SS[i].id)); } tx(17.0, y, 33.0, fit(tt, F_BODY, r.w - rt), F_BODY, if on || hv { C_TEXT } else { C_SOFT }); }
+		y += 34.0;
+	}
+	scroller(area, tot, SSC, 802); unclip(); if SS.len == 0 { tx(17.0, top + 6.0, 26.0, "Your chats show up here", F_SMALL, C_DIM); }
+	hline(0.0, HF - 53.0, sw - 1.0, C_BORDER); let st, sl = status_line(); let r = rr(8.0, HF - 44.0, sw - 17.0, 35.0); let hv = hov(r); if tap(r, "Settings") { act("settings:0"); } if hv { box(r, 8.0, C_HOV, -1); } dot(20.0, r.y + 13.5, st); tx(42.0, r.y, 35.0, fit(sl, F_SMALL, sw - 100.0), F_SMALL, if hv { C_TEXT } else { C_SOFT }); ico("gear", r.x + r.w - 27.0, r.y + 9.0, 17.0, if hv { C_TEXT } else { C_DIM }); tip(r, "Settings (Ctrl ,)");
+}
+fn spine_reload() {
+	if clock() - SPJ_T < 1.0 && SPJ_ID == SID { return; } SPJ_T = clock(); SPJ_ID = copy(SID); SPJ_N = 0; SPT.clear(); for i in 0..22 { SPT.push(str("")); } var t byte[>..] = []; if SID.len == 0 || !read_file(str(ctx_dir(), "/", SID, ".spine.jsonl"), t) { return; }
+	for ln in split(t, '\n') { if ln.len == 0 { continue; } var d = json::Doc{}; let r, e = json::parse(ln, d); if e.len != 0 || r < 0 { continue; } let n = jint(d, json::member(d, r, "step"), 0); if n >= 1 && n <= 22 { SPT[n - 1] = str(jstr(d, json::member(d, r, "finding"))); } } for i in 0..22 { if SPT[i].len > 0 { SPJ_N++; } }
+}
+fn blank(x f32, y f32, w f32, ic const byte[:], a const byte[:], b const byte[:]) { ico(ic, x + w * 0.5 - 14.0, y, 28.0, C_BORDER2); tc(x, y + 42.0, w, 24.0, a, F_SEMI, C_SOFT); var ls Line[>..] = []; var p = Line{}; wrap_st(b, "", F_SMALL, min(w - 48.0, 320.0), p, ls); for i in 0..ls.len { tc(x, y + 70.0 + i as f32 * 20.0, w, 20.0, ls[i].t, F_SMALL, C_DIM); } }
+fn tab_changes(x f32, y f32, w f32, h f32) {
+	var bi = -1; for i in 0..BL.len { if BL[i].kind == 7 && BL[i].src == CHREF { bi = i; } } if bi < 0 || CHREF.len == 0 { if CHREF.len == 0 { chg_last(); } blank(x, y + h * 0.3, w, "diff", "No changes yet", if WS == home() { "Choose a project folder and every edit Adam makes shows up here with undo." } else { "When Adam edits files you can review and undo them here." }); return; }
+	if CHST == 1 { spin(x + w * 0.5 - 12.0, y + h * 0.4, 24.0, C_ACCENT); return; } if PROPS.len == 0 { blank(x, y + h * 0.3, w, "diff", "Nothing left to review", "These files already match how they were before this turn."); return; } let gone = BL[bi].res == "undone"; let ul = if gone { "Redo all" } else { "Undo all" }; var xx = x + 18.0; xx += tx(xx, y, 48.0, if gone { str("Changes undone") } else { str(cnt(PROPS.len, "file", "files"), " changed") }, F_SEMI, C_TEXT) + 10.0; if !gone { xx += tx(xx, y, 48.0, str("+", BL[bi].before), F_SMSB, C_ADD) + 8.0; tx(xx, y, 48.0, str("-", BL[bi].after), F_SMSB, C_ERR); }
+	if btn(x + w - 14.0 - btnw(ul), y + 8.0, btnw(ul), 32.0, ul, 0) && !RUNNING { var ps byte[>..][>..] = []; for p in PROPS { ps.push(copy(p.path)); } chg_move(CHREF, !gone, ps); }
+	let top = y + 48.0; let area = rr(x, top, w, h - 48.0); if OPENED.len > 0 { var oy f32 = 0.0; for i in 0..PROPS.len { if PROPS[i].path == OPENED { PROPS[i].open = true; PSC[0] = oy; OPENED.clear(); break; } oy += 40.0 + (if PROPS[i].open { min(PROPS[i].dl.len, 1400) as f32 * 20.0 + 14.0 } else { 0.0 }); } }
+	clip(area); var yy = top - PSC[0]; var tot f32 = 14.0;
+	for i in 0..PROPS.len {
+		let r = rr(x + 12.0, yy, w - 24.0, 36.0); let hv = hov(r); let n = min(PROPS[i].dl.len, 1400); let dh = if PROPS[i].open { n as f32 * 20.0 + 14.0 } else { 0.0 };
+		if yy + 40.0 + dh > top && yy < top + area.h {
+			box(rr(x + 12.0, yy, w - 24.0, 36.0 + dh), 9.0, C_BG, C_BORDER); if hv && !gone && ibtn("undo", x + w - 44.0, yy + 4.0, 28.0, "Undo this file", false) && !RUNNING { var ps byte[>..][>..] = []; ps.push(copy(PROPS[i].path)); chg_move(CHREF, true, ps); } if hv && ibtn("file", x + w - 76.0, yy + 4.0, 28.0, "Open file", false) { let p = str(WS, "/", PROPS[i].path); show_file(p); clip(rr(0.0, 0.0, WF, HF)); return; }
+			if tap(r, str("diff ", PROPS[i].path)) { PROPS[i].open = !PROPS[i].open; } ico(if PROPS[i].open { "down" } else { "right" }, x + 20.0, yy + 11.0, 14.0, C_DIM); var fx = x + 42.0; fx += tx(fx, yy, 36.0, tail_fit(PROPS[i].path, F_MONO, w - 210.0), F_MONO, C_TEXT) + 10.0; if PROPS[i].st.len > 0 { fx += tx(fx, yy, 36.0, PROPS[i].st, F_SMALL, if PROPS[i].st == "New" { C_ADD } else { C_ERR }) + 8.0; } if PROPS[i].add > 0 { fx += tx(fx, yy, 36.0, str("+", PROPS[i].add), F_SMALL, C_ADD) + 7.0; } if PROPS[i].del > 0 { tx(fx, yy, 36.0, str("-", PROPS[i].del), F_SMALL, C_ERR); }
+			if PROPS[i].open { hline(x + 13.0, yy + 36.0, w - 26.0, C_BORDER); draw_diff(PROPS[i].dl, x + 12.0, yy + 43.0, w - 24.0, n, true); }
+		}
+		yy += 40.0 + dh; tot += 40.0 + dh;
+	}
+	scroller(area, tot, PSC[0], 803); unclip();
+}
+fn ft_load(dir const byte[:], d int, at int) {
+	var ls byte[>..] = []; if !list_dir(dir, ls) { return; } var a Ent[>..] = []; var ds byte[>..][>..] = []; var fs byte[>..][>..] = []; for n in split(ls, '\n') { if n.len == 0 || n == "." || n == ".." || n == ".git" { continue; } if is_dir(joinp(dir, n)) { ds.push(str(n)); } else { fs.push(str(n)); } } sort_names(ds); sort_names(fs);
+	for k in 0..at { a.push(copy(FT[k])); } for n in ds { a.push(Ent{ name: copy(n), path: joinp(dir, n), dir: true, d: d }); } for n in fs { a.push(Ent{ name: copy(n), path: joinp(dir, n), d: d }); } for k in at..FT.len { a.push(copy(FT[k])); } FT = copy(a);
+}
+fn sort_names(a byte[>..][>..]&) { for i in 1..a.len { let v = copy(a[i]); let l = lc(v); var k = i; while k > 0 && gt(lc(a[k - 1]), l) { a[k] = copy(a[k - 1]); k--; } a[k] = copy(v); } }
+fn gt(a const byte[:], b const byte[:]) bool { var i = 0; while i < a.len && i < b.len { if a[i] != b[i] { return a[i] > b[i]; } i++; } a.len > b.len }
+fn joinp(d const byte[:], n const byte[:]) byte[>..] { str(d, if ends_with(d, "/") { "" } else { "/" }, n) }
+fn tab_files(x f32, y f32, w f32, h f32) {
+	if FT_DIR != WS { FT.clear(); FT_DIR = copy(WS); ft_load(WS, 0, 0); PSC[1] = 0.0; }
+	if ED_PATH.len > 0 {
+		let dirty = FE.b != ED_ORIG; if ibtn("left", x + 10.0, y + 8.0, 32.0, "All files", false) { ED_PATH.clear(); return; } var bx = x + w - 14.0; if ED_MSG.len == 0 { let sw = btnw("Save"); bx -= sw; if btn(bx, y + 8.0, sw, 32.0, "Save", if dirty { 1 } else { 2 }) { save_file(); } bx -= 7.0; } let at = ibtn("chat", bx - 32.0, y + 8.0, 32.0, "Ask about this file", false); if at { ed_put(CE, str("@file:", relp(ED_PATH), " "), 0); FOC = 1; } tx(x + 50.0, y, 48.0, str(tail_fit(relp(ED_PATH), F_MONO, bx - x - 110.0), if dirty { " \xe2\x80\xa2" } else { "" }), F_MONO, C_TEXT); hline(x, y + 48.0, w, C_BORDER);
+		if ED_MSG.len > 0 { blank(x, y + h * 0.3, w, "file", ED_MSG, ""); return; } let gw = tw(F_MONO, str(FE.ls.len)) + 28.0; let r = rr(x + gw, y + 56.0, w - gw - 14.0, h - 64.0); let _e = ed_ui(FE, r, F_MONO, 20.0, 5, 2, false, "Empty file"); clip(rr(x, r.y, gw, r.h)); let r0 = (FE.sy / 20.0) as int; for k in r0..min(r0 + (r.h / 20.0) as int + 2, FE.ls.len) { tr(x + gw - 12.0, r.y - FE.sy + k as f32 * 20.0, 20.0, str(k + 1), F_MONO, C_BORDER2); } unclip(); return;
+	}
+	tx(x + 18.0, y, 48.0, fit(if WS == home() { str("Home") } else { base_name(WS) }, F_SEMI, w - 80.0), F_SEMI, C_TEXT); if ibtn("retry", x + w - 46.0, y + 8.0, 32.0, "Refresh", false) { FT_DIR.clear(); } let area = rr(x, y + 48.0, w, h - 48.0); clip(area); var yy = area.y - PSC[1];
+	for i in 0..FT.len {
+		if yy + 28.0 > area.y && yy < area.y + area.h { let r = rr(x + 8.0, yy, w - 18.0, 28.0); let hv = hov(r); let ind = x + 18.0 + FT[i].d as f32 * 16.0; if hv { box(r, 7.0, C_HOV, -1); } if FT[i].dir { ico(if FT[i].open { "down" } else { "right" }, ind, yy + 8.0, 12.0, C_DIM); } ico(if FT[i].dir { "folder" } else { "file" }, ind + 18.0, yy + 6.0, 16.0, if FT[i].dir { C_ACCENT } else { C_DIM }); tx(ind + 42.0, yy, 28.0, fit(FT[i].name, F_BODY, x + w - ind - 60.0), F_BODY, if hv { C_TEXT } else { C_SOFT });
+			if tap(r, str("entry ", FT[i].name)) { if !FT[i].dir { let p = copy(FT[i].path); open_file(p); clip(rr(0.0, 0.0, WF, HF)); return; } let d = FT[i].d; if FT[i].open { FT[i].open = false; var a Ent[>..] = []; var j = i + 1; while j < FT.len && FT[j].d > d { j++; } for k in 0..i + 1 { a.push(copy(FT[k])); } for k in j..FT.len { a.push(copy(FT[k])); } FT = copy(a); } else { FT[i].open = true; let p = copy(FT[i].path); ft_load(p, d + 1, i + 1); } break; } }
+		yy += 28.0;
+	}
+	scroller(area, FT.len as f32 * 28.0 + 14.0, PSC[1], 804); unclip();
+}
+fn tab_term(x f32, y f32, w f32, h f32) {
+	if TLW != w || TLEN != TOUT.len { TLINES.clear(); for ln in split(plain(TOUT), '\n') { wrap_mono(ln, w - 40.0, TLINES); } TLW = w; TLEN = TOUT.len; PSC[2] = 1.0e7 as f32; } let area = rr(x, y + 8.0, w, h - 62.0); let tot = TLINES.len as f32 * 20.0; PSC[2] = min(PSC[2], max(tot - area.h, 0.0)); clip(area); let r0 = max((PSC[2] / 20.0) as int, 0);
+	for k in r0..min(r0 + (area.h / 20.0) as int + 2, TLINES.len) { tx(x + 18.0, area.y - PSC[2] + k as f32 * 20.0, 20.0, TLINES[k].t, F_MONO, C_SOFT); } scroller(area, tot, PSC[2], 805); unclip();
+	let b = rr(x + 12.0, y + h - 46.0, w - 24.0, 36.0); box(b, 9.0, C_BG, if FOC == 3 { C_BORDER2 } else { C_BORDER }); tx(b.x + 12.0, b.y, 36.0, "$", F_MONO, C_ACCENT); if (ed_ui(TE, rr(b.x + 32.0, b.y, b.w - 44.0, 36.0), F_MONO, 22.0, 3, 0, false, "Type a command") & 1) != 0 { term_send(); }
+}
+fn tab_steps(x f32, y f32, w f32, h f32) {
+	spine_reload(); var n = 0; var bytes = 0; for i in 0..BL.len { if BL[i].kind == 2 { n++; } bytes += BL[i].text.len + BL[i].res.len + BL[i].args.len; } let area = rr(x, y, w, h); clip(area); var yy = y + 14.0 - PSC[3]; let y0 = yy; let ix = x + 18.0; let iw = w - 36.0;
+	let kv = split(str("This chat|", BL.len, " messages, ", cnt(n, "tool step", "tool steps"), "|Context|about ", (bytes + 3) / 4, " tokens|Last turn|", if LAST_S >= 0.0 { secs((LAST_S * 1000.0) as int) } else { str("none yet") }), '|'); for k in 0..3 { tx(ix, yy, 26.0, kv[k * 2], F_SMALL, C_DIM); tr(ix + iw, yy, 26.0, kv[k * 2 + 1], F_SMALL, C_SOFT); yy += 26.0; }
+	yy += 14.0; tx(ix, yy, 28.0, "How Adam thought it through", F_SEMI, C_TEXT); tr(ix + iw, yy, 28.0, str(SPJ_N, " of 22"), F_SMALL, C_DIM); yy += 36.0;
+	if SPJ_N == 0 { var ls Line[>..] = []; var p = Line{}; wrap_st(if THINK == "off" { "Step by step thinking is off. Turn it on in Settings." } else { "Longer tasks list each thinking step here as Adam works." }, "", F_SMALL, iw, p, ls); for l in ls { tx(ix, yy, 20.0, l.t, F_SMALL, C_DIM); yy += 20.0; } }
+	for i in 0..22 { if SPT[i].len == 0 { continue; } var ls Line[>..] = []; var p = Line{}; wrap_st(clean_label(cut_utf8(SPT[i], 400)), "", F_BODY, iw - 36.0, p, ls); tr(ix + 20.0, yy, 22.0, str(i + 1), F_SMALL, C_ACCENT); for l in ls { tx(ix + 36.0, yy, 22.0, l.t, F_BODY, C_SOFT); yy += 22.0; } yy += 10.0; }
+	scroller(area, yy - y0 + 28.0, PSC[3], 806); unclip();
+}
+fn panel(x f32, w f32) {
+	ui::fill_rect(G, rr(x, 0.0, w, HF), 0.0, col(C_BG2)); ui::fill_rect(G, rr(x, 0.0, 1.0, HF), 0.0, col(C_BORDER)); let t = split("Changes|Files|Terminal|Steps", '|'); var xx = x + 10.0;
+	for i in 0..4 { let lw = tw(F_SMSB, t[i]) + 24.0; let r = rr(xx, 9.0, lw, 32.0); let hv = hov(r); if tap(r, str("tab ", t[i])) { open_panel(i); } if PTAB == i || hv { box(r, 8.0, if PTAB == i { C_PANEL2 } else { C_PANEL }, -1); } tc(xx, 9.0, lw, 32.0, t[i], F_SMSB, if PTAB == i { C_TEXT } else { C_SOFT }); xx += lw + 2.0; }
+	if ibtn("x", x + w - 42.0, 9.0, 32.0, "Close panel", false) { PANEL_ON = false; FOC = 1; return; } if w > 420.0 && ibtn("expand", x + w - 76.0, 9.0, 32.0, if PBIG { "Shrink panel" } else { "Widen panel" }, false) { PBIG = !PBIG; } hline(x, 49.0, w, C_BORDER);
+	if PTAB == 0 { tab_changes(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else if PTAB == 1 { tab_files(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else if PTAB == 2 { tab_term(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else { tab_steps(x + 1.0, 50.0, w - 1.0, HF - 50.0); }
+}
+fn cmds() Mi[>..] {
+	var o Mi[>..] = []; for ln in split("New chat|/new Ctrl N|plus|new;Search chats|/search Ctrl K|search|palette;Choose a project folder|/folder|folder|folder;Build mode|/build|hammer|mode:build;Plan first mode|/plan|map|mode:plan;Ask mode|/ask|chat|mode:ask;Auto mode|/auto|fast|mode:auto;Use Adam, picks for you|/adam|spark|brain:auto;Use Adam Mini|/mini|bolt|brain:mini;Use Adam 8B|/8b|cpu|brain:large;Show changes|/changes|diff|panel:0;Show files|/files|file|panel:1;Show terminal|/terminal Ctrl J|term|panel:2;Show thinking steps|/steps|steps|panel:3;Copy last answer|/copy|copy|copylast;Stop Adam|/stop Esc|stop|stop;Archive this chat|/archive|archive|archive;Settings|/settings Ctrl ,|gear|settings:0;Edit instructions|/instructions|pencil|settings:2;Keyboard shortcuts|/keys|steps|settings:5;Zoom in|Ctrl +|plus|zoom:+;Zoom out|Ctrl -|search|zoom:-;Open in a system terminal||term|exttui;Remote control in the browser||globe|link:;Holo Studio||globe|link:/xr", ';') { let p = split(ln, '|'); o.push(mi(p[0], p[1], p[2], p[3], false)); } o
+}
+var ACTS byte[>..][>..] = [];
+fn act(a const byte[:]) { ACTS.push(str(a)); DIRTY = 3; }
+fn run_acts() { while ACTS.len > 0 { let q = copy(ACTS); ACTS.clear(); for a in q { run_act(a); } } }
+fn run_act(a const byte[:]) {
+	DIRTY = 3; let c = find(a, ":", 0); let op = if c > 0 { str(a[..c]) } else { str(a) }; let v = if c > 0 { str(a[c + 1..]) } else { str("") };
+	if op == "new" { new_chat(); } else if op == "palette" { PAL = !PAL; ed_set(QE, ""); PSEL = 0; PLSC = 0.0; FOC = if PAL { 2 } else { 1 }; } else if op == "folder" { pick_folder(); } else if op == "ws" { set_ws(v); FOC = 1; } else if op == "mode" { D_MODE = copy(v); cfg_save(); FOC = 1; } else if op == "open" { open_session(v); }
+	else if op == "brain" { if BACKEND != "helium" { BACKEND = str("helium"); apply_backend(); } D_BRAIN = copy(v); cfg_save(); if want_large() && EP_ST != 1 && !EP_ON { probe(); } FOC = 1; } else if op == "panel" { open_panel(num_of(v)); } else if op == "stop" { stop_turn(); } else if op == "archive" { let id = if v.len > 0 { copy(v) } else { copy(SID) }; if id.len > 0 { archive(id, false); } } else if op == "unarchive" { archive(v, true); open_session(v); TOAST_T = -99.0; }
+	else if op == "go" { open_link(v); } else if op == "send" { send(); } else if op == "plandec" { plan_decide_ui(v); } else if op == "redo" { let p = split(v, 0x3a as! byte); redo(num_of(p[0]), p[1]); } else if op == "decide" { let p = split(v, 0x3a as! byte); decide(num_of(p[1]), p[0]); }
+	else if op == "copylast" { var i = BL.len - 1; while i >= 0 && BL[i].kind != 1 { i--; } if i >= 0 { clip_put("", BL[i].text); toast("Answer copied", "", ""); } } else if op == "settings" { SEC = num_of(v); SHEET = true; SHSC = 0.0; sheet_load(); } else if op == "exttui" { open_terminal(); } else if op == "link" { run_command(str("setsid -f xdg-open ", desk_shq(remote_url(v)), " >/dev/null 2>&1")); }
+	else if op == "zoom" { let z = split("70,80,90,100,110,125,150,175,200", ','); var k = 3; for i in 0..z.len { if num_of(z[i]) <= ZOOM { k = i; } } k = if v == "+" { min(k + 1, z.len - 1) } else if v == "-" { max(k - 1, 0) } else { 3 }; ZOOM = if v.len > 1 { num_of(v) } else { num_of(z[k]) }; cfg_save(); toast(str("Zoom ", ZOOM, "%"), "", ""); }
+}
+fn remote_url(path const byte[:]) byte[..] { str(getenv_or("AMNI_REMOTE_URL", "http://127.0.0.1:2421"), path) }
+fn palette() {
+	let w = min(620.0 + 80.0, WF - 40.0); let x = (WF - w) * 0.5; let y = max(HF * 0.14, 30.0); let q = lc(trim(QE.b)); var o Mi[>..] = [];
+	for s in SS { if o.len >= (if q.len > 0 { 40 } else { 7 }) { break; } if matches(s.title, q) { o.push(mi(s.title, "", "chat", str("open:", s.id), false)); } } let ns = o.len; for m in cmds() { if m.a != "palette" && matches(str(m.t, " ", m.s), q) { o.push(copy(m)); } }
+	let mh = min(HF - y - 40.0, 520.0); let lh = min(o.len as f32 * 40.0 + (if ns > 0 { 28.0 } else { 0.0 }) + (if o.len > ns { 28.0 } else { 0.0 }) + 14.0, mh - 56.0); let r = rr(x, y, w, 56.0 + max(lh, 70.0)); ui::fill_rect(G, rr(0.0, 0.0, WF, HF), 0.0, ui::rgba(4, 5, 6, 150)); if MPRESS && !inside(r, MX, MY) { MPRESS = false; PAL = false; FOC = 1; return; } shadow(r, 14.0); box(r, 14.0, C_PANEL, C_BORDER2); ico("search", x + 18.0, y + 19.0, 18.0, C_DIM);
+	let old = PSEL; let go = nav(o.len, PSEL); let moved = PSEL != old; if (ed_ui(QE, rr(x + 48.0, y, w - 66.0, 56.0), F_BODY, 24.0, 2, 0, false, "Search chats and commands") & 2) != 0 { PSEL = 0; PLSC = 0.0; } hline(x + 1.0, y + 56.0, w - 2.0, C_BORDER); if o.len == 0 { tc(x, y + 60.0, w, 60.0, "Nothing matches", F_BODY, C_DIM); return; }
+	let area = rr(x, y + 57.0, w, lh - 1.0); clip(area); var yy = area.y + 4.0 - PLSC; let y0 = yy;
+	for i in 0..o.len {
+		if i == 0 && ns > 0 { tx(x + 18.0, yy, 28.0, if q.len > 0 { "Chats" } else { "Recent chats" }, F_SMALL, C_DIM); yy += 28.0; } if i == ns { tx(x + 18.0, yy, 28.0, "Commands", F_SMALL, C_DIM); yy += 28.0; } let rw = rr(x + 8.0, yy, w - 16.0, 40.0); if hov(rw) && MOVED { PSEL = i; }
+		if moved && i == PSEL { if yy < area.y { PLSC -= area.y - yy; } if yy + 40.0 > area.y + area.h { PLSC += yy + 40.0 - area.y - area.h; } }
+		if yy + 40.0 > area.y && yy < area.y + area.h { let t = tap(rw, o[i].t); if PSEL == i { box(rw, 9.0, C_HOV, -1); } ico(o[i].ic, x + 20.0, yy + 11.0, 18.0, C_SOFT); let sc = after(str(o[i].s, " "), " ", '\n'); let k = if starts_with(o[i].s, "/") { str(trim(sc)) } else { copy(o[i].s) }; let kw = tr(x + w - 22.0, yy, 40.0, k, F_SMALL, C_DIM); tx(x + 50.0, yy, 40.0, fit(o[i].t, F_BODY, w - 90.0 - kw), F_BODY, C_TEXT); if t { let a = copy(o[i].a); clip(rr(0.0, 0.0, WF, HF)); PAL = false; FOC = 1; act(a); return; } } yy += 40.0;
+	}
+	scroller(area, yy - y0 + 10.0, PLSC, 807); unclip(); if go { let a = copy(o[min(PSEL, o.len - 1)].a); PAL = false; FOC = 1; act(a); }
+}
+var MOVED = false;
+fn matches(t const byte[:], s const byte[:]) bool { let l = lc(t); for q in split(s, ' ') { if q.len > 0 && find(l, q, 0) < 0 { return false; } } true }
+fn sheet_load() { SED.clear(); let v = parts(str(HELIUM_URL, "\x1f", HELIUM_MODEL, "\x1f", OLLAMA_URL, "\x1f", OLLAMA_MODEL, "\x1f", API_URL, "\x1f", API_MODEL, "\x1f\x1f", SYS)); for k in 0..v.len { var e = Ed{}; ed_set(e, v[k]); e.mask = k == 6; SED.push(copy(e)); } KEY_MSG.clear(); mini_check(); if BACKEND == "ollama" { tags_fetch(); } }
+fn sheet_store() { HELIUM_URL = str(trim(SED[0].b)); HELIUM_MODEL = str(trim(SED[1].b)); OLLAMA_URL = str(trim(SED[2].b)); OLLAMA_MODEL = str(trim(SED[3].b)); API_URL = str(trim(SED[4].b)); API_MODEL = str(trim(SED[5].b)); SYS = copy(SED[7].b); SAVE_T = NOW; }
+fn fld(k int, x f32, y f32, w f32, label const byte[:], hint const byte[:]) { tx(x, y, 24.0, label, F_SMSB, C_SOFT); let r = rr(x, y + 26.0, w, 38.0); box(r, 8.0, C_BG, if FOC == 10 + k { C_ACCENT } else { C_BORDER2 }); let fl = ed_ui(SED[k], rr(x + 12.0, y + 26.0, w - 24.0, 38.0), F_MONO, 22.0, 10 + k, 0, false, hint); if (fl & 2) != 0 && k != 6 { sheet_store(); } if (fl & 1) != 0 { if k == 6 { API_TYPED = copy(SED[6].b); save_key(); ed_set(SED[6], ""); } cfg_save(); apply_backend(); } }
+fn segc(x f32, y f32, opts const byte[:], sel const byte[:]) byte[>..] { let o = split(opts, '|'); var xx = x + 3.0; var tot f32 = 6.0; for p in o { let q = split(p, ':'); tot += tw(F_SMSB, q[1]) + 28.0; } box(rr(x, y, tot, 36.0), 9.0, C_BG, C_BORDER); var hit = str(""); for p in o { let q = split(p, ':'); let w = tw(F_SMSB, q[1]) + 28.0; let r = rr(xx, y + 3.0, w, 30.0); let hv = hov(r); if tap(r, q[1]) { hit = str(q[0]); } let on = q[0] == sel; if on || hv { box(r, 7.0, if on { C_PANEL2 } else { C_PANEL }, if on { C_BORDER2 } else { -1 }); } tc(xx, y + 3.0, w, 30.0, q[1], F_SMSB, if on { C_ASOFT } else { C_SOFT }); xx += w; } hit }
+fn tog(x f32, y f32, on bool, name const byte[:]) bool { let r = rr(x, y, 44.0, 26.0); let hit = tap(r, name); box(r, 13.0, if on { C_ACCENT } else { C_PANEL2 }, if on { -1 } else { C_BORDER2 }); ui::fill_circle(G, rr(x + (if on { 21.0 } else { 3.0 }), y + 3.0, 20.0, 20.0), col(if on { C_INK } else { C_SOFT })); hit }
+fn para(x f32, y f32, w f32, s const byte[:]) f32 { var ls Line[>..] = []; var p = Line{}; wrap_st(s, "", F_SMALL, w, p, ls); for i in 0..ls.len { tx(x, y + i as f32 * 19.0, 19.0, ls[i].t, F_SMALL, C_DIM); } ls.len as f32 * 19.0 }
+fn radio(x f32, y f32, w f32, m Mi&) bool { let r = rr(x, y, w, 58.0); let hv = hov(r); let hit = tap(r, m.t); box(r, 10.0, if m.on { C_PANEL2 } else if hv { C_HOV } else { -1 }, if m.on { C_ACCENT } else { C_BORDER }); ico(m.ic, x + 16.0, y + 20.0, 19.0, if m.on { C_ASOFT } else { C_SOFT }); tx(x + 50.0, y + 9.0, 22.0, m.t, F_SEMI, C_TEXT); tx(x + 50.0, y + 31.0, 19.0, fit(m.s, F_SMALL, w - 100.0), F_SMALL, C_DIM); if m.on { ico("check", x + w - 34.0, y + 20.0, 18.0, C_ASOFT); } hit }
+fn sheet() {
+	let w = min(880.0, WF - 32.0); let h = min(700.0, HF - 32.0); let x = snp((WF - w) * 0.5); let y = snp((HF - h) * 0.5); let r = rr(x, y, w, h); ui::fill_rect(G, rr(0.0, 0.0, WF, HF), 0.0, ui::rgba(4, 5, 6, 150)); if MPRESS && !inside(r, MX, MY) { sheet_close(); return; } shadow(r, 14.0); box(r, 14.0, C_PANEL, C_BORDER2); let nw f32 = if w < 640.0 { 54.0 } else { 196.0 }; ui::fill_rect(G, rr(x + nw, y + 1.0, 1.0, h - 2.0), 0.0, col(C_BORDER)); if nw > 100.0 { tx(x + 20.0, y + 14.0, 32.0, "Settings", F_SEMI, C_TEXT); }
+	let t = split("spark:Model|hammer:Behavior|pencil:Instructions|eye:Appearance|gear:Advanced|steps:Shortcuts", '|'); for i in 0..t.len { let p = split(t[i], ':'); let q = rr(x + 10.0, y + 56.0 + i as f32 * 38.0, nw - 20.0, 36.0); let hv = hov(q); if tap(q, str("section ", p[1])) { SEC = i; SHSC = 0.0; FOC = if i == 2 { 17 } else { 0 }; } if SEC == i || hv { box(q, 8.0, if SEC == i { C_PANEL2 } else { C_HOV }, -1); } ico(p[0], q.x + 9.0, q.y + 10.0, 17.0, if SEC == i { C_ASOFT } else { C_SOFT }); if nw > 100.0 { tx(q.x + 36.0, q.y, 36.0, p[1], F_BODY, if SEC == i { C_TEXT } else { C_SOFT }); } }
+	if ibtn("x", x + w - 44.0, y + 12.0, 32.0, "Close (Esc)", false) { sheet_close(); return; } let ix = x + nw + 26.0; let iw = w - nw - 52.0; tx(ix, y + 12.0, 34.0, split(t[SEC], ':')[1], F_H, C_TEXT); let area = rr(x + nw + 1.0, y + 56.0, w - nw - 2.0, h - 58.0); clip(area); var yy = area.y + 8.0 - SHSC; let y0 = yy;
+	if SEC == 0 {
+		var o Mi[>..] = []; menu_items(2, o); for i in 0..3 { if radio(ix, yy, iw, o[i]) { let a = copy(o[i].a); act(a); } yy += 66.0; } yy += 14.0; tx(ix, yy, 26.0, "On this computer", F_SMSB, C_SOFT); yy += 32.0;
+		dot(ix + 4.0, yy + 8.0, if MH_ST == 0 { 0 } else { MH_ST }); tx(ix + 26.0, yy, 24.0, "Adam Mini", F_BODY, C_TEXT); tr(ix + iw, yy, 24.0, if MH_ST == 1 { "Ready" } else if MH_ST == 2 { "Offline" } else { "Checking" }, F_SMALL, C_DIM); yy += 32.0; let es = if BACKEND == "helium" { EP_ST } else { 1 }; dot(ix + 4.0, yy + 8.0, es); tx(ix + 26.0, yy, 24.0, "Adam 8B", F_BODY, C_TEXT); tr(ix + iw, yy, 24.0, if BACKEND != "helium" { "Not in use" } else if EP_ST == 1 { "Ready" } else if EP_ST == 2 { "Offline" } else { "Waking up" }, F_SMALL, C_DIM); yy += 34.0;
+		if (EP_ST == 2 && BACKEND == "helium") || MH_ST == 2 { if btn(ix, yy, btnw("Start Adam"), 34.0, "Start Adam", 1) { start_adam(); } yy += 44.0; } yy += para(ix, yy, iw, "Adam 8B sleeps after two quiet minutes to free your graphics card. It wakes by itself when you type.") + 14.0;
+	}
+	if SEC == 1 {
+		var o Mi[>..] = []; menu_items(1, o); for i in 0..o.len { if radio(ix, yy, iw, o[i]) { let a = copy(o[i].a); act(a); } yy += 66.0; } yy += 14.0; tx(ix, yy, 24.0, "Step by step thinking", F_SEMI, C_TEXT); yy += 26.0; yy += para(ix, yy, iw, if THINK == "auto" { "Adam works through 22 thinking steps on tasks and answers short questions right away." } else if THINK == "drive" { "Adam works through 22 thinking steps on every message." } else if THINK == "pin" { "Adam keeps the 22 steps in view and moves faster." } else { "Adam answers without written thinking steps." }) + 10.0; let h1 = segc(ix, yy, "auto:Smart|drive:Always|pin:Light|off:Off", THINK); if h1.len > 0 { THINK = copy(h1); cfg_save(); } yy += 58.0;
+		tx(ix, yy, 24.0, "Most tool steps in one turn", F_SEMI, C_TEXT); yy += 34.0; let h2 = segc(ix, yy, "14:14|27:27|47:47|77:77", STEPS); if h2.len > 0 { STEPS = copy(h2); cfg_save(); } yy += 50.0;
+	}
+	if SEC == 2 { yy += para(ix, yy, iw, "Adam reads this before every chat. Tell it who you are, how you like answers and any rules for your projects.") + 12.0; let eh = max(area.h - 110.0, 140.0); box(rr(ix, yy, iw, eh), 10.0, C_BG, if FOC == 17 { C_ACCENT } else { C_BORDER2 }); if (ed_ui(SED[7], rr(ix + 14.0, yy + 12.0, iw - 28.0, eh - 24.0), F_BODY, 23.0, 17, 2, true, "Example: Keep answers short. Use US units first.") & 2) != 0 { sheet_store(); } yy += eh + 8.0; tx(ix, yy, 22.0, if SAVE_T > 0.0 { "Saving" } else { "Saved" }, F_SMALL, C_DIM); yy += 22.0; }
+	if SEC == 3 { tx(ix, yy, 24.0, "Size", F_SEMI, C_TEXT); yy += 26.0; yy += para(ix, yy, iw, "Ctrl + and Ctrl - work anywhere. Ctrl 0 resets.") + 10.0; let z = segc(ix, yy, "80:80%|90:90%|100:100%|110:110%|125:125%|150:150%", str(ZOOM)); if z.len > 0 { act(str("zoom:", z)); } yy += 58.0; tx(ix, yy, 26.0, "Show the chat list", F_BODY, C_TEXT); if tog(ix + iw - 46.0, yy, SIDE_ON, "Show the chat list") { SIDE_ON = !SIDE_ON; } yy += 40.0; }
+	if SEC == 4 {
+		tx(ix, yy, 24.0, "Where the model runs", F_SEMI, C_TEXT); yy += 34.0; let b = segc(ix, yy, "helium:Adam|ollama:Ollama|api:API", BACKEND); if b.len > 0 { pick_backend(b); if b == "ollama" { tags_fetch(); } } yy += 54.0;
+		if BACKEND == "helium" { fld(0, ix, yy, iw, "Address", "http://127.0.0.1:8807/v1/chat/completions"); yy += 78.0; fld(1, ix, yy, iw, "Model name", "Picked by the server"); yy += 78.0; }
+		if BACKEND == "ollama" { fld(2, ix, yy, iw, "Address", "http://127.0.0.1:11434"); yy += 78.0; tx(ix, yy, 24.0, if MODELS.len > 0 { "Pick a model" } else if TAGS_ON { "Looking for models" } else { "No models found. Start Ollama and pull one." }, F_SMSB, C_SOFT); yy += 30.0; for i in 0..min(MODELS.len, 17) { let q = rr(ix, yy, iw, 34.0); let hv = hov(q); let on = MODELS[i] == OLLAMA_MODEL; if tap(q, MODELS[i]) { OLLAMA_MODEL = copy(MODELS[i]); ed_set(SED[3], OLLAMA_MODEL); cfg_save(); probe(); } if on || hv { box(q, 8.0, C_HOV, -1); } tx(ix + 12.0, yy, 34.0, fit(MODELS[i], F_MONO, iw - 60.0), F_MONO, if on { C_ASOFT } else { C_SOFT }); if on { ico("check", ix + iw - 28.0, yy + 9.0, 16.0, C_ASOFT); } yy += 36.0; } yy += 12.0; }
+		if BACKEND == "api" { fld(4, ix, yy, iw, "Address", "https://api.example.com"); yy += 78.0; fld(5, ix, yy, iw, "Model name", "model-name"); yy += 78.0; fld(6, ix, yy, iw, "API key", if KEY_SAVED { "Saved. Type a new key to replace it." } else { "Paste your key and press Enter" }); yy += 70.0; if KEY_MSG.len > 0 { tx(ix, yy, 22.0, KEY_MSG, F_SMALL, C_DIM); yy += 26.0; } }
+		if btn(ix, yy, btnw("Test connection"), 34.0, "Test connection", 0) { cfg_save(); apply_backend(); } let bw = btnw("Test connection") + 16.0; dot(ix + bw, yy + 13.0, EP_ST); tx(ix + bw + 20.0, yy, 34.0, if EP_ST == 1 { str("Connected", if EP_MODEL.len > 0 { str(" to ", EP_MODEL) } else { str("") }) } else if EP_ST == 2 { str("No answer from ", active_base()) } else { str("Connecting") }, F_SMALL, C_SOFT); yy += 52.0;
+		tx(ix, yy, 26.0, "Use hosted helpers for web and images", F_BODY, C_TEXT); if tog(ix + iw - 46.0, yy, PROV, "Hosted helpers") { PROV = !PROV; cfg_save(); } yy += 46.0; var bx = ix; for l in split("Remote control=link:|Holo Studio=link:/xr|System terminal=exttui", '|') { let p = split(l, '='); if bx + btnw(p[0]) > ix + iw { bx = ix; yy += 42.0; } if btn(bx, yy, btnw(p[0]), 34.0, p[0], 0) { act(p[1]); } bx += btnw(p[0]) + 8.0; } yy += 46.0;
+	}
+	if SEC == 5 { for l in split("New chat=Ctrl N|Search chats and commands=Ctrl K|Switch mode=Shift Tab|Stop Adam=Esc|New line=Shift Enter|Add a file=@|Commands=/|Show or hide chats=Ctrl B|Terminal=Ctrl J|Changes=Ctrl Shift G|Files=Ctrl Shift E|Save file=Ctrl S|Focus the message box=Ctrl L|Settings=Ctrl ,|Zoom=Ctrl + and Ctrl -", '|') { let p = split(l, '='); tx(ix, yy, 34.0, p[0], F_BODY, C_SOFT); let kw = tw(F_SMSB, p[1]) + 18.0; box(rr(ix + iw - kw, yy + 5.0, kw, 24.0), 7.0, C_PANEL2, C_BORDER2); tc(ix + iw - kw, yy + 5.0, kw, 24.0, p[1], F_SMSB, C_SOFT); hline(ix, yy + 35.0, iw, C_BORDER); yy += 37.0; } }
+	scroller(area, yy - y0 + 28.0, SHSC, 808); unclip();
+}
+fn sheet_close() { SHEET = false; MPRESS = false; FOC = 1; if SAVE_T > 0.0 { cfg_save(); } DIRTY = 3; }
+fn toasts() { if TOAST.len == 0 || NOW - TOAST_T > 5.0 { return; } let lw = if TOAST_L.len > 0 { btnw(TOAST_L) + 8.0 } else { 0.0 }; let w = tw(F_BODY, TOAST) + 36.0 + lw; let r = rr((WF - w) * 0.5, 5.0, w, 40.0); shadow(r, 12.0); box(r, 12.0, C_PANEL2, C_BORDER2); tx(r.x + 18.0, r.y, 40.0, TOAST, F_BODY, C_TEXT); COVN.push(r); if lw > 0.0 && btn(r.x + w - lw, r.y + 5.0, lw - 8.0, 30.0, TOAST_L, 2) { let a = copy(TOAST_A); TOAST.clear(); act(a); } }
+fn tips() { if TIPN.len == 0 { TIP.clear(); return; } if TIPN != TIP { TIP = copy(TIPN); TIP_T = NOW; } if NOW - TIP_T < 0.5 || MDOWN { return; } let w = tw(F_SMALL, TIP) + 20.0; let x = min(max(TIPR.x + (TIPR.w - w) * 0.5, 6.0), WF - w - 6.0); let y = if TIPR.y + TIPR.h + 36.0 < HF { TIPR.y + TIPR.h + 6.0 } else { TIPR.y - 34.0 }; box(rr(x, y, w, 28.0), 7.0, C_PANEL2, C_BORDER2); tx(x + 10.0, y, 28.0, TIP, F_SMALL, C_TEXT); }
+fn esc() bool {
+	if MENU > 0 { MENU = 0; return true; } if PAL { PAL = false; FOC = 1; return true; } if SHEET { sheet_close(); return true; } if CKIND > 0 { return false; } if SEL_ON { SEL_ON = false; return true; } if FOC != 1 { FOC = 1; return true; } let k = ask_at(); if k >= 0 && !here() { act(str("decide:deny:", k)); return true; } if here() { stop_turn(); return true; } if PANEL_ON { PANEL_ON = false; return true; } false
+}
+fn keys() {
+	for i in 0..EVQ.len {
+		if EVQ[i].k != 1 || EVQ[i].u { continue; } let s = EVQ[i].sc; let k = EVQ[i].kc; let ct = (EVQ[i].m & 2) != 0; let sh = (EVQ[i].m & 1) != 0; var u = true;
+		if ct && k == 'n' { SHEET = false; PAL = false; MENU = 0; act("new"); } else if ct && k == 'k' { MENU = 0; SHEET = false; act("palette"); } else if ct && k == ',' { PAL = false; if SHEET { sheet_close(); } else { act("settings:0"); } } else if ct && k == 'b' { SIDE_ON = !SIDE_ON; } else if ct && k == 'l' { FOC = 1; } else if ct && k == 'j' { if PANEL_ON && PTAB == 2 { PANEL_ON = false; FOC = 1; } else { open_panel(2); } }
+		else if ct && sh && k == 'g' { open_panel(0); } else if ct && sh && k == 'e' { open_panel(1); } else if ct && k == 's' { save_file(); } else if ct && (k == '=' || k == '+') { act("zoom:+"); } else if ct && k == '-' { act("zoom:-"); } else if ct && k == '0' { act("zoom:0"); }
+		else if ct && k == 'c' && SEL_ON && (FOC != 1 || CE.cur == CE.sel) { clip_put("", sel_text()); toast("Copied", "", ""); } else if s == 41 { u = esc(); } else if s == 43 && sh && TOP == 0 { D_MODE = str(if D_MODE == "build" { "plan" } else if D_MODE == "plan" { "ask" } else if D_MODE == "ask" { "auto" } else { "build" }); cfg_save(); } else { u = false; }
+		if u { EVQ[i].u = true; }
+	}
+}
+fn layout() {
+	CTLS.clear(); TLS.clear(); COV = copy(COVN); COVN.clear(); CUR = 0; TIPN.clear(); TOP = if MENU > 0 { 3 } else if PAL || SHEET { 2 } else { 0 }; LAYER = 0; let full = rr(0.0, 0.0, WF, HF); if FRAME > 0 { ui::window_set_bounds(G, "root", full); }
+	if ui::begin(G, "root", full, (ui::WINDOW_BACKGROUND | ui::WINDOW_NO_SCROLLBAR) as int) {
+		unclip(); box(full, 0.0, C_BG, -1); keys(); TOP = if MENU > 0 { 3 } else if PAL || SHEET { 2 } else { 0 }; let small = WF < 700.0; let sw f32 = if SIDE_ON && !small { 252.0 } else { 0.0 }; let pw = min(if PBIG { (WF - sw) * 0.7 } else { min(max((WF - sw) * 0.42, 380.0), 620.0 + 80.0) }, WF - 48.0); let over = WF - sw - pw < 470.0; let mw = WF - sw - (if PANEL_ON && !over { pw } else { 0.0 });
+		if PANEL_ON && over { COV.push(rr(WF - pw, 0.0, pw, HF)); } if small && SIDE_ON && FRAME == 0 { SIDE_ON = false; } if small && SIDE_ON { COV.push(rr(0.0, 0.0, 252.0, HF)); }
+		chat(sw, mw); head(sw, mw); if sw > 0.0 { sidebar(sw); } if small && SIDE_ON { LAYER = 1; sidebar(252.0); LAYER = 0; } if PANEL_ON { LAYER = if over { 1 } else { 0 }; panel(WF - pw, pw); LAYER = 0; }
+		if SHEET { LAYER = 2; sheet(); } if PAL { LAYER = 2; palette(); } if MENU > 0 { LAYER = 3; menu(); } LAYER = 9; toasts(); tips(); LAYER = 0;
+		if MREL { DRAG = 0; }
+	}
+	ui::end(G); run_acts(); if LIVE && CUR != CURL { CURL = CUR; while CURS.len < 12 { CURS.push(0); } if CURS[CUR] == 0 { CURS[CUR] = sdl_mkcur(CUR as i32); } let _s = sdl_setcur(CURS[CUR]); }
+}
+fn overlap(a Ctl&, b Ctl&) bool { a.x + 0.5 < b.x + b.w && b.x + 0.5 < a.x + a.w && a.y + 0.5 < b.y + b.h && b.y + 0.5 < a.y + a.h }
+fn holds(a Ctl&, b Ctl&) bool { a.x <= b.x + 1.0 && a.y <= b.y + 1.0 && a.x + a.w >= b.x + b.w - 1.0 && a.y + a.h >= b.y + b.h - 1.0 }
+fn audit(path const byte[:]) int {
+	var bad = 0; var o byte[>..] = []; o.append("[");
+	for i in 0..CTLS.len {
+		let a = copy(CTLS[i]); if a.h < 23.5 || a.w < 23.5 { print(str("assert fail: target under 24px: ", a.name, " ", a.w as int, "x", a.h as int)); bad++; } if a.x < 0.0 || a.y < 0.0 || a.x + a.w > WF + 0.5 || a.y + a.h > HF + 0.5 { print(str("assert fail: off screen: ", a.name)); bad++; }
+		for j in i + 1..CTLS.len { let b = copy(CTLS[j]); if a.g == b.g && a.name != "Jump to latest" && b.name != "Jump to latest" && overlap(a, b) && !holds(a, b) && !holds(b, a) { print(str("assert fail: overlap ", a.name, " / ", b.name)); bad++; } }
+		if i > 0 { o.push(','); } o.append("{\"name\":"); jq(o, a.name); o.append(str(",\"x\":", a.x as int, ",\"y\":", a.y as int, ",\"w\":", a.w as int, ",\"h\":", a.h as int, ",\"layer\":", a.g, "}"));
+	}
+	o.append("]\n"); write_file(str(path, ".json"), o); print(str("geometry: ", CTLS.len, " controls, ", bad, " failures")); bad
+}
+fn cp8(v int) byte[>..] { var o byte[>..] = []; if v < 0x80 { o.push(v as! byte); } else if v < 0x800 { o.push((0xC0 | (v >> 6)) as! byte); o.push((0x80 | (v & 63)) as! byte); } else if v < 0x10000 { o.push((0xE0 | (v >> 12)) as! byte); o.push((0x80 | ((v >> 6) & 63)) as! byte); o.push((0x80 | (v & 63)) as! byte); } else { o.push((0xF0 | (v >> 18)) as! byte); o.push((0x80 | ((v >> 12) & 63)) as! byte); o.push((0x80 | ((v >> 6) & 63)) as! byte); o.push((0x80 | (v & 63)) as! byte); } o }
+fn clear_input() { EVQ.clear(); MPRESS = false; MREL = false; MCLK = 0; WHL = 0.0; MOVED = false; MSHIFT = false; }
+fn gather() {
+	clear_input(); let p = gfx::mouse_pos(); let nx = p.x / ZS; let ny = p.y / ZS; if nx != MX || ny != MY { MOVED = true; DIRTY = max(DIRTY, 2); } MX = nx; MY = ny;
+	for e in gfx::events() {
+		DIRTY = 3; let k = e.kind as int;
+		if k == 1 && e.down { var v = Ev{}; v.k = 1; v.sc = e.scancode as int; v.kc = e.keycode as int; let m = e.mods as int; v.m = m; EVQ.push(copy(v)); }
+		if k == 2 { var v = Ev{}; v.k = 2; v.t = cp8(e.codepoint as int); EVQ.push(copy(v)); }
+		if k == 4 && e.button as int == 1 { if e.down { MPRESS = true; MDOWN = true; MCLK = e.clicks as int; MSHIFT = gfx::key_down("Left Shift") || gfx::key_down("Right Shift"); } else { MREL = true; MDOWN = false; } }
+	}
+	WHL = gfx::mouse_wheel(); if WHL != 0.0 { DIRTY = 3; } let dr = gfx::dropped_files(); for f in dr { DIRTY = 3; if is_dir(f) { set_ws(f); } else { ed_put(CE, str("@file:", relp(f), " "), 0); FOC = 1; } }
+}
+fn polls() {
+	NOW = clock(); let was = SBUF.len; poll_turn(); poll_helper(); poll_probe(); poll_tags(); poll_hm(); poll_mini(); poll_jobs(); let tl = TOUT.len; term_poll(); if TOUT.len != tl || SBUF.len != was { DIRTY = 3; }
+	if NOW - SS_T > 2.0 { scan_sessions(); DIRTY = max(DIRTY, 1); } if NOW - PEND_T > 1.0 { refresh_pending(); } if here() || NOW - CTX_T > 0.5 || LOFF == 0 { CTX_T = NOW; load_ctx(); } if SAVE_T > 0.0 && NOW - SAVE_T > 0.7 { cfg_save(); DIRTY = 3; }
+}
+fn rescale(k f32) { let z = k * ZOOM as f32 / 100.0; if z != ZS { ZS = z; let _s = ui::set_scale(G, z); DIRTY = 3; } }
+fn draw(target gfx::Texture) { ui::input_begin(G); ui::input_end(G); layout(); ui::render(G, target); FRAME++; DIRTY = max(DIRTY - 1, 0); }
+fn load_font(fa ui::FontAtlas, main const byte[:], mono const byte[:], h f32) ui::Font {
+	var a u32[>..] = []; for v in split("32,126,160,255,305,305,338,339,8201,8201,8211,8212,8216,8218,8220,8222,8226,8226,8230,8230,8242,8243,8249,8250,8260,8260,8364,8364,8482,8482,8593,8593,8595,8595,8722,8722,8725,8725", ',') { a.push(num_of(v) as! u32); } var b u32[>..] = []; for v in split("256,304,306,337,340,383,900,1119,8208,8210,8213,8215,8223,8225,8240,8241,8304,8351,8353,8363,8365,8399,8448,8481,8483,8527,8592,8592,8594,8594,8596,8721,8723,8724,8726,9215,9472,9983,9985,10175,10214,10239", ',') { b.push(num_of(v) as! u32); }
+	let f = ui::add_font_from_file(fa, main, h, ui::FontConfig{}, a[..]); if main != mono { var c = ui::FontConfig{}; c.merge_mode = true; let _m = ui::add_font_from_file(fa, mono, h, c, b[..]); } f
+}
+fn state(path const byte[:]) {
+	var o byte[>..] = []; o.append("{\"sid\":"); jq(o, SID); o.append(",\"mode\":"); jq(o, D_MODE); o.append(",\"brain\":"); jq(o, D_BRAIN); o.append(",\"text\":"); jq(o, CE.b); o.append(str(",\"running\":", if RUNNING { 1 } else { 0 }, ",\"focus\":", FOC, ",\"menu\":", MENU, ",\"palette\":", if PAL { 1 } else { 0 }, ",\"sheet\":", if SHEET { 1 } else { 0 }, ",\"panel\":", if PANEL_ON { PTAB } else { -1 }, ",\"zoom\":", ZOOM, ",\"sessions\":", SS.len, ",\"ep\":", EP_ST, ",\"mini\":", MH_ST, ",\"clip\":")); jq(o, if SEL_ON { sel_text() } else { str("") }); o.append(",\"plan\":"); jq(o, PLAN.state); o.append(",\"err\":"); jq(o, ERR); o.append(",\"blocks\":[");
+	for i in 0..BL.len { if i > 0 { o.push(','); } o.append(str("{\"k\":", BL[i].kind, ",\"st\":", BL[i].st, ",\"ask\":", if asks(i) { 1 } else { 0 }, ",\"tool\":")); jq(o, BL[i].tool); o.append(",\"who\":"); jq(o, BL[i].who); o.append(",\"res\":"); jq(o, cut_utf8(BL[i].res, 200)); o.append(",\"text\":"); jq(o, cut_utf8(BL[i].text, 277)); o.push('}'); } o.append("]}\n"); write_file(path, o);
+}
+fn key_ev(s const byte[:]) {
+	var v = Ev{}; v.k = 1; var t = str(s); while t.len > 2 && t[1] == '-' { v.m = v.m | (if t[0] == 'S' { 1 } else if t[0] == 'C' { 2 } else { 4 }); t = str(t[2..]); } let q = find(",enter:40,esc:41,bksp:42,tab:43,space:44,home:74,pgup:75,del:76,end:77,pgdn:78,right:79,left:80,down:81,up:82,", str(",", t, ":"), 0);
+	if q >= 0 { v.sc = num_of(after(",enter:40,esc:41,bksp:42,tab:43,space:44,home:74,pgup:75,del:76,end:77,pgdn:78,right:79,left:80,down:81,up:82,", str(",", t, ":"), ',')); } else if t.len > 0 { v.kc = t[0] as int; v.sc = 200; } EVQ.push(copy(v));
+}
+fn play(script const byte[:], rt gfx::Texture) int {
+	var bad = 0;
+	for op in split(script, ';') {
+		if op.len < 1 { continue; } let e = find(op, "=", 0); let k = str(if e > 0 { op[..e] } else { op[..] }); let v = str(if e > 0 { op[e + 1..] } else { "" }); clear_input(); polls();
+		if k == "t" { for ch in v { var x = Ev{}; x.k = 2; x.t.push(ch); EVQ.push(copy(x)); } draw(rt); } else if k == "k" { key_ev(v); draw(rt); }
+		else if k == "b" { var f = -1; for i in 0..CTLS.len { if CTLS[i].name == v && CTLS[i].g >= TOP { f = i; } } if f < 0 { print(str("assert fail: no control ", v)); bad++; continue; } MX = CTLS[f].x + CTLS[f].w * 0.5; MY = CTLS[f].y + CTLS[f].h * 0.5; draw(rt); MPRESS = true; MDOWN = true; MCLK = 1; draw(rt); clear_input(); MREL = true; MDOWN = false; draw(rt); }
+		else if k == "c" || k == "m" || k == "cc" || k == "ccc" { let p = split(v, ','); MX = num_of(p[0]) as f32; MY = num_of(p[1]) as f32; draw(rt); if k != "m" { MPRESS = true; MDOWN = true; MCLK = k.len; draw(rt); clear_input(); MREL = true; MDOWN = false; draw(rt); } }
+		else if k == "d" { let p = split(v, ','); MX = num_of(p[0]) as f32; MY = num_of(p[1]) as f32; draw(rt); MPRESS = true; MDOWN = true; MCLK = 1; draw(rt); clear_input(); MX = num_of(p[2]) as f32; MY = num_of(p[3]) as f32; draw(rt); MREL = true; MDOWN = false; draw(rt); }
+		else if k == "wh" { WHL = if v[0] == '-' { 0.0 - num_of(v[1..]) as f32 } else { num_of(v) as f32 }; draw(rt); } else if k == "w" { let t0 = clock(); while clock() - t0 < num_of(v) as real / 1000.0 { polls(); draw(rt); clear_input(); sleep_ms(14); } }
+		else if k == "r" { let t0 = clock(); while clock() - t0 < num_of(v) as real && (RUNNING || HELPING || busy(2) || busy(3) || busy(4) || busy(6) || EP_ON && EP_ST == 0) { polls(); draw(rt); clear_input(); sleep_ms(14); } polls(); if RUNNING { print("assert fail: still running"); bad++; } } else if k == "z" { ZOOM = num_of(v); }
+		else if k == "s" { clear_input(); draw(rt); draw(rt); draw(rt); let _p = gfx::save_png(rt, v); bad += audit(v); } else if k == "j" { state(v); } else if k == "a" { act(v); draw(rt); }
+		clear_input(); draw(rt);
+	}
+	bad
+}
+fn main() {
+	appimage_env(); putenv2("SDL_APP_ID", "amni-ai-desktop"); EXE_DIR = exe_dir(); cfg_read(); NOW = clock(); if SID.len == 0 { reset_chat(); }
+	var shot byte[>..] = []; env("AMNI_DESKTOP_SHOT", shot); var script byte[>..] = []; env("AMNI_DESKTOP_DO", script); SHOT = shot.len > 0 || script.len > 0; LIVE = !SHOT;
+	var sz byte[>..] = []; if env("AMNI_DESKTOP_SIZE", sz) { let xk = find(sz, "x", 0); if xk > 0 { W = num_of(sz[..xk]); H = num_of(sz[xk + 1..]); } }
+	if SHOT { if !gfx::open_headless(64, 64) { print("amni-ai-desktop: no GPU device"); exit(1); } } else if !gfx::open("Amni-AI", W, H, 81) { print("amni-ai-desktop: cannot open a window: ", gfx::error()[..]); exit(1); }
+	let ad = assets(); let fa = ui::create_font_atlas(); let fr = str(ad, "/archivo_regular.ttf"); let fs = str(ad, "/archivo_semibold.ttf"); let fm = str(ad, "/jetbrains_mono.ttf");
+	F_BODY = load_font(fa, fr, fm, 15.0); F_SEMI = load_font(fa, fs, fm, 15.0); F_SMALL = load_font(fa, fr, fm, 13.0); F_SMSB = load_font(fa, fs, fm, 13.0); F_MONO = load_font(fa, fm, fm, 15.0); F_H = load_font(fa, fs, fm, 19.0); F_BIG = load_font(fa, fs, fm, 28.0);
+	if F_BODY.id == 0 || F_SEMI.id == 0 || F_SMALL.id == 0 || F_SMSB.id == 0 || F_MONO.id == 0 || F_H.id == 0 || F_BIG.id == 0 || !ui::bake(fa, 1.0) { print(str("amni-ai-desktop: fonts missing in ", ad)); exit(1); }
+	G = ui::create_context(F_BODY); var s = ui::style(G); s.window.padding = float2{ 0.0, 0.0 }; s.window.spacing = float2{ 0.0, 0.0 }; s.window.border = 0.0; s.window.scrollbar_size = float2{ 0.0, 0.0 }; s.window.min_row_height_padding = 0.0; ui::set_style(G, s);
+	let lt = gfx::load_texture(str(ad, "/logo-128.png"), 0); if lt.id != 0 { LOGO = ui::image_id(lt.id); HAS_LOGO = true; } let tz = cap("date +%z"); if tz.len >= 5 { let v = (num_of(tz[1..3]) * 60 + num_of(tz[3..5])) * 60; TZO = if tz[0] == '-' { 0 - v } else { v }; }
+	if want_large() { probe(); } mini_check(); snap_warm(); let dp = getenv_or("AMNI_DESKTOP_DPI", "100"); rescale(if SHOT { num_of(dp) as f32 / 100.0 } else { gfx::display_scale() });
+	var sid byte[>..] = []; if env("AMNI_DESKTOP_SESSION", sid) && sid.len > 0 { open_session(sid); } var auto byte[>..] = []; if env("AMNI_DESKTOP_PROMPT", auto) && auto.len > 0 { start_turn(auto); }
+	if SHOT {
+		WF = W as f32; HF = H as f32; let rt = gfx::render_target((WF * ZS) as int, (HF * ZS) as int, gfx::RGBA8); for k in 0..3 { polls(); draw(rt); } var bad = if script.len > 0 { play(script, rt) } else { 0 };
+		if shot.len > 0 { bad += play(str("r=17;s=", shot), rt); } if RUNNING { stop_turn(); let t0 = clock(); while RUNNING && clock() - t0 < 5.0 { polls(); sleep_ms(20); } } gfx::close(); if bad > 0 { exit(2); } return;
+	}
+	gfx::text_input(true); var blink = -1; var lw = 0; var lh = 0;
+	while gfx::frame() {
+		polls(); gather(); rescale(gfx::display_scale()); let ss = gfx::screen_size(); if ss.x as int != lw || ss.y as int != lh { lw = ss.x as int; lh = ss.y as int; DIRTY = 3; } WF = lw as f32 / ZS; HF = lh as f32 / ZS; W = WF as int; H = HF as int;
+		let b = (NOW * 1.9) as int; if b != blink && gfx::focused() { blink = b; DIRTY = max(DIRTY, 1); } if RUNNING || HELPING || EP_ON || busy(2) || busy(3) || busy(4) || busy(7) || MDOWN || (TIPN.len > 0 && NOW - TIP_T < 0.7) || NOW - CPT < 1.7 || NOW - TOAST_T < 5.4 { DIRTY = max(DIRTY, 1); }
+		if DIRTY > 0 { draw(gfx::screen()); sleep_ms(if RUNNING { 20 } else { 7 }); } else { sleep_ms(14); }
+	}
+	if RUNNING { stop_turn(); } if TSH_ON { c_kill(TSH.pid as i32, 15); } gfx::close();
+}

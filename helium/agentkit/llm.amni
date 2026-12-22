@@ -2,9 +2,96 @@ import json;
 import net.http;
 import agentkit.sys;
 import agentkit.providers;
-fn llm_url() byte[>..] { getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8807/v1/chat/completions") }
+let MINI_CTX = "it its this that these those file files folder folders project repo code codebase my our your me i we you us today now latest current newest best worst better new difference between vs versus here there next last";
+let MINI_TECH = "docker git python rust go golang java javascript js typescript ts react node npm swift ruby perl php container shell bash zsh kernel server branch class thread threads socket api apis helium gold amni adam haven atex cloud commit merge token tokens model models agent agents prompt port string array pointer stack heap queue tree graph hash map closure function method object interface package module library framework compiler interpreter linker linux windows mac macos android ios vulkan gpu cpu ram cache cookie session bug patch fork clone push pull tag release build test lint script terminal console process service router proxy redis kafka spark flask django spring maven gradle make cmake zig nim elixir scala kotlin dart julia lua haskell erlang cursor codex claude gemini copilot chrome firefox excel word access oracle mongo postgres sql sqlite nginx apache steam discord slack signal apple amazon google meta tesla intel json yaml toml regex http https tcp udp dns ssh ssl tls css html xml mutex semaphore async await promise iterator generator trait struct enum macro template cron webhook endpoint database schema index migration transformer embedding quantization ollama llama granite wine proton arch ubuntu fedora debian";
+var BRAIN byte[>..] = []; var BRAIN_DEF byte[>..] = "large"; var MINI_SRC byte[>..] = []; var MINI_MISS = false;
+fn mini_url() byte[>..] { getenv_or("AMNI_MINI_URL", "http://127.0.0.1:8827/v1/chat/completions") }
+fn word_pad(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push(' '); for c in s { let k = lower(c); let w = isalnum(k) || (k as int) > 127; if w { o.push(k); } else if o[o.len - 1] != ' ' { o.push(' '); } } if o[o.len - 1] != ' ' { o.push(' '); } o }
+fn has_word(s const byte[:], words const byte[:]) bool { let p = word_pad(s); for w in split(words, ' ') { if w.len > 0 && contains(p, str(" ", w, " ")) { return true; } } false }
+fn word_count(s const byte[:]) int { var n = 0; for w in split(word_pad(s), ' ') { if w.len > 0 { n++; } } n }
+fn mini_strip(t const byte[:], heads const byte[:]) byte[>..] { for h in split(heads, '|') { if starts_with(t, h) { return str(trim(t[h.len..])); } } str(t) }
+fn mini_topic(user const byte[:]) byte[>..] { var t = lc(trim(user)); while t.len > 0 && (t[t.len - 1] == '?' || t[t.len - 1] == '=' || t[t.len - 1] == '.' || t[t.len - 1] == '!' || t[t.len - 1] == ' ') { t.pop(); } t }
+fn mini_sum(user const byte[:]) byte[>..] {
+	let t = mini_topic(user); let e = mini_strip(t, "what is |what's |whats |calculate |compute |calc |solve "); let asked = e.len != t.len; var o byte[>..] = []; var ds = 0; var ops = 0;
+	for i in 0..e.len { let c = e[i]; if isdigit(c) { ds++; } else if c == '+' || c == '*' || c == '/' || c == '^' { ops++; } else if c == '-' { ops += if asked || (i > 0 && e[i - 1] == ' ') { 1 } else { 0 }; } else if c == 'x' && ds > 0 { ops++; o.push('*'); continue; } else if !(c == ' ' || c == '(' || c == ')' || c == '.') { return str(""); } o.push(c); }
+	if ds > 1 && ops > 0 { o } else { str("") }
+}
+fn mini_fit(user const byte[:]) int {
+	let t = mini_topic(user); if t.len == 0 || t.len > 77 || contains(t, "\n") || contains(t, "@") || contains(t, "`") || t[0] == '[' { return 0; }
+	if mini_sum(t).len > 0 { return 1; }
+	let ask = mini_strip(t, "define |definition of |what is the definition of |what is the meaning of |meaning of |who is |who was |find information on |prerequisites for ");
+	let q = if ask.len != t.len { copy(ask) } else { mini_strip(t, "what is |what's |whats |what are ") }; let direct = ask.len != t.len;
+	if q.len == t.len || word_count(q) > (if direct { 7 } else { 4 }) || (!direct && contains(q, " of ")) || has_word(q, MINI_CTX) || has_word(q, MINI_TECH) { 0 } else { 2 }
+}
+fn mini_good(s const byte[:]) bool { for b in split("couldn't ground|What other topic|several senses|Which MIT course|into shorter questions|I'm Mini Adam", '|') { if contains(s, b) { return false; } } s.len > 0 }
+fn mini_clean(raw const byte[:], user const byte[:]) byte[>..] {
+	let tag = "Mini Adam \xc2\xb7 "; let s = str(trim(if starts_with(raw, tag) { raw[tag.len..] } else { raw })); let sum = mini_sum(user);
+	if starts_with(s, "Answer: ") { return if sum.len > 0 { str(sum, " = **", trim(s[8..]), "**") } else { str("**", trim(s[8..]), "**") }; }
+	if contains(s, "couldn't ground") { return str("I don't have a saved source for that one. Adam 8B can take it from here."); }
+	var o byte[>..] = []; var i = 0;
+	while i < s.len { if starts_with(s[i..], " (WordNet 3.1/") { let z = find(s, ")", i); if z > 0 { MINI_SRC = str("WordNet 3.1"); i = z + 1; continue; } } if starts_with(s[i..], "\xe2\x80\xa2 ") { o.append("- "); i += 4; continue; } o.push(s[i]); i++; }
+	let dq = find(o, " \xe2\x80\x94 Definition [", 0); let be = if dq > 0 { find(o, "] ", dq) } else { -1 }; if be < 0 { return o; }
+	let eq = find(o, "; \"", be); let body = trim(o[be + 2..if eq > 0 { eq } else { o.len }]); var name = str(o[..dq]); if name.len > 0 { name[0] = upper(name[0]); }
+	str("**", name, "**: ", body)
+}
+fn mini_ask(user const byte[:], out byte[>..]&) bool {
+	out.clear(); MINI_SRC.clear(); MINI_MISS = true; let sum = mini_sum(user); var b byte[>..] = []; b.append("{\"messages\":[{\"role\":\"system\",\"content\":\"Haven Mini Adam v1\"},{\"role\":\"user\",\"content\":"); let q = mini_topic(user); jq(b, if sum.len > 0 { sum } else if starts_with(q, "who was ") { str("who is ", q[8..]) } else { str(user) }); b.append("}],\"max_tokens\":277}");
+	let r = net::http_json("POST", mini_url(), "", b, env_int("AMNI_MINI_TIMEOUT_MS", 4000)); if r.status != 200 { out.append("Adam Mini isn't answering right now."); return false; }
+	var d = json::Doc{}; let root, e = json::parse(r.body, d); if e.len != 0 { out.append("Adam Mini sent a reply this app can't read."); return false; }
+	let raw = str(jstr(d, json::member(d, json::member(d, json::element(d, json::member(d, root, "choices"), 0), "message"), "content"))); MINI_MISS = !mini_good(raw); out.append(mini_clean(raw, user)); !MINI_MISS
+}
+fn llm_url() byte[>..] { getenv_or("AMNI_LLM_URL", "http://127.0.0.1:8797/v1/chat/completions") }
+fn llm_sse(line const byte[:], sf const byte[:], content byte[>..]&, ids byte[>..][>..]&, names byte[>..][>..]&, args byte[>..][>..]&, used int&) {
+	if !starts_with(line, "data:") { return; } let t = trim(line[5..]); if t.len == 0 || t == "[DONE]" { return; }
+	var d = json::Doc{}; let r, e = json::parse(t, d); if e.len != 0 { return; }
+	let u = jint(d, json::member(d, json::member(d, r, "usage"), "completion_tokens"), 0); if u > 0 { used = u; }
+	let dl = json::member(d, json::element(d, json::member(d, r, "choices"), 0), "delta");
+	let piece = jstr(d, json::member(d, dl, "content")); if piece.len > 0 { content.append(piece); append_file(sf, piece); }
+	json::each(d, json::member(d, dl, "tool_calls")) { tc => let k = jint(d, json::member(d, tc, "index"), ids.len); while ids.len <= k { ids.push([]); names.push([]); args.push([]); } let f = json::member(d, tc, "function"); ids[k].append(jstr(d, json::member(d, tc, "id"))); names[k].append(jstr(d, json::member(d, f, "name"))); args[k].append(jstr(d, json::member(d, f, "arguments"))); };
+}
+var SIDE = false;
+fn llm_stream(url const byte[:], key const byte[:], body const byte[:], sf const byte[:], d json::Doc&, msg int&, err byte[>..]&) bool {
+	var hd byte[>..] = []; hd.append("Content-Type: application/json\r\nAccept: text/event-stream\r\n"); if key.len > 0 { hd.append(str("Authorization: Bearer ", key, "\r\n")); }
+	var h = net::http_start("POST", url, hd, str(body[..body.len - 1], ",\"stream\":true,\"stream_options\":{\"include_usage\":true}}"));
+	append_file(sf, if SIDE { "\x1e\x02" } else { "\x1e" });
+	let t0 = clock(); let lim = getenv_or("AMNI_LLM_TIMEOUT_MS", "180000").to_int() as real / 1000.0;
+	var content byte[>..] = []; var ids byte[>..][>..] = []; var names byte[>..][>..] = []; var args byte[>..][>..] = []; var used = 0; var pos = 0;
+	var r = net::http_pump(h);
+	while true {
+		if h.status == 200 { var nl = find(h.body, "\n", pos); while nl >= 0 { llm_sse(trim(h.body[pos..nl]), sf, content, ids, names, args, used); pos = nl + 1; nl = find(h.body, "\n", pos); } }
+		if r != net::HTTP_PENDING || clock() - t0 > lim { break; }
+		if h.c.fd >= 0 { net::tcp_poll(h.c.fd, 1, 20); }
+		r = net::http_pump(h);
+	}
+	if r == net::HTTP_PENDING { err.append("model server timed out"); return false; }
+	if h.status != 200 { err.append(str("model server HTTP ", h.status, " ", cut_utf8(h.body, 300))); return false; }
+	if h.status == 200 && pos < h.body.len { llm_sse(trim(h.body[pos..]), sf, content, ids, names, args, used); }
+	var plain = false;
+	if content.len == 0 && ids.len == 0 {
+		let raw = trim(h.body);
+		if raw.len > 1 && raw[0] == '{' as! byte {
+			var jd = json::Doc{}; let root, je = json::parse(raw, jd);
+			if je.len == 0 {
+				plain = true;
+				let jm = json::member(jd, json::element(jd, json::member(jd, root, "choices"), 0), "message");
+				let piece = jstr(jd, json::member(jd, jm, "content")); let think = jstr(jd, json::member(jd, jm, "reasoning_content"));
+				if piece.len > 0 { content.append(piece); } else if think.len > 0 { content.append(think); }
+				let u = jint(jd, json::member(jd, json::member(jd, root, "usage"), "completion_tokens"), 0); if u > 0 { used = u; }
+				json::each(jd, json::member(jd, jm, "tool_calls")) { tc => let k = jint(jd, json::member(jd, tc, "index"), ids.len); while ids.len <= k { ids.push([]); names.push([]); args.push([]); } let f = json::member(jd, tc, "function"); ids[k].append(jstr(jd, json::member(jd, tc, "id"))); names[k].append(jstr(jd, json::member(jd, f, "name"))); args[k].append(jstr(jd, json::member(jd, f, "arguments"))); };
+			}
+		}
+	}
+	if plain && content.len > 0 { append_file(sf, content); }
+	var m byte[>..] = []; m.append("{\"usage\":{\"completion_tokens\":"); m.append(str(used)); m.append("},\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"); jq(m, content);
+	if ids.len > 0 { m.append(",\"tool_calls\":["); for k in 0..ids.len { if k > 0 { m.push(','); } m.append("{\"id\":"); jq(m, if ids[k].len > 0 { str(ids[k]) } else { str("call_", k) }); m.append(",\"type\":\"function\",\"function\":{\"name\":"); jq(m, names[k]); m.append(",\"arguments\":"); jq(m, if args[k].len > 0 { str(args[k]) } else { str("{}") }); m.append("}}"); } m.push(']'); }
+	m.append("}}]}");
+	let root, e = json::parse(m, d); if e.len != 0 { err.append(e); return false; }
+	msg = json::member(d, json::element(d, json::member(d, root, "choices"), 0), "message");
+	msg >= 0
+}
 fn llm_try(url const byte[:], key const byte[:], body const byte[:], d json::Doc&, msg int&, err byte[>..]&) bool {
 	err.clear();
+	var sf byte[>..] = []; if env("AMNI_STREAM_FILE", sf) && sf.len > 0 && body.len > 1 { return llm_stream(url, key, body, sf, d, msg, err); }
 	let resp = net::http_json("POST", url, key, body, getenv_or("AMNI_LLM_TIMEOUT_MS", "180000").to_int());
 	if resp.status != 200 { err.append("model server HTTP "); err.append(str(resp.status)); err.push(' '); err.append(cut_utf8(resp.body, 300)); return false; }
 	let root, e = json::parse(resp.body, d);
@@ -12,9 +99,11 @@ fn llm_try(url const byte[:], key const byte[:], body const byte[:], d json::Doc
 	msg = json::member(d, json::element(d, json::member(d, root, "choices"), 0), "message");
 	msg >= 0
 }
+fn llm_model(body const byte[:]) byte[..] { let m = getenv_or("AMNI_LLM_MODEL", ""); if m.len == 0 || contains(body, "\"model\":") { str(body) } else { prov_inject_model(body, m) } }
+fn llm_key(out byte[>..]&) { if env("AMNI_LLM_KEY", out) && out.len > 0 { return; } let h = getenv_or("AMNI_LLM_KEY_HANDLE", ""); if h.len > 0 { let _k = sec_get(h, out); } }
 fn llm_post(url const byte[:], body const byte[:], d json::Doc&, msg int&, err byte[>..]&) bool {
-	var key byte[>..] = []; env("AMNI_LLM_KEY", key);
-	if llm_try(url, key, body, d, msg, err) { return true; }
+	var key byte[>..] = []; llm_key(key); let mb = llm_model(body);
+	if llm_try(url, key, mb, d, msg, err) { return true; }
 	if !prov_enabled() { return false; }
 	for p in prov_list() {
 		var sk byte[>..] = []; if !sec_get(p.handle, sk) { continue; }
@@ -27,11 +116,11 @@ fn llm_post(url const byte[:], body const byte[:], d json::Doc&, msg int&, err b
 fn llm_chat(url const byte[:], sys const byte[:], user const byte[:], schema const byte[:], out byte[>..]&) bool {
 	out.clear();
 	var b byte[>..] = [];
-	b.append("{\"messages\":[{\"role\":\"system\",\"content\":"); jq(b, sys); b.append("},{\"role\":\"user\",\"content\":"); jq(b, user); b.append("}],\"temperature\":0.3,\"max_tokens\":1200,\"chat_template_kwargs\":{\"enable_thinking\":false}");
+	b.append("{\"messages\":[{\"role\":\"system\",\"content\":"); jq(b, sys); b.append("},{\"role\":\"user\",\"content\":"); jq(b, user); b.append("}],\"temperature\":0.3,\"max_tokens\":1200,\"chat_template_kwargs\":{\"enable_thinking\":"); b.append(if getenv_or("AMNI_THINK", "0") == "1" { "true" } else { "false" }); b.append("}");
 	if schema.len > 0 { b.append(",\"json_schema\":"); b.append(schema); }
 	b.push('}');
 	var d = json::Doc{}; var m = -1; var err byte[>..] = [];
-	if !llm_post(url, b, d, m, err) { out.append(err); return false; }
+	SIDE = true; let sent = llm_post(url, b, d, m, err); SIDE = false; if !sent { out.append(err); return false; }
 	out.append(jstr(d, json::member(d, m, "content")));
 	out.len > 0
 }

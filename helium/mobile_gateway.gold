@@ -1,0 +1,16 @@
+use std
+use os
+use ffi
+use json
+use net.sock
+use net.udp
+use crypto.pqc
+use crypto.aead
+use crypto.hash
+use crypto.rand
+use agentkit.sys
+use mobile_pqc
+use asimov_gf17
+into mobile_gateway.amni
+lang amni
+Pure-Helium post-quantum mobile gateway angel for Amni AI. Serves a TCP HTTP/PQC API on port 7887 and a UDP LAN discovery beacon on port 7889 without waking any local GPU model at rest. Authenticates remote mobile devices using ML-KEM-1024 plus X25519 hybrid pairing and encrypts all private RPC traffic inside XChaCha20-Poly1305 envelopes. Integrates directly with amni-ai-agent, shared desktop sessions, 22-Step Spine journals, Thought Map editing, risk-tiered terminal/plan/skill/diff approvals, cron and goal loops, MCP tools, workspace checkpoints and rollback, photo upload, local LTX-2.5 video streaming, multi-agent engine switching (Adam 8B, Ami 27B, Adam GF(17), Amni-CAD 3B, Multi-Agent Swarm, Custom API), and event feeds for mobile lock-screen approval notifications. Supports --pair-info, --rotate-code, and --selftest modes.

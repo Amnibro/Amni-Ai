@@ -1,0 +1,389 @@
+use amni-ai
+into agentkit/kit_tools.amni
+
+```amni
+import os;
+import json;
+import base64;
+import net.http;
+import agentkit.sys;
+import agentkit.llm;
+import agentkit.terminal;
+import agentkit.browser;
+import agentkit.cron;
+import agentkit.context;
+import amem.store;
+fn kt_resolve(cwd const byte[:], p const byte[:]) byte[>..] {
+	let t = trim(p);
+	if t.len == 0 { return str(cwd); }
+	if t[0] == '/' { return str(t); }
+	if starts_with(t, "~/") { return home_path(t[2..]); }
+	if cwd.len > 0 { str(cwd, "/", t) } else { str(t) }
+}
+fn kt_bad_path(p const byte[:]) bool { contains(p, "/../") || ends_with(p, "/..") || p == ".." }
+fn kt_file_read(cwd const byte[:], path const byte[:], s_line int, e_line int, out byte[>..]&) bool {
+	out.clear();
+	if trim(path).len == 0 || kt_bad_path(path) { out.append("invalid path"); return false; }
+	let full = kt_resolve(cwd, path);
+	var raw byte[>..] = [];
+	if !read_file(full[..], raw) { out.append(str("cannot read ", full)); return false; }
+	let lo = if s_line > 0 { s_line } else { 1 };
+	let hi = if e_line >= lo { e_line } else { lo + 199 };
+	var ln_no = 0; var shown = 0;
+	for ln in split(raw[..], '\n') {
+		ln_no += 1;
+		if ln_no < lo { continue; }
+		if ln_no > hi || out.len >= 17777 { break; }
+		out.append(str("L", ln_no, ": ", ln, "\n")); shown += 1;
+	}
+	if shown == 0 { out.append(str("empty range (file has ", ln_no, " lines)")); }
+	true
+}
+fn kt_file_write(cwd const byte[:], path const byte[:], content const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if getenv_or("AMNI_PLAN", "0") == "1" { out.append("plan mode: file_write blocked until plan approved"); return false; }
+	if trim(path).len == 0 || kt_bad_path(path) { out.append("invalid path"); return false; }
+	let full = kt_resolve(cwd, path);
+	make_dirs(parent_dir(full[..]));
+	if !write_file_atomic(full[..], content) { out.append(str("failed writing ", full)); return false; }
+	out.append(str("wrote ", content.len, " bytes to ", full)); true
+}
+fn kt_file_edit(cwd const byte[:], path const byte[:], old_s const byte[:], new_s const byte[:], rep_all bool, out byte[>..]&) bool {
+	out.clear();
+	if getenv_or("AMNI_PLAN", "0") == "1" { out.append("plan mode: file_edit blocked until plan approved"); return false; }
+	if trim(path).len == 0 || kt_bad_path(path) || old_s.len == 0 { out.append("path and old_string required"); return false; }
+	let full = kt_resolve(cwd, path);
+	var raw byte[>..] = [];
+	if !read_file(full[..], raw) { out.append(str("cannot read ", full)); return false; }
+	let first = find(raw[..], old_s, 0);
+	if first < 0 { out.append("old_string not found"); return false; }
+	let second = find(raw[..], old_s, first + old_s.len);
+	if second >= 0 && !rep_all { out.append("old_string matches multiple places; pass replace_all=true or more context"); return false; }
+	let updated = if rep_all { replace(raw[..], old_s, new_s) } else { str(raw[..first], new_s, raw[first + old_s.len..]) };
+	if !write_file_atomic(full[..], updated[..]) { out.append(str("failed writing ", full)); return false; }
+	out.append(str("edited ", full, " (", raw.len, " -> ", updated.len, " bytes)")); true
+}
+fn kt_skip_dir(nm const byte[:]) bool { nm == ".git" || nm == "node_modules" || nm == "target" || nm == "build_pure" || nm == "__pycache__" || nm == ".cache" }
+fn kt_walk_search(dir const byte[:], pat_low const byte[:], ext const byte[:], depth int, hits int&, out byte[>..]&) {
+	if depth > 7 || hits >= 55 || out.len >= 12000 { return; }
+	var names byte[>..] = [];
+	if !list_dir(dir, names) { return; }
+	for nm in split(names[..], '\n') {
+		if nm.len == 0 || nm[0] == '.' || kt_skip_dir(nm) { continue; }
+		let full = str(dir, "/", nm);
+		if is_dir(full[..]) { kt_walk_search(full[..], pat_low, ext, depth + 1, hits, out); continue; }
+		if ext.len > 0 && !ends_with(nm, ext) { continue; }
+		if pat_low.len == 0 { out.append(str(full, "\n")); hits += 1; continue; }
+		var raw byte[>..] = [];
+		if !read_file_range(full[..], 0, 131072, raw) || raw.len == 0 { continue; }
+		var is_bin = false;
+		for k in 0..min(raw.len, 512) { if raw[k] == 0 { is_bin = true; break; } }
+		if is_bin { continue; }
+		var ln_no = 0;
+		for ln in split(raw[..], '\n') {
+			ln_no += 1;
+			if contains(lc(ln)[..], pat_low) {
+				out.append(str(full, ":", ln_no, ": ", cut_utf8(trim(ln), 177), "\n"));
+				hits += 1;
+				if hits >= 55 || out.len >= 12000 { return; }
+			}
+		}
+	}
+}
+fn kt_file_search(cwd const byte[:], pattern const byte[:], rel_path const byte[:], ext const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let base = kt_resolve(cwd, rel_path);
+	if kt_bad_path(rel_path) || !is_dir(base[..]) { out.append(str("directory not found: ", base)); return false; }
+	var hits = 0;
+	kt_walk_search(base[..], lc(trim(pattern))[..], trim(ext), 0, hits, out);
+	if hits == 0 { out.append("no matches"); }
+	true
+}
+fn kt_eq_ci(a const byte[:], b const byte[:]) bool { if a.len != b.len { return false; } for i in 0..a.len { if lower(a[i]) != lower(b[i]) { return false; } } true }
+fn kt_find_ci(hay const byte[:], needle const byte[:], from int) int {
+	if needle.len == 0 || from < 0 || from + needle.len > hay.len { return -1; }
+	for i in from..(hay.len - needle.len + 1) {
+		var ok = true;
+		for j in 0..needle.len { if lower(hay[i + j]) != lower(needle[j]) { ok = false; break; } }
+		if ok { return i; }
+	}
+	-1
+}
+fn kt_skip_tag(raw const byte[:], from int, close_t const byte[:]) int {
+	let p = kt_find_ci(raw, close_t, from);
+	if p < 0 { return raw.len; }
+	var e = p + close_t.len;
+	while e < raw.len && raw[e] != '>' { e += 1; }
+	if e < raw.len { e + 1 } else { raw.len }
+}
+fn kt_strip_html(raw const byte[:], out byte[>..]&, lim int) {
+	var in_t = false; var psp = false; var i = 0;
+	while i < raw.len && out.len < lim {
+		let c = raw[i];
+		if !in_t && c == '<' {
+			if i + 7 <= raw.len && kt_eq_ci(raw[i..i + 7], "<script") { i = kt_skip_tag(raw, i + 7, "</script"); continue; }
+			if i + 5 <= raw.len && kt_eq_ci(raw[i..i + 5], "<head") { i = kt_skip_tag(raw, i + 5, "</head"); continue; }
+			if i + 4 <= raw.len && kt_eq_ci(raw[i..i + 4], "<nav") { i = kt_skip_tag(raw, i + 4, "</nav"); continue; }
+			if i + 7 <= raw.len && kt_eq_ci(raw[i..i + 7], "<footer") { i = kt_skip_tag(raw, i + 7, "</footer"); continue; }
+			if i + 4 <= raw.len && kt_eq_ci(raw[i..i + 4], "<svg") { i = kt_skip_tag(raw, i + 4, "</svg"); continue; }
+			if i + 5 <= raw.len && kt_eq_ci(raw[i..i + 5], "<styl") { i = kt_skip_tag(raw, i + 5, "</style"); continue; }
+			in_t = true; i += 1; continue;
+		}
+		if c == '>' && in_t { in_t = false; if !psp && out.len > 0 { out.push(' '); psp = true; } i += 1; continue; }
+		if in_t { i += 1; continue; }
+		if c == '&' {
+			var sm = i + 1; while sm < raw.len && sm - i < 10 && raw[sm] != ';' && raw[sm] != ' ' { sm += 1; }
+			if sm < raw.len && raw[sm] == ';' {
+				let en = raw[i + 1..sm];
+				if kt_eq_ci(en, "amp") { out.push('&'); psp = false; }
+				else if kt_eq_ci(en, "quot") { out.push('"'); psp = false; }
+				else if kt_eq_ci(en, "apos") || en == "#39" { out.push('\''); psp = false; }
+				else if kt_eq_ci(en, "lt") { out.push('<'); psp = false; }
+				else if kt_eq_ci(en, "gt") { out.push('>'); psp = false; }
+				else if kt_eq_ci(en, "nbsp") { if !psp && out.len > 0 { out.push(' '); psp = true; } }
+				i = sm + 1; continue;
+			}
+		}
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' { if !psp && out.len > 0 { out.push(' '); psp = true; } }
+		else if c >= 32 { out.push(c); psp = false; }
+		i += 1;
+	}
+}
+fn kt_http_follow(url const byte[:], ms int) net::Http {
+	let hdrs = "User-Agent: Mozilla/5.0 (X11; Linux x86_64) Amni-AI-Helium/1.0\r\n";
+	var cur = str(url);
+	var res = net::Http{};
+	for _ in 0..5 {
+		res = net::http_fetch("GET", cur[..], hdrs, "", ms);
+		let red = res.status == 301 || res.status == 302 || res.status == 303 || res.status == 307 || res.status == 308;
+		if !red { return res; }
+		let loc = trim(net::http_header(res.head[..], "location")[..]);
+		if loc.len == 0 { return res; }
+		if starts_with(loc, "http://") || starts_with(loc, "https://") { cur = str(loc); }
+		else {
+			let u, ok = net::url_parse(cur[..]); if !ok { return res; }
+			cur = str(if u.secure { "https://" } else { "http://" }, net::host_header(u)[..], if loc[0] == '/' { "" } else { "/" }, loc);
+		}
+	}
+	res
+}
+fn kt_web_fetch(raw_url const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let u = trim(raw_url);
+	if !(starts_with(u, "http://") || starts_with(u, "https://")) { out.append("url must start with http:// or https://"); return false; }
+	var tgt = str(u);
+	if starts_with(u, "https://github.com/") && contains(u, "/blob/") {
+		let p = find(u, "/blob/", 0);
+		tgt = str("https://raw.githubusercontent.com/", u[19..p], "/", u[p + 6..]);
+	}
+	let res = kt_http_follow(tgt[..], 10000);
+	out.append(str("HTTP ", res.status, " ", tgt, "\n"));
+	if res.status >= 400 || res.status == 0 { out.append(cut_utf8(res.body[..], 400)); return res.status > 0 && res.status < 400; }
+	let ct = lc(net::http_header(res.head[..], "content-type")[..]);
+	if contains(ct[..], "html") || contains(cut_utf8(res.body[..], 120), "<html") {
+		var txt byte[>..] = []; kt_strip_html(res.body[..], txt, 7777); out.append(txt[..]);
+	} else {
+		out.append(cut_utf8(res.body[..], 7777));
+	}
+	true
+}
+fn kt_web_search(q const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let tq = trim(q);
+	if tq.len == 0 { out.append("query required"); return false; }
+	let url = str("https://lite.duckduckgo.com/lite/?q=", url_encode(cut_utf8(tq, 140)));
+	let res = kt_http_follow(url[..], 10000);
+	var cnt = 0; var pos = 0;
+	if res.status == 200 && res.body.len > 0 {
+		let html = res.body[..];
+		while pos < html.len && cnt < 7 {
+			let rl = kt_find_ci(html, "result-link", pos);
+			if rl < 0 { break; }
+			var ao = rl; while ao > pos && html[ao] != '<' { ao -= 1; }
+			var gt = rl; while gt < html.len && html[gt] != '>' { gt += 1; }
+			let ac = kt_find_ci(html, "</a>", gt + 1);
+			if gt >= html.len || ac < 0 { break; }
+			var ttl byte[>..] = []; kt_strip_html(html[gt + 1..ac], ttl, 177);
+			let hdr = html[ao..gt];
+			let hp = kt_find_ci(hdr, "href=", 0);
+			var lnk byte[>..] = [];
+			if hp >= 0 && hp + 5 < hdr.len {
+				let qc = hdr[hp + 5]; let hs = if qc == '"' || qc == '\'' { hp + 7 - 1 } else { hp + 5 };
+				var he = hs; while he < hdr.len && hdr[he] != qc && hdr[he] != ' ' && hdr[he] != '>' { he += 1; }
+				let ru = hdr[hs..he];
+				let ud = find(ru, "uddg=", 0);
+				if ud >= 0 {
+					var ue = ud + 5; while ue < ru.len && ru[ue] != '&' { ue += 1; }
+					lnk = url_decode(ru[ud + 5..ue]);
+				} else { lnk = str(ru); }
+			}
+			var np = ac + 4;
+			var snp byte[>..] = [];
+			let sp = kt_find_ci(html, "result-snippet", np);
+			let nrl = kt_find_ci(html, "result-link", np);
+			if sp >= 0 && (nrl < 0 || sp < nrl) {
+				var sgt = sp; while sgt < html.len && html[sgt] != '>' { sgt += 1; }
+				let sc = kt_find_ci(html, "</td>", sgt + 1);
+				if sc > sgt { kt_strip_html(html[sgt + 1..sc], snp, 277); np = sc + 5; }
+			}
+			if trim(ttl[..]).len > 0 {
+				cnt += 1;
+				out.append(str("[", cnt, "] ", trim(ttl[..]), " — ", trim(lnk[..]), "\n"));
+				if trim(snp[..]).len > 0 { out.append(str("    ", trim(snp[..]), "\n")); }
+			}
+			pos = np;
+		}
+	}
+	if cnt == 0 {
+		let wu = str("https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=", url_encode(cut_utf8(tq, 95)), "&gsrlimit=3&prop=extracts&exintro=1&explaintext=1&exchars=777&format=json&formatversion=2");
+		let wr = kt_http_follow(wu[..], 7000);
+		if wr.status == 200 {
+			var wd = json::Doc{}; let r, e = json::parse(wr.body[..], wd);
+			if e.len == 0 {
+				json::each(wd, json::member(wd, json::member(wd, r, "query"), "pages")) { pg =>
+					let pt = jstr(wd, json::member(wd, pg, "title")); let pe = jstr(wd, json::member(wd, pg, "extract"));
+					if pt.len > 0 && pe.len > 0 { cnt += 1; out.append(str("[W", cnt, "] ", pt, "\n    ", cut_utf8(pe, 500), "\n")); }
+				};
+			}
+		}
+	}
+	if cnt == 0 { out.append("no search results returned"); return false; }
+	true
+}
+fn kt_browser_run(url const byte[:], acts byte[>..][>..]&, out byte[>..]&) bool {
+	out.clear();
+	if trim(url).len == 0 { out.append("url required"); return false; }
+	var b, ok = br_launch();
+	if !ok { br_close(b); out.append(str("browser launch failed: ", b.err)); return false; }
+	var step_o byte[>..] = [];
+	if !br_navigate(b, url, step_o) { br_close(b); out.append(str("navigate failed: ", step_o)); return false; }
+	out.append(str("navigated: ", url, "\n"));
+	if acts.len == 0 {
+		if br_snapshot(b, step_o) { out.append(step_o[..]); }
+	} else {
+		for a in acts {
+			let c = find(a[..], ":", 0);
+			let verb = if c > 0 { a[..c] } else { a[..] };
+			let rest = if c > 0 { a[c + 1..] } else { "" };
+			var aok = false;
+			if verb == "snapshot" { aok = br_snapshot(b, step_o); }
+			else if verb == "navigate" { aok = br_navigate(b, rest, step_o); }
+			else if verb == "eval" { aok = br_eval(b, rest, step_o); }
+			else if verb == "click" { aok = br_click(b, rest, step_o); }
+			else if verb == "type" { let eq = find(rest, "=", 0); aok = br_type(b, if eq > 0 { rest[..eq] } else { rest }, if eq > 0 { rest[eq + 1..] } else { "" }, step_o); }
+			else if verb == "shot" { aok = br_screenshot(b, if rest.len > 0 { rest } else { "/tmp/amni-browser.png" }, step_o); }
+			out.append(str("> ", a, " (", if aok { "ok" } else { "err" }, "): ", cut_utf8(step_o[..], 2000), "\n"));
+		}
+	}
+	br_close(b); true
+}
+fn kt_mem_dir() byte[>..] {
+	let d = getenv_or("AMNI_AMEM_DIR", home_path(".local/share/ami-atex/amem"));
+	make_dirs(d);
+	let pol = str(d, "/policy.tsv");
+	if !file_exists(pol[..]) { write_file_atomic(pol[..], "owner\ttrusted\nlocal\tobserved\nagent\tobserved\n"); }
+	d
+}
+fn kt_mem_context(out byte[>..]&) {
+	let raw = store::context(kt_mem_dir()[..], "");
+	if raw.len > 0 { out.append("\n\nPersistent Memory (amem):\n"); out.append(cut_utf8(raw[..], 2777)); }
+}
+fn kt_mem_put(key const byte[:], val const byte[:], src const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if trim(key).len == 0 || trim(val).len == 0 { out.append("key and value required"); return false; }
+	let s = if trim(src).len > 0 { trim(src) } else { "owner" };
+	let f = store::put(kt_mem_dir()[..], trim(key), trim(val), s);
+	out.append(str("stored #", f.id, " [", f.state, "/", f.trust, "] ", f.key, " = ", f.val)); true
+}
+fn kt_mem_recall(q const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let d = kt_mem_dir();
+	let fs = store::load(d[..]);
+	let ql = lc(trim(q));
+	let qw = words_of(ql[..]);
+	var n = 0;
+	var i = fs.len;
+	while i > 0 && n < 17 {
+		i -= 1;
+		if fs[i].state != "live" { continue; }
+		let row = lc(str(fs[i].key, " ", fs[i].val)[..]);
+		var hit = qw.len == 0;
+		for w in qw { if contains(row[..], w[..]) { hit = true; break; } }
+		if hit { out.append(str("#", fs[i].id, " [", fs[i].trust, "] ", fs[i].key, ": ", fs[i].val, "\n")); n += 1; }
+	}
+	if n == 0 { out.append("no matching live memories"); }
+	true
+}
+fn kt_mem_dream(dry bool, out byte[>..]&) bool {
+	out.clear();
+	let d = kt_mem_dir();
+	var fs = store::load(d[..]);
+	let now = now_s();
+	var was bool[>..] = [];
+	for i in 0..fs.len { was.push(fs[i].state == "live"); }
+	var ch = 0;
+	for i in 0..fs.len {
+		if fs[i].state == "quarantine" && now - fs[i].ts >= 7 * 86400 { fs[i].state = str("stale"); out.append(str("- stale #", fs[i].id, " ", fs[i].key, "\n")); ch += 1; continue; }
+		if !was[i] { continue; }
+		for j in 0..fs.len {
+			if j == i || !was[j] || fs[j].key[..] != fs[i].key[..] { continue; }
+			let dup = fs[j].val[..] == fs[i].val[..] && j < i;
+			let sup = fs[j].val[..] != fs[i].val[..] && j > i;
+			if dup || sup { fs[i].state = str(if dup { "merged" } else { "superseded" }); out.append(str("- ", fs[i].state, " #", fs[i].id, " ", fs[i].key, "\n")); ch += 1; break; }
+		}
+	}
+	if !dry && ch > 0 { store::save(d[..], fs); }
+	if ch == 0 { out.append("memory already consolidated (0 changes)"); }
+	else { out.append(str(if dry { "proposed " } else { "consolidated " }, ch, " fact(s)")); }
+	true
+}
+fn kt_process_manage(act const byte[:], id const byte[:], backend const byte[:], cmd const byte[:], lines int, out byte[>..]&) bool {
+	out.clear();
+	if act == "list" { job_list(out); if out.len == 0 { out.append("no background jobs"); } return true; }
+	if act == "start" { return job_start(backend, cmd, out); }
+	if act == "poll" { return job_poll(id, out); }
+	if act == "tail" { return job_tail(id, if lines > 0 { lines } else { 25 }, out); }
+	if act == "kill" { return job_kill(id, out); }
+	out.append("action must be list|start|poll|tail|kill"); false
+}
+fn kt_cron_manage(act const byte[:], sched const byte[:], prompt const byte[:], id const byte[:], label const byte[:], goal bool, out byte[>..]&) bool {
+	out.clear();
+	if act == "list" { cron_list(out); if out.len == 0 { out.append("no scheduled jobs"); } return true; }
+	if act == "add" { return cron_add(sched, prompt, "[{\"type\":\"stdout\"}]", goal, label, out); }
+	if act == "next" { let t = cron_next(sched, now_s()); if t < 0 { out.append("invalid schedule"); return false; } out.append(str("next run unix=", t)); return true; }
+	if act == "enable" || act == "disable" || act == "remove" { let ok = cron_set(id, act); out.append(if ok { "ok" } else { "no such job" }); return ok; }
+	out.append("action must be list|add|enable|disable|remove|next"); false
+}
+fn kt_todo(cid const byte[:], act const byte[:], items_json const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let p = str(ctx_root(), "/", if cid.len > 0 { cid } else { "default" }, ".todo.json");
+	if act == "set" && items_json.len > 0 {
+		write_file_atomic(p[..], items_json);
+		out.append(str("updated checklist: ", items_json)); return true;
+	}
+	var raw byte[>..] = [];
+	if read_file(p[..], raw) && raw.len > 0 { out.append(raw[..]); } else { out.append("[]"); }
+	true
+}
+fn kt_vision(url const byte[:], cwd const byte[:], path const byte[:], prompt const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if trim(path).len == 0 || kt_bad_path(path) { out.append("image path required"); return false; }
+	let full = kt_resolve(cwd, path);
+	var raw byte[>..] = [];
+	if !read_file(full[..], raw) || raw.len == 0 || raw.len > 8000000 { out.append(str("cannot read image ", full)); return false; }
+	let low = lc(full[..]);
+	let mime = if ends_with(low[..], ".png") { "image/png" } else if ends_with(low[..], ".webp") { "image/webp" } else { "image/jpeg" };
+	var b64 byte[>..] = []; base64::encode(b64, raw[..]);
+	let q = if trim(prompt).len > 0 { trim(prompt) } else { "Describe this image concisely and note any text or details." };
+	var body byte[>..] = [];
+	body.append("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":"); jq(body, q);
+	body.append("},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:"); body.append(mime); body.append(";base64,"); body.append(b64[..]); body.append("\"}}]}],\"max_tokens\":777}");
+	var d = json::Doc{}; var m = -1; var err byte[>..] = [];
+	if !llm_post(url, body[..], d, m, err) {
+		out.append(str("image loaded (", raw.len, " bytes, ", mime, "); current model endpoint does not support multimodal vision (", cut_utf8(err[..], 177), ")"));
+		return false;
+	}
+	let ans = jstr(d, json::member(d, m, "content"));
+	out.append(if ans.len > 0 { ans } else { "(no vision output)" }); true
+}
+```

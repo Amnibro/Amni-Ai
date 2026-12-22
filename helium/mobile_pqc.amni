@@ -1,0 +1,228 @@
+import os;
+import crypto.pqc;
+import crypto.aead;
+import crypto.hash;
+import crypto.rand;
+import agentkit.sys;
+fn mpqc_hx(v int) byte { (if v < 10 { '0' as int + v } else { 'a' as int + (v - 10) }) as! byte }
+fn mpqc_hv(c byte) int { if c >= '0' && c <= '9' { c as int - '0' as int } else if c >= 'a' && c <= 'f' { c as int - 'a' as int + 10 } else if c >= 'A' && c <= 'F' { c as int - 'A' as int + 10 } else { -1 } }
+fn mpqc_hex_enc(src const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	for b in src { o.push(mpqc_hx(((b as int) >> 4) & 15)); o.push(mpqc_hx((b as int) & 15)); }
+	o
+}
+fn mpqc_hex_dec(src const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if (src.len & 1) != 0 { return false; }
+	var i = 0;
+	while i < src.len {
+		let a = mpqc_hv(src[i]); let b = mpqc_hv(src[i + 1]);
+		if a < 0 || b < 0 { out.clear(); return false; }
+		out.push(((a << 4) | b) as! byte);
+		i += 2;
+	}
+	true
+}
+fn mpqc_b64_ch(v int) byte {
+	let t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	t[v & 63]
+}
+fn mpqc_b64_val(c byte) int {
+	if c >= 'A' && c <= 'Z' { c as int - 'A' as int }
+	else if c >= 'a' && c <= 'z' { c as int - 'a' as int + 26 }
+	else if c >= '0' && c <= '9' { c as int - '0' as int + 52 }
+	else if c == '+' || c == '-' { 62 }
+	else if c == '/' || c == '_' { 63 }
+	else { -1 }
+}
+fn mpqc_b64_enc(src const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	var i = 0;
+	while i < src.len {
+		let b0 = src[i] as int;
+		let has1 = i + 1 < src.len; let b1 = if has1 { src[i + 1] as int } else { 0 };
+		let has2 = i + 2 < src.len; let b2 = if has2 { src[i + 2] as int } else { 0 };
+		let n = (b0 << 16) | (b1 << 8) | b2;
+		o.push(mpqc_b64_ch((n >> 18) & 63));
+		o.push(mpqc_b64_ch((n >> 12) & 63));
+		o.push(if has1 { mpqc_b64_ch((n >> 6) & 63) } else { '=' as! byte });
+		o.push(if has2 { mpqc_b64_ch(n & 63) } else { '=' as! byte });
+		i += 3;
+	}
+	o
+}
+fn mpqc_b64_dec(src const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var acc = 0; var bits = 0;
+	for c in src {
+		if c == '=' || c == '\n' || c == '\r' || c == ' ' || c == '\t' { continue; }
+		let v = mpqc_b64_val(c);
+		if v < 0 { out.clear(); return false; }
+		acc = (acc << 6) | v; bits += 6;
+		if bits >= 8 { bits -= 8; out.push(((acc >> bits) & 255) as! byte); }
+	}
+	true
+}
+fn mpqc_ct_eq(a const byte[:], b const byte[:]) bool {
+	if a.len != b.len { return false; }
+	var diff = 0;
+	for i in 0..a.len { diff |= (a[i] as int) ^ (b[i] as int); }
+	diff == 0
+}
+fn mpqc_fp(pub const byte[:]) byte[>..] {
+	let h = crypto::sha256(pub);
+	let hx = mpqc_hex_enc(h[..8]);
+	hx
+}
+fn mpqc_gen_code() byte[>..] {
+	let alpha = "ABCDEFGHJKLMNPQRSTUVWXYZ2345789";
+	let rnd = crypto::random_bytes(7);
+	var o byte[>..] = [];
+	for i in 0..7 { o.push(alpha[(rnd[i] as int) % alpha.len]); }
+	o
+}
+fn mpqc_dir() byte[>..] {
+	let d = getenv_or("AMNI_MOBILE_DIR", home_path(".config/amni/mobile-gateway"));
+	make_dirs(d);
+	d
+}
+fn mpqc_chmod600(p const byte[:]) {
+	run_command(str("chmod 600 ", "'", replace(p, "'", "'\\''"), "' 2>/dev/null"));
+}
+fn mpqc_ensure_keys(pub byte[>..]&, priv byte[>..]&) bool {
+	pub.clear(); priv.clear();
+	run_command(str("chmod 700 '", replace(mpqc_dir(), "'", "'\\''"), "' 2>/dev/null"));
+	let p = str(mpqc_dir(), "/host.pqc");
+	var raw byte[>..] = [];
+	if read_file(p, raw) && raw.len == 4800 {
+		pub.append(raw[0..1600]); priv.append(raw[1600..4800]);
+		return true;
+	}
+	let pk, sk = crypto::pq_hybrid1024_keygen();
+	if pk.len != 1600 || sk.len != 3200 { return false; }
+	var comb byte[>..] = []; comb.append(pk[..]); comb.append(sk[..]);
+	write_file_atomic(p, comb);
+	mpqc_chmod600(p);
+	pub.append(pk[..]); priv.append(sk[..]);
+	true
+}
+fn mpqc_ensure_code(rotate bool) byte[>..] {
+	let p = str(mpqc_dir(), "/pair.code");
+	var raw byte[>..] = [];
+	if !rotate && read_file(p, raw) && trim(raw[..]).len == 7 { return str(trim(raw[..])); }
+	let c = mpqc_gen_code();
+	write_file_atomic(p, c);
+	mpqc_chmod600(p);
+	c
+}
+fn mpqc_url_enc(s const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	for c in s {
+		let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+		if ok { o.push(c); } else { o.push('%'); o.push(mpqc_hx(((c as int) >> 4) & 15)); o.push(mpqc_hx((c as int) & 15)); }
+	}
+	o
+}
+fn mpqc_pair_uri(host const byte[:], port int, code const byte[:], fp const byte[:], name const byte[:]) byte[>..] {
+	str("amni://pair?h=", mpqc_url_enc(host), "&p=", port, "&c=", mpqc_url_enc(code), "&fp=", mpqc_url_enc(fp), "&n=", mpqc_url_enc(name))
+}
+fn mpqc_dev_path() byte[>..] { str(mpqc_dir(), "/devices.tsv") }
+fn mpqc_clean_id(s const byte[:]) bool {
+	if s.len == 0 || s.len > 64 { return false; }
+	for c in s { if !(isalnum(c) || c == '-' || c == '_' || c == '.') { return false; } }
+	true
+}
+fn mpqc_dev_save(dev_id const byte[:], label const byte[:], key const byte[:]) bool {
+	if !mpqc_clean_id(dev_id) || key.len != 32 { return false; }
+	let p = mpqc_dev_path();
+	var raw byte[>..] = []; read_file(p, raw);
+	var o byte[>..] = [];
+	for ln in split(raw[..], '\n') {
+		if ln.len == 0 { continue; }
+		let cols = split(ln, '\t');
+		if cols.len >= 3 && cols[0] != dev_id { o.append(ln); o.push('\n'); }
+	}
+	var clean_lbl byte[>..] = [];
+	for c in label { clean_lbl.push(if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }); }
+	o.append(str(dev_id, "\t", if clean_lbl.len > 0 { clean_lbl[..] } else { "Android" }, "\t", mpqc_hex_enc(key), "\t", now_s(), "\n"));
+	let ok = write_file_atomic(p, o);
+	mpqc_chmod600(p);
+	ok
+}
+fn mpqc_dev_key(dev_id const byte[:], key byte[>..]&) bool {
+	key.clear();
+	if !mpqc_clean_id(dev_id) { return false; }
+	var raw byte[>..] = []; if !read_file(mpqc_dev_path(), raw) { return false; }
+	for ln in split(raw[..], '\n') {
+		let cols = split(ln, '\t');
+		if cols.len >= 3 && cols[0] == dev_id {
+			let ok = mpqc_hex_dec(trim(cols[2]), key);
+			return ok && key.len == 32;
+		}
+	}
+	false
+}
+fn mpqc_dev_list(out byte[>..]&) bool {
+	out.clear(); out.push('[');
+	var raw byte[>..] = []; read_file(mpqc_dev_path(), raw);
+	var n = 0;
+	for ln in split(raw[..], '\n') {
+		let cols = split(ln, '\t');
+		if cols.len < 3 { continue; }
+		if n > 0 { out.push(','); }
+		out.append("{\"id\":"); jq(out, cols[0]);
+		out.append(",\"label\":"); jq(out, cols[1]);
+		out.append(",\"paired_at\":"); out.append(if cols.len >= 4 { trim(cols[3]) } else { "0" });
+		out.push('}'); n++;
+	}
+	out.push(']'); true
+}
+fn mpqc_dev_revoke(dev_id const byte[:]) bool {
+	var raw byte[>..] = []; if !read_file(mpqc_dev_path(), raw) { return false; }
+	var o byte[>..] = []; var hit = false;
+	for ln in split(raw[..], '\n') {
+		if ln.len == 0 { continue; }
+		let cols = split(ln, '\t');
+		if cols.len >= 3 && cols[0] == dev_id { hit = true; } else { o.append(ln); o.push('\n'); }
+	}
+	if hit { write_file_atomic(mpqc_dev_path(), o); mpqc_chmod600(mpqc_dev_path()); }
+	hit
+}
+fn mpqc_fresh(nonce const byte[:]) bool {
+	let p = str(mpqc_dir(), "/nonces"); let k = str(lc(nonce), ":"); var seen byte[>..] = []; read_file(p, seen);
+	if nonce.len != 48 || contains(seen, k) { return false; }
+	let mine = str(k, mpqc_hex_enc(crypto::random_bytes(8)[..])); append_file(p, str(mine, "\n")); seen.clear(); read_file(p, seen); let at = find(seen, k, 0); at >= 0 && starts_with(seen[at..], mine)
+}
+fn mpqc_env_open(key const byte[:], dev_id const byte[:], nonce_hex const byte[:], ct_b64 const byte[:], pt byte[>..]&) bool {
+	pt.clear();
+	var nonce byte[>..] = []; var ct byte[>..] = [];
+	if key.len != 32 || !mpqc_hex_dec(nonce_hex, nonce) || nonce.len != 24 || !mpqc_b64_dec(ct_b64, ct) || ct.len < 16 { return false; }
+	let aad = str("amni-pqc-req-v1:", dev_id);
+	let dec, ok = crypto::aead_open(crypto::XCHACHA20_POLY1305, key, nonce[..], aad[..], ct[..]);
+	if !ok { return false; }
+	pt.append(dec[..]); true
+}
+fn mpqc_env_seal(key const byte[:], dev_id const byte[:], pt const byte[:], out_json byte[>..]&) bool {
+	out_json.clear();
+	if key.len != 32 { return false; }
+	let nonce = crypto::random_bytes(24);
+	let aad = str("amni-pqc-res-v1:", dev_id);
+	let ct, ok = crypto::aead_seal(crypto::XCHACHA20_POLY1305, key, nonce[..], aad[..], pt);
+	if !ok { return false; }
+	out_json.append("{\"n\":\""); out_json.append(mpqc_hex_enc(nonce[..]));
+	out_json.append("\",\"ct\":\""); out_json.append(mpqc_b64_enc(ct[..]));
+	out_json.append("\"}"); true
+}
+fn mpqc_pair_finish_pkt(priv const byte[:], code const byte[:], pkt_b64 const byte[:], dev_id byte[>..]&, label byte[>..]&, sess_key byte[>..]&) bool {
+	dev_id.clear(); label.clear(); sess_key.clear();
+	var pkt byte[>..] = [];
+	if !mpqc_b64_dec(pkt_b64, pkt) { return false; }
+	let aad = str("amni-pair-v1:", code);
+	let pt, ok = crypto::pq_hybrid1024_open(priv, aad[..], pkt[..]);
+	if !ok { return false; }
+	let parts = split(pt[..], '\t');
+	if parts.len < 3 { return false; }
+	dev_id.append(trim(parts[0])); label.append(trim(parts[1]));
+	let hok = mpqc_hex_dec(trim(parts[2]), sess_key);
+	hok && sess_key.len == 32 && mpqc_clean_id(dev_id[..])
+}

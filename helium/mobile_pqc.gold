@@ -1,0 +1,9 @@
+use std
+use os
+use crypto.pqc
+use crypto.aead
+use crypto.hash
+use crypto.rand
+into mobile_pqc.amni
+lang amni
+Post-quantum pairing and XChaCha20-Poly1305 transport envelope module for the Amni AI mobile gateway angel. Provides hexadecimal and standard Base64 codecs, constant-time byte equality, SHA-256 16-hex fingerprints, 7-character pairing codes avoiding 0, 1, 6, I, and O, persistent 0600 ML-KEM-1024 plus X25519 host identity keys, paired device session key storage, pairing URI formatting, ML-KEM-1024 hybrid pairing handshake decryption, and authenticated request/response envelope encryption and decryption.
