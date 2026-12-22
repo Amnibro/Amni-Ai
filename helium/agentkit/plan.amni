@@ -148,10 +148,12 @@ fn plan_propose(id const byte[:], args const byte[:], out byte[>..]&) bool {
 	if verdict == 2 { out.append("plan drafted and waiting for the owner to review it in the app. Do not edit files until it is approved."); return true; }
 	out.append(str("plan recorded (", plan_policy(), " review policy, no review needed). Continue with the task.")); true
 }
+fn ask_blocks(mode const byte[:], name const byte[:], risk int) bool { mode == "ask" && (risk > 0 || name == "file_write" || name == "file_edit" || name == "video_make" || name == "skill_propose" || name == "cron_manage" || name == "propose_plan") }
 fn plan_gate(id const byte[:], name const byte[:], args const byte[:], cwd const byte[:], files byte[>..][>..]&, risk int&, out byte[>..]&) int {
 	out.clear();
 	let tr = plan_tool_risk(name, args);
-	if tr == 0 || !safe_id(id) { return 0; }
+	if ask_blocks(getenv_or("AMNI_MODE", ""), name, tr) { out.append("held: this chat is read only, so nothing was changed or run."); return 1; }
+	let ed = (name == "file_write" || name == "file_edit") && plan_policy() == "always"; if (tr == 0 && !ed) || !safe_id(id) { return 0; }
 	if name == "terminal" { var d = json::Doc{}; let r, e = json::parse(args, d); if e.len == 0 { plan_scan(cwd, plan_arg(d, r, "command"), files); } }
 	if tr > risk { risk = tr; }
 	var p = Plan{}; let had = plan_load(id, p);
@@ -177,7 +179,7 @@ fn scope_save(id const byte[:], files byte[>..][>..]&, risk int) {
 fn note_last_is(id const byte[:], kind const byte[:]) bool {
 	var raw byte[>..] = []; if !safe_id(id) || !read_file(note_path(id), raw) { return false; }
 	var last byte[>..] = [];
-	for ln in split(raw, '\n') { if ln.len > 0 { last = str(ln); } }
+	for ln in split(raw, '\n') { if ln.len > 0 && !starts_with(ln, "{\"kind\":\"brain\"") && !starts_with(ln, "{\"kind\":\"files\"") && !starts_with(ln, "{\"kind\":\"fundo\"") { last = str(ln); } }
 	if last.len == 0 { return false; }
 	var d = json::Doc{}; let r, e = json::parse(last, d); e.len == 0 && jstr(d, json::member(d, r, "kind")) == kind
 }

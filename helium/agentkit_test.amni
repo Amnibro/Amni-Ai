@@ -251,7 +251,7 @@ fn test_context() {
 	var rb byte[>..] = []; check("ref resolve file", ref_resolve("file", str(tb(), "/ctx/f1.txt"), rb) && rb == "hello from a file");
 	check("ref resolve caches", file_exists(ref_cache_path("file", str(tb(), "/ctx/f1.txt"))));
 	write_file(str(tb(), "/ctx/f1.txt"), "changed on disk");
-	var rc2 byte[>..] = []; check("ref lazy cache hit", ref_resolve("file", str(tb(), "/ctx/f1.txt"), rc2) && rc2 == "hello from a file");
+	var rc2 byte[>..] = []; check("ref file is always fresh", ref_resolve("file", str(tb(), "/ctx/f1.txt"), rc2) && rc2 == "changed on disk");
 	make_dirs(str(tb(), "/ctx/refdir/sub"));
 	write_file(str(tb(), "/ctx/refdir/a.txt"), "x");
 	var rd2 byte[>..] = []; check("ref resolve dir", ref_resolve("dir", str(tb(), "/ctx/refdir"), rd2) && contains(rd2, "a.txt") && contains(rd2, "sub/"));
@@ -662,6 +662,27 @@ fn test_plan_compact() {
 	let f2 = ctx_compress(c2, 60, 3) { p, t => str("") };
 	check("failed summary does not fold or drop turns", f2 == 0 && SUM_FAILED && c2.upto == 1 && c2.sum.len == 0);
 }
+fn test_mini() {
+	check("mini takes math", mini_fit("what is 17*23?") == 1 && mini_sum("what is 12 x 12?") == "12 * 12" && mini_sum("room 12") == "");
+	check("mini takes lookups", mini_fit("What is photosynthesis?") == 2 && mini_fit("who was Albert Einstein?") == 2 && mini_fit("define gravity") == 2);
+	check("mini leaves coding to the big model", mini_fit("what is docker") == 0 && mini_fit("what is git?") == 0 && mini_fit("fix the bug in calc.py") == 0 && mini_fit("what does calc.py do?") == 0);
+	check("mini leaves context questions alone", mini_fit("what is the capital of france") == 0 && mini_fit("what is @file:a.txt") == 0 && mini_fit("") == 0);
+	check("tasks are told apart from questions", task_like("fix the failing test in calc.py") && !task_like("why is the sky blue?"));
+}
+fn test_honest() {
+	check("a run claim after an edit needs a real run", unproven("fix add() in calc.py", "Fixed. `python calc.py` now prints `5`.", 1, 0, false) && !unproven("fix add() in calc.py", "Fixed. `python calc.py` now prints `5`.", 1, 1, false));
+	check("a request to run needs a real run", unproven("fix it and run the file", "Fixed the sign.", 1, 0, false) && !unproven("fix it and run the file", "Fixed the sign.", 1, 2, false));
+	check("plain answers stay as they are", !unproven("what does calc.py do?", "It prints 5.", 0, 0, false) && !unproven("rename the helper", "Renamed it.", 1, 0, false) && !unproven("how do I run the tests?", "Use make test.", 0, 0, false));
+	let ap = "needs approval [medium risk] on backend local: python3 calc.py\nThe owner runs: agentkit term confirm term_1 once|session|always\n"; check("a held command is not a run", needs_ok(ap) && pending_cmd(ap) == "python3 calc.py" && !needs_ok("5 6"));
+	check("a failed run cannot be called a success", unproven("fix it", "Fixed. `python calc.py` now prints `5 6`.", 1, 1, true) && !unproven("fix it", "It failed: the file is missing.", 1, 1, true) && !unproven("fix it", "Done, it prints 5.", 1, 1, false));
+	check("lesson lines are dropped", no_lesson("Done.\n\nlesson: keep tests close") == "Done." && no_lesson("lesson: x") == "lesson: x");
+	let gw = str(tb(), "/ground"); make_dirs(gw); write_file(str(gw, "/calc.py"), "def add(a, b):\n    return a - b\n"); let gf = ground(gw, "fix add() in calc.py"); check("thinking starts from the real files", contains(gf, "FILES: calc.py") && contains(gf, "return a - b") && ground("", "x").len == 0);
+	check("a question for the person reads as text", ask_text("{\"question\":\"Which file?\",\"options\":[\"a.py\",\"b.py\"]}") == "Which file?\n\n- a.py\n- b.py" && ask_text("{\"question\":\"Why?\"}") == "Why?" && ask_text("x").len == 0);
+	check("a reread of known lines is spotted", known_lines("\nL1: a\nL2: b\n", "L1: a\n") && known_lines("\nL1: a\nL2: b\n", "L2: b") && !known_lines("\nL1: a\nL2: b\n", "L3: c\n") && !known_lines("", "L1: a"));
+	let at = tools_ask(builtin_tools()); check("ask mode offers no editing tools", !contains(at, "\"file_edit\"") && !contains(at, "\"file_write\"") && !contains(at, "\"propose_plan\"") && contains(at, "\"file_read\"") && contains(at, "\"terminal\"") && ends_with(at, "}]"));
+	check("ask mode is read only", ask_blocks("ask", "file_write", 0) && ask_blocks("ask", "terminal", 1) && ask_blocks("ask", "propose_plan", 0) && !ask_blocks("ask", "file_read", 0) && !ask_blocks("ask", "terminal", 0) && !ask_blocks("", "file_write", 1));
+	make_dirs(ctx_root()); note_add("honest", "compact", "{\"before\":9}"); note_add("honest", "files", "{\"summary\":\"\"}"); note_add("honest", "brain", "{\"who\":\"mini\"}"); check("file and model notes stay quiet", note_last_is("honest", "compact"));
+}
 fn main() {
 	if !starts_with(getenv_or("AMNI_TEST_BASE", ""), "/tmp/") || !contains(getenv_or("AMNI_TEST_BASE", ""), "agentkit-test") || getenv_or("AMNI_SKILL_DIRS", "") != str(tb(), "/skills") || getenv_or("AMNI_SKILL_AUTO_APPROVE", "0") != "0" || getenv_or("AMNI_SESSION_DB", "") != str(tb(), "/sessions/i.db") || getenv_or("AMNI_CRON_DIR", "") != str(tb(), "/cron") || getenv_or("AMNI_MCP_CONFIG", "") != str(tb(), "/mcp.json") || getenv_or("AMNI_CTX_DIR", "") != str(tb(), "/ctx") || getenv_or("AMNI_TERM_DIR", "") != str(tb(), "/term") || getenv_or("AMNI_SUB_DIR", "") != str(tb(), "/sub") || getenv_or("AMNI_OAUTH_DIR", "") != str(tb(), "/oauth") || getenv_or("AMNI_HOOKS_DIR", "") != str(tb(), "/hooks") || getenv_or("AMNI_CKPT_DIR", "") != str(tb(), "/ckpt") || getenv_or("AMNI_CKPT_WORKDIR", "") != str(tb(), "/work") || getenv_or("AMNI_CONFIG", "") != str(tb(), "/agent.toml") || getenv_or("AMNI_QUARANTINE_DIR", "") != str(tb(), "/quarantine") || getenv_or("AMNI_SECRET_FILE", "") != str(tb(), "/secrets.tsv") || getenv_or("AMNI_PROVIDERS_FILE", "") != str(tb(), "/providers.tsv") || getenv_or("AMNI_SKILL_STATS", "") != str(tb(), "/skill-stats.tsv") || getenv_or("AMNI_RECIPE_DIR", "") != str(tb(), "/recipes") || getenv_or("AMNI_IMPORT_NOTES", "") != str(tb(), "/imported-notes.md") || getenv_or("AMNI_FLEET_FILE", "") != str(tb(), "/fleet.tsv") || getenv_or("AMNI_GW_STATE", "") != str(tb(), "/gateway.tsv") || getenv_or("AMNI_GW_ALLOW", "") != str(tb(), "/gateway-allow.txt") || getenv_or("AMNI_HW_FILE", "") != str(tb(), "/peripherals.tsv") || getenv_or("AMNI_COWORK_FILE", "") != str(tb(), "/cowork") || getenv_or("AMNI_WAKE_FILE", "") != str(tb(), "/wake-word") { print("run through helium/agentkit/test.sh"); flush_stdout(); c_exit(2); }
 	test_mcp();
@@ -669,6 +690,7 @@ fn main() {
 	test_sessions();
 	test_cron();
 	test_tools();
+	test_honest();
 	test_context();
 	test_plan_compact();
 	test_control();
@@ -699,6 +721,7 @@ fn main() {
 	test_traj();
 	test_browser();
 	test_video();
+	test_mini();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }

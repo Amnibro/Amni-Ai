@@ -278,31 +278,52 @@ fn summarize(url const byte[:], prev const byte[:], txt const byte[:]) byte[>..]
 	let ok = llm_chat(url, "You keep the running summary of an agent's task. Merge the new messages into the previous summary. Keep the goal, decisions, facts learned, file paths, tool refs, errors and what is left to do. Under 300 words, plain text.", str("PREVIOUS SUMMARY:\n", prev, "\n\nNEW MESSAGES:\n", cut_utf8(txt, 12000)), "", o);
 	if ok { o } else { str("") }
 }
+fn task_like(user const byte[:]) bool { user.len > 277 || contains(user, "\n") || contains(user, "@file") || contains(user, "```") || starts_with(user, "[") || has_word(user, "fix make create write add build refactor implement debug change update remove delete rename install run test edit move convert port find search summarize set generate clean organize commit download open compare review analyze optimize translate") }
+fn tools_ask(t const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(t, d); if e.len != 0 { return str(t); } var o byte[>..] = []; o.push('['); json::each(d, r) { k => let n = jstr(d, json::member(d, json::member(d, k, "function"), "name")); if !ask_blocks("ask", n, 0) && !starts_with(n, "mcp") { if o.len > 1 { o.push(','); } o.append(jtext(d, k)); } }; o.push(']'); o }
+fn mode_note(m const byte[:]) byte[>..] { str(if m == "ask" { "\nThis chat is read only: you can read files and answer, and you cannot edit files or run commands that change anything. When the person asks for a change, show the exact new code in a code block and say it has not been applied; switching this chat to Build mode applies it." } else if m == "plan" { "\nPlan first: read what you need, then call propose_plan with steps, files and risks before any edit or command that changes something. Edits stay blocked until the person approves the plan." } else { "" }) }
+fn ask_text(a const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(a, d); if e.len != 0 || r < 0 { return str(""); } var o byte[>..] = []; o.append(arg_s(d, r, "question")); let p = json::member(d, r, "options"); if p >= 0 && o.len > 0 { o.append("\n"); json::each(d, p) { k => o.append(str("\n- ", jstr(d, k))); }; } o }
+fn known_lines(seen const byte[:], res const byte[:]) bool { if seen.len == 0 || res.len == 0 || res.len > 40000 { return false; } var a = 0; while a < res.len { var b = find(res, "\n", a); if b < 0 { b = res.len; } if b > a && !contains(seen, str("\n", res[a..b], "\n")) { return false; } a = b + 1; } true }
+fn claims_run(t const byte[:]) bool { let l = lc(t); for k in split("now prints|it prints|prints `|printed|the output|outputs `|i ran|ran the|ran `|running it|tests pass|test passes|all pass|passed|verified|confirmed", '|') { if contains(l, k) { return true; } } false }
+fn wants_run(u const byte[:]) bool { !contains(u, "?") && has_word(u, "run rerun execute test tests") && !has_word(u, "how what why explain don not") }
+fn owns_up(t const byte[:]) bool { has_word(t, "fail fails failed failing error errors cannot unable missing exit crashed blocked stuck") || contains(lc(t), "n't") || contains(lc(t), "not found") }
+fn unproven(user const byte[:], text const byte[:], edits int, runs int, bad bool) bool { let ask = wants_run(user); let said = claims_run(text); (bad && said && !owns_up(text)) || (runs == 0 && ((ask && (edits > 0 || said)) || (edits > 0 && said))) }
+fn needs_ok(res const byte[:]) bool { contains(res, "needs approval") && contains(res, "term confirm ") }
+fn pending_cmd(res const byte[:]) byte[>..] { let a = find(res, "on backend ", 0); let b = if a < 0 { -1 } else { find(res, ": ", a) }; if b < 0 { return str("the command"); } let e = find(res, "\nThe owner runs", b); str(trim(res[b + 2..if e < 0 { res.len } else { e }])) }
+fn no_lesson(t const byte[:]) byte[>..] { let k = find(lc(t), "\nlesson:", 0); str(trim(if k > 0 { t[..k] } else { t[..] })) }
+fn ground(cwd const byte[:], user const byte[:]) byte[>..] {
+	var o byte[>..] = []; var ls byte[>..] = []; if cwd.len == 0 || cwd == getenv_or("HOME", "") || !list_dir(cwd, ls) { return o; } var n = 0;
+	o.append("\n\nWORKSPACE FACTS, read by the harness just now. Nothing else has been read, run or changed yet, so state no other file content and no run result.\nFILES:"); for f in split(ls, '\n') { if f.len > 0 && f[0] != '.' && n < 47 { o.push(' '); o.append(f); n++; } }
+	var fs byte[>..][>..] = []; plan_scan(cwd, user, fs); for i in 0..min(fs.len, 3) { var h byte[>..] = []; if read_file_range(fs[i], 0, 1400, h) && h.len > 0 { o.append(str("\nSTART OF ", fs[i], ":\n", cut_utf8(h, 1400))); } }
+	o
+}
 fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>..]&, max_steps int, cid const byte[:], trace byte[>..]&, out byte[>..]&) bool {
 	var b = Budget{ steps: max_steps, tokens: env_int("AMNI_TOOL_TOKENS", 0), secs: env_int("AMNI_TOOL_SECONDS", 0), t0: time_ns() };
 	out.clear();
-	let tools = tool_spec(ms);
+	BRAIN = str("large"); let br = getenv_or("AMNI_BRAIN", BRAIN_DEF); let mk = if br == "mini" { 2 } else if br == "auto" { mini_fit(user) } else { 0 };
+	if mk > 0 && cid.len > 0 { let t0 = clock(); var mo byte[>..] = []; let hit = mini_ask(user, mo); if hit || br == "mini" { BRAIN = str("mini"); var mc = Ctx{}; if !ctx_open(cid, "", mc) { out.append("bad context id"); return false; } ctx_add(mc, msg("user", user)); ctx_add(mc, msg("assistant", mo)); trace.append(str("adam mini answered in ", ((clock() - t0) * 1000.0) as int, " ms\n")); out.append(mo); return true; } }
+	var rp = Plan{}; let rej = cid.len > 0 && plan_load(cid, rp) && rp.state == "rejected"; let amode = getenv_or("AMNI_MODE", ""); let tools = if amode == "ask" { tools_ask(tool_spec(ms)) } else { tool_spec(ms) };
 	var native = getenv_or("AMNI_TOOL_MODE", "native") != "fenced";
 	var cwd byte[>..] = []; if !env("AMNI_WORKDIR", cwd) || cwd.len == 0 { cwd.clear(); env("PWD", cwd); }
 	TOOL_URL = str(url); TOOL_CWD = copy(cwd);
 	var mem_ctx byte[>..] = []; kt_mem_context(mem_ctx);
 	var c = Ctx{};
 	probe_ctx(url); let spill = spill_cap(); SPILL_CAP = spill;
-	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, if contains(tools, "video_make") { "\nYou can make 2 to 5 second videos with sound, or animated GIFs, with the video_make tool, from a description or from a picture." } else { "" }, project_notes(cwd), mem_ctx[..]), c) { out.append("bad context id"); return false; }
+	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, if contains(tools, "video_make") { "\nYou can make 2 to 5 second videos with sound, or animated GIFs, with the video_make tool, from a description or from a picture." } else { "" }, mode_note(amode), if rej { str("\nThe person rejected your last plan, so do not build it as written:\n", rp.text, "\nTheir new message says what to change.") } else { str("") }, project_notes(cwd), mem_ctx[..]), c) { out.append("bad context id"); return false; }
 	PLAN_CID = copy(c.id);
 	var scope_files byte[>..][>..] = []; var scope_risk = 0; var plan_hold = false;
 	var sp = Spine{}; let spine = spine_on() && spine_open(c.id, sp);
 	let rthr = if spine { rebase_threshold(url) } else { 0 };
-	if spine && sp.turns > 0 { spine_correction_check(url, sp, spine_prev_answer(c), user, trace); }
+	let sm = spine_mode(); let task = sm != "auto" || task_like(user);
+	if spine && sp.turns > 0 && (task || has_word(user, "no not wrong actually instead incorrect mistake never always stop dont")) { spine_correction_check(url, sp, spine_prev_answer(c), user, trace); }
 	if spine { sp.turns++; spine_save_state(sp); }
-	let drive = spine && spine_mode() == "drive";
-	if drive { spine_new_turn(sp); spine_drive(url, sp, 1, 12, user, "", trace); }
+	let drive = spine && task && (sm == "drive" || sm == "auto");
 	var ur byte[>..] = []; ur.append(user); var rx byte[>..] = []; if ctx_expand_refs(c, user, rx) > 0 { ur.append(rx); } ctx_add(c, msg("user", ur));
+	if drive && !((starts_with(user, "[approved") || starts_with(user, "[denied")) && spine_missing(sp, 1, 12).len == 0) { spine_new_turn(sp); spine_drive(url, sp, 1, 12, str(user, mode_note(amode), ground(cwd, user)), "", trace); }
 	var msgs byte[>..][>..] = [];
 	let ul = lc(user); VIDEO_FMT = if contains(ul, "gif") && !contains(ul, "video") && !contains(ul, "mp4") { 1 } else if contains(ul, "video") || contains(ul, "mp4") || contains(ul, "sound") { 2 } else { 0 };
 	if contains(tools, "video_make") && video_intent(user) == 1 { let ans = "Yes! I make 2 to 5 second videos with sound, or animated GIFs, right here on this PC. Tell me what it should show and how it moves, like: make a video of a fox running through fresh snow. I can also bring a picture to life: give me its file path. A clip takes about two minutes."; ctx_add(c, msg("assistant", ans)); out.append(ans); return true; }
 	var step = 0; var last_sigs byte[>..] = []; var vids = 0; var vid_out byte[>..] = [];
-	var last = false;
+	var last = false; var runs = 0; var edits = 0; var nudged = false; var same = 0; var askq byte[>..] = []; var rseen byte[>..] = []; let cont = starts_with(user, "[approved") || starts_with(user, "[denied"); var bad = cont && contains(user, "[exit "); if cont { runs = 1; } var pend byte[>..] = []; let live = getenv_or("AMNI_STREAM_FILE", "").len > 0;
 	var rd byte[>..] = [];
 	var note byte[>..] = [];
 	while !last {
@@ -310,7 +331,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		let cs = ctl_poll(c.id, rd);
 		if cs == 1 { trace.append("stopped by the owner\n"); ctx_add(c, msg("user", "[the owner stopped this run]")); out.append(str("stopped by the owner after ", step - 1, " steps")); return false; }
 		if cs == 2 { trace.append(str("redirected: ", rd, "\n")); ctx_add(c, msg("user", str("[the owner redirects you] ", rd))); }
-		last = budget_check(b, step, note);
+		last = budget_check(b, step, note) || same >= 2; if same >= 2 && same < 99 { same = 99; trace.append("loop guard: same results again, answering now\n"); ctx_add(c, msg("user", "[check] You keep getting the same results. Answer the person now from what you already have.")); }
 		if note.len > 0 { trace.append(str(note, "\n")); ctx_add(c, msg("user", note)); }
 		let fp = fence_prompt(tools);
 		if spine && ctx_tokens(c) >= rthr && c.offs.len - c.upto >= 8 { spine_rebase(c, sp, 4, trace); }
@@ -342,13 +363,15 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		if !via_native { fenced_calls(content, calls); }
 		if spine { spine_scan(sp, content); }
 		if calls.len == 0 || last {
+			let bare = contains(tools, "\"terminal\"") && getenv_or("AMNI_MODE", "") != "ask" && unproven(user, content, edits, runs, bad);
+			if bare && !last && !nudged && pend.len == 0 { nudged = true; ctx_add(c, msg("user", if bad { "[check] The last command ended with an error, so it did not work yet. Read its output, correct the command or the code, and call the terminal tool to run it again before you answer. If it cannot be fixed, say what failed." } else { "[check] No command has run since the last edit, so no run result is known. Call the terminal tool now to run it, then give the final answer from the real output." })); trace.append("check: asked for a real run\n"); continue; }
 			if drive && sp.phase != "done" && sp.phase != "revise" {
-				spine_drive(url, sp, 13, 22, user, str("TOOL STEPS:\n", if trace.len > 1400 { trace[trace.len - 1400..] } else { trace[..] }, "\nDRAFT ANSWER:\n", cut_utf8(content, 2400)), trace);
+				spine_drive(url, sp, 13, 22, str(user, mode_note(amode)), str("TOOL STEPS:\n", if trace.len > 1400 { trace[trace.len - 1400..] } else { trace[..] }, "\nDRAFT ANSWER:\n", cut_utf8(content, 2400)), trace);
 				if !last && starts_with(lc(sp.review), "revise") { sp.phase = str("revise"); spine_save_state(sp); ctx_add(c, msg("assistant", content)); ctx_add(c, msg("user", str("[spine review] Steps 18 to 22 found the draft is not ready: ", trim(sp.review[6..]), "\nFix that now, with tools where needed, then give the final answer."))); trace.append("spine: revising the draft\n"); continue; }
 				sp.phase = str("done"); spine_save_state(sp);
 			}
 			if spine && !drive && !last && sp.steps.len > 0 && sp.phase != "execute" && sp.phase != "done" { spine_end(url, sp, content, trace); sp.phase = str("execute"); spine_save_state(sp); ctx_add(c, msg("assistant", content)); ctx_add(c, msg("user", spine_execute_prompt(sp))); trace.append("spine: executing the saved game plan\n"); continue; }
-			var fin byte[>..] = []; fin.append(drop_calls(content)); if fin.len == 0 && vid_out.len > 0 { fin.append(video_done(vid_out)); } if spine && (sp.phase == "execute" || sp.phase == "revise") { sp.phase = str("done"); spine_save_state(sp); } var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); ctx_add(c, msg("assistant", fin)); let had = fin.len > 0; out.append(if had { fin } else { str("stopped at the budget without a final answer") }); return had; }
+			var fin byte[>..] = []; fin.append(no_lesson(drop_calls(content))); if fin.len > 0 && bare { fin.append(if pend.len > 0 { str("\n\nNot checked yet: `", pend, "` is waiting for your approval.") } else if bad { str("\n\nNot working yet: the last command ended with an error.") } else { str("\n\nNot checked: no command ran after the last edit.") }); } if fin.len == 0 && vid_out.len > 0 { fin.append(video_done(vid_out)); } if amode == "ask" && task_like(user) && contains(fin, "```") && !contains(lc(fin), "build mode") { fin.append("\n\nNothing was changed. Switch this chat to Build mode to apply it."); } if spine && (sp.phase == "execute" || sp.phase == "revise") { sp.phase = str("done"); spine_save_state(sp); } var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); ctx_add(c, msg("assistant", fin)); let had = fin.len > 0; out.append(if had { fin } else { str("stopped at the budget without a final answer") }); return had; }
 		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); ctx_add(c, a); }
 		else { ctx_add(c, msg("assistant", content)); }
 		var obs byte[>..] = [];
@@ -359,24 +382,28 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 			if calls[k].name == "video_make" && vids > 0 { let done = video_done(vid_out); ctx_add(c, msg("assistant", done)); out.append(done); trace.append("held video_make: already made one\n"); return true; }
 			if calls[k].name == "video_make" && video_intent(user) != 2 { let ask = "Sure! What should the video show? Tell me the subject and how it moves, like: a fox running through fresh snow. I can also bring a picture to life: give me its file path and say how it should move."; ctx_add(c, msg("assistant", ask)); out.append(ask); trace.append("held video_make: no subject named\n"); return true; }
 			let held = if contains(last_sigs, sig) { "[not run again: this exact call already ran in your last step and its result is above. Use that result and answer the person now.]" } else { "" };
-			if held.len > 0 { res.append(held); trace.append(str("held ", calls[k].name, "\n")); if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, calls[k].id); t.append(",\"content\":"); jq(t, res); t.push('}'); ctx_add(c, t); } else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(calls[k], res)); } continue; }
+			if held.len > 0 { res.append(held); if trim(content).len == 0 { same++; } trace.append(str("held ", calls[k].name, "\n")); if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, calls[k].id); t.append(",\"content\":"); jq(t, res); t.push('}'); ctx_add(c, t); } else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(calls[k], res)); } continue; }
 			if !cut { let cs2 = ctl_poll(c.id, rd); if cs2 > 0 { cut = true; ctl_send(c.id, if cs2 == 1 { str("stop") } else { str("redirect ", rd) }); } }
 			var gate = 0; var gmsg byte[>..] = [];
 			if !cut && calls[k].name != "propose_plan" { scope_load(c.id, scope_files, scope_risk); gate = plan_gate(c.id, calls[k].name, calls[k].args, cwd, scope_files, scope_risk, gmsg); scope_save(c.id, scope_files, scope_risk); }
 			let ok = if cut { res.append("[skipped: the owner interrupted]"); false } else if gate > 0 { res.append(gmsg); if gate == 2 { plan_hold = true; } false } else { tool_run(ms, calls[k].name, calls[k].args, res) };
 			if calls[k].name == "propose_plan" { var pp = Plan{}; if plan_load(c.id, pp) && pp.state == "pending" { plan_hold = true; } }
+			if live && ok && calls[k].name == "clarify" { askq = ask_text(calls[k].args); } let wait = !cut && gate == 0 && calls[k].name == "terminal" && needs_ok(res); if wait { pend = pending_cmd(res); }
+			if !cut && gate == 0 && !wait && (calls[k].name == "terminal" || calls[k].name == "process_manage" || calls[k].name == "browser_action") { runs++; bad = contains(res, "[exit "); } if ok && (calls[k].name == "file_edit" || calls[k].name == "file_write") { edits++; runs = 0; same = 0; rseen.clear(); }
 			if ok && calls[k].name == "video_make" { vids++; vid_out.clear(); vid_out.append(res); }
 			if spine && !ok && !cut && gate == 0 { spine_conf_apply(sp, 0, -1, str("tool ", calls[k].name, " failed: ", cut_utf8(trim(replace(res, "\n", " ")), 120)), "setback"); }
 			trace.append(str(if via_native { "native " } else { "fenced " }, calls[k].name, " ", cut_utf8(calls[k].args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
 			var scr byte[>..] = []; screen_ext(calls[k].name, res, scr);
 			let prior = ctx_seen(c, str(calls[k].name, " ", calls[k].args), res, c.offs.len);
 			let body = if prior >= 0 { str("[unchanged: identical to the earlier result of this same call, still in context above]") } else { ctx_spill(c, scr, spill) };
-			if prior >= 0 { trace.append("deduped repeat result\n"); }
+			let quiet = trim(content).len == 0; if prior >= 0 { if quiet { same++; } trace.append("deduped repeat result\n"); } else if ok && calls[k].name == "file_read" { if known_lines(rseen, res) { if quiet { same++; } trace.append("reread of known lines\n"); } else { same = 0; rseen.append(str("\n", res, "\n")); } } else if ok { same = 0; }
 			if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, calls[k].id); t.append(",\"content\":"); jq(t, body); t.push('}'); ctx_add(c, t); }
 			else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(calls[k], body)); }
 		}
 		if obs.len > 0 { ctx_add(c, msg("user", obs)); }
 		last_sigs.clear(); last_sigs.append(sigs);
+		if live && askq.len > 0 { trace.append("waiting for an answer\n"); ctx_add(c, msg("assistant", askq)); out.append(askq); return true; }
+		if live && pend.len > 0 { trace.append("waiting for the owner to approve a command\n"); out.append(str("I need your OK to run `", pend, "`. Approve it and I carry on from the real result.")); return true; }
 		if plan_hold { trace.append("plan waiting for the owner\n"); out.append("I drafted a plan. Review it in the plan card: edit it if needed, then approve it to build or reject it."); return true; }
 	}
 	false

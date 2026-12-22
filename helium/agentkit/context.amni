@@ -188,7 +188,7 @@ fn ref_render_session(raw const byte[:], out byte[>..]&) {
 fn ref_resolve(kind const byte[:], arg const byte[:], out byte[>..]&) bool {
 	out.clear();
 	let cp = ref_cache_path(kind, arg);
-	if read_file(cp, out) && out.len > 0 { return true; }
+	if kind != "file" && kind != "dir" && read_file(cp, out) && out.len > 0 { return true; }
 	let cap, cok = parse_int(getenv_or("AMNI_REF_BYTES", "20000")); let lim = if cok { cap } else { 20000 };
 	if kind == "file" { if !read_file_range(arg, 0, lim, out) || out.len == 0 { out.clear(); out.append("[@file not found: "); out.append(arg); out.push(']'); return false; } }
 	else if kind == "dir" { var ls byte[>..] = []; if !list_dir(arg, ls) { out.append("[@dir not found: "); out.append(arg); out.push(']'); return false; } for e in split(ls, '\n') { if e.len > 0 { out.append(e); out.append(if is_dir(str(arg, "/", e)) { "/\n" } else { "\n" }); } } }
