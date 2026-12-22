@@ -19,4 +19,4 @@ fn screen_output(source const byte[:], raw byte[>..]&, out byte[>..]&) int {
 	}
 	out.append(str("[untrusted source=", source, "]\n")); out.append(raw[..]); out.append(str("\n[/untrusted source=", source, "]")); 0
 }
-fn screen_ext(name const byte[:], raw byte[>..]&, out byte[>..]&) int { if name == "terminal" || name == "mcp_call" { return screen_output(str("tool:", name), raw, out); } out.append(raw[..]); 0 }
+fn screen_ext(name const byte[:], raw byte[>..]&, out byte[>..]&) int { if name == "terminal" || name == "mcp_call" || name == "web_search" || name == "web_fetch" || name == "browser_action" { return screen_output(str("tool:", name), raw, out); } out.append(raw[..]); 0 }
