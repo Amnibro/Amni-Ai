@@ -8,7 +8,7 @@ fn tree(root const byte[:], hc const byte[:]) bool {
 	let lib = str(root, "/usr/lib/amni-ai-desktop");
 	make_dirs(str(lib, "/assets")); make_dirs(str(root, "/usr/bin")); make_dirs(str(root, "/usr/share/applications")); make_dirs(str(root, "/usr/share/icons/hicolor/256x256/apps")); make_dirs(str(root, "/usr/share/icons/hicolor/512x512/apps"));
 	sh(str(hc, " build desktop.amni -o ", q(str(lib, "/amni-ai-desktop")))) && sh(str(hc, " build agentkit.amni -o ", q(str(lib, "/amni-ai-agent"))))
-	&& sh(str("cp desktop/assets/*.ttf desktop/assets/OFL-*.txt desktop/assets/mark-64.png ", q(str(lib, "/assets/")), " && ln -sfn ../lib/amni-ai-desktop/amni-ai-desktop ", q(str(root, "/usr/bin/amni-ai-desktop"))))
+	&& sh(str("cp desktop/assets/*.ttf desktop/assets/OFL-*.txt desktop/assets/mark-64.png desktop/assets/logo-128.png ", q(str(lib, "/assets/")), " && ln -sfn ../lib/amni-ai-desktop/amni-ai-desktop ", q(str(root, "/usr/bin/amni-ai-desktop"))))
 	&& sh(str("cp desktop/assets/icon-256.png ", q(str(root, "/usr/share/icons/hicolor/256x256/apps/amni-ai-desktop.png")), " && cp desktop/assets/icon-512.png ", q(str(root, "/usr/share/icons/hicolor/512x512/apps/amni-ai-desktop.png"))))
 	&& write_file(str(root, "/usr/share/applications/amni-ai-desktop.desktop"), entry("amni-ai-desktop"))
 }
