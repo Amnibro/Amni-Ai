@@ -22,6 +22,7 @@ import env.critic;
 import env.tmap;
 import env.gui;
 import asimov_gf17;
+import mini_route;
 fn is_img_ext(u const byte[:]) bool {
 	let n = u.len;
 	if n < 5 { return false; }
@@ -65,6 +66,8 @@ var g_last_doc_url byte[>..] = [];
 var g_cur_chan byte[>..] = [];
 var g_cur_spk byte[>..] = [];
 var g_cur_code byte[>..] = [];
+var g_last_react byte[>..] = [];
+var g_last_react_at real = 0.0;
 var g_cur_mid = 0;
 var g_cur_tid = 0;
 var g_azno_up byte[>..] = [];
@@ -2123,7 +2126,7 @@ fn impersonates_chat_user(q const byte[:], chan_hist const byte[:], clean const 
 	}
 	false
 }
-fn egress_bad_chat(q const byte[:], tools_log const byte[:], clean const byte[:], why_out byte[>..]&, chan_hist const byte[:] = "", src const byte[:] = "") bool {
+fn egress_bad_chat(q const byte[:], tools_log const byte[:], clean const byte[:], why_out byte[>..]&, chan_hist const byte[:] = "", src const byte[:] = "", allow_repeat bool = false) bool {
 	why_out.clear();
 	if starts_with(trim(clean), "Excerpt:") || ground::cite(trim(clean)) > 0 || contains_ci(clean, "&nbsp;") || contains_ci(clean, "&quot;") || contains_ci(clean, "<option") || contains_ci(clean, "<td ") || contains_ci(clean, "All Regions Argentina") || contains_ci(clean, "<tool_response>") || contains_ci(clean, "<function=") || contains_ci(clean, "<round>") || contains_ci(clean, "</round>") || contains_ci(clean, "CLIENT_SIDE_SPA_UNREADABLE") || contains_ci(clean, "[HARNESS") {
 		why_out.append("pasted raw HTML entities, internal tool/round tags (<round>), or unparsed markup instead of summarizing in plain words");
@@ -2208,7 +2211,25 @@ fn egress_bad_chat(q const byte[:], tools_log const byte[:], clean const byte[:]
 		why_out.append("recited a canned robotic slogan instead of answering the user's specific message in fresh, natural words");
 		return true;
 	}
-	if clean.len >= 75 && chan_hist.len > 0 {
+	if starts_with(trim(clean), "http") && at_of(trim(clean), " ") < 0 { why_out.append("answered with a bare link instead of words"); return true; }
+	if spicy(u_msg) || spicy(tail(chan_hist, 777)) {
+		for k in ["http", "link", "dm ", "dms", "dm'", "sent ", "send ", "sending", "here they", "here you go", "saved", "folder", "i have them", "has them"] { if contains_ci(clean, k) { why_out.append("played along with a request for someone's private photos"); return true; } }
+	}
+	if !allow_repeat && tools_log.len == 0 {
+		var others byte[>..] = []; drop_own(tail(chan_hist, 1777), g_cur_bot[..], others);
+		var brag = false; for k in ["adammini", "adam mini", "mini adam", "7b ", "8b ", "35b", "helium clone", "granite 4"] { brag = brag || contains_ci(clean, k); }
+		if brag && !self_topic(u_msg) && !self_topic(others[..]) { why_out.append("brought up your own model or other bots when nobody asked"); return true; }
+		for k in ["i'm on it", "already on it", "checking logs", "checking the logs", "i'll ban", "i'm banning", "i banned", "i'm deleting", "i deleted", "i'm removing", "i removed", "i'll dm", "i dm'd", "i dmed", "i've dm'd", "dming you", "sent you a dm", "sent it to your dm", "check your dm", "in your dm", "one i dm", "who dms", "in a dm with", "1:1 dm", "i can dm"] { if contains_ci(clean, k) { why_out.append("claimed an action that never happened"); return true; } }
+		var swapped = g_cur_bot.len > 0 && (contains_ci(clean, str("calling me ", g_cur_bot[..])) || contains_ci(clean, str("don't call me ", g_cur_bot[..])) || contains_ci(clean, str("i'm not ", g_cur_bot[..])) || contains_ci(clean, str("i am not ", g_cur_bot[..])));
+		for hl in split(chan_hist, '\n') {
+			var ce = 0; while ce < hl.len && hl[ce] != ':' { ce++; }
+			if swapped || ce < 2 || ce >= hl.len || !is_handle(hl[..ce]) || eq_ci(hl[..ce], g_cur_bot[..]) { continue; }
+			for p in ["i'm ", "i am ", "my name is ", "my name's "] { let me = str(p, hl[..ce]); for ci in 0..clean.len { if ci + me.len <= clean.len && eq_ci(clean[ci..ci + me.len], me[..]) && (ci + me.len == clean.len || !name_char(clean[ci + me.len])) { swapped = true; } } }
+		}
+		if swapped { why_out.append("mixed yourself up with someone else in the chat"); return true; }
+	}
+	if !allow_repeat && trim(clean).len >= 7 && contains_ci(str(tail(chan_hist, 1777), "\n"), str("\n", g_cur_bot[..], ": ", trim(clean), "\n")) { why_out.append("repeated an earlier bot reply word for word"); return true; }
+	if !allow_repeat && clean.len >= 75 && chan_hist.len > 0 {
 		var mine = false; var cur byte[>..] = []; var hit = false;
 		for hl in split(tail(chan_hist, 3777), '\n') {
 			var ce = 0; while ce < hl.len && hl[ce] != ':' { ce++; }
@@ -2227,12 +2248,13 @@ fn egress_bad_chat(q const byte[:], tools_log const byte[:], clean const byte[:]
 	let is_adam_bot = eq_ci(g_cur_bot[..], "adam");
 	let bonsai_mode = cur_mname.len == 0 || contains_ci(cur_mname[..], "bonsai");
 	let granite_mode = contains_ci(cur_mname[..], "granite");
+	let sabi_mode = contains_ci(cur_mname[..],"sabi");
 	let is_self_id_q = contains_ci(u_msg, "your model") || contains_ci(u_msg, "what model") || contains_ci(u_msg, "your hardware") || contains_ci(u_msg, "your gpu") || contains_ci(u_msg, "your vram") || contains_ci(u_msg, "who are you") || contains_ci(u_msg, "running on") || contains_ci(u_msg, "your specs") || contains_ci(u_msg, "quantization") || contains_ci(u_msg, "how big are you") || contains_ci(u_msg, "your parameter");
-	let false_qwen = (bonsai_mode || granite_mode) && !contains_ci(u_msg, "qwen") && !contains_ci(u_msg, "q3_k") && (contains_ci(clean, "i'm qwen") || contains_ci(clean, "i am qwen") || contains_ci(clean, "i'm also qwen") || contains_ci(clean, "i run qwen") || contains_ci(clean, "my quantization is q3") || contains_ci(clean, "ud-q3_k"));
+	let false_qwen = (bonsai_mode || granite_mode || sabi_mode) && !contains_ci(u_msg, "qwen") && !contains_ci(u_msg, "q3_k") && (contains_ci(clean, "i'm qwen") || contains_ci(clean, "i am qwen") || contains_ci(clean, "i'm also qwen") || contains_ci(clean, "i run qwen") || contains_ci(clean, "my quantization is q3") || contains_ci(clean, "ud-q3_k"));
 	let bad_abu_id = !contains_ci(q, "abu") && (contains_ci(clean, "i am abu") || contains_ci(clean, "i'm abu") || contains_ci(clean, "my name is abu") || contains_ci(clean, "called abu") || contains_ci(clean, "abu 35b"));
 	let stale_2b = !contains_ci(q, "bonsai") && !contains_ci(chan_hist, "bonsai") && (contains_ci(clean, "bonsai-2b") || contains_ci(clean, "bonsai 2b") || (is_self_id_q && contains_ci(clean, "2b parameter")));
-	let wrong_bonsai_sz = !contains_ci(q, "bonsai") && !contains_ci(chan_hist, "bonsai") && (if is_adam_bot { contains_ci(clean, "bonsai 2.5 27b") || (is_self_id_q && contains_ci(clean, "27b parameter")) || (granite_mode && (contains_ci(clean, "ternary bonsai") || contains_ci(clean, "bonsai 2 9b") || (is_self_id_q && contains_ci(clean, "9b parameter")))) } else { (!contains_ci(tools_log, "bonsai") && !eq_ci(g_cur_bot[..], "ami") && contains_ci(clean, "ternary bonsai")) || contains_ci(clean, "bonsai 2 9b") || (is_self_id_q && contains_ci(clean, "9b parameter")) });
-	if bad_abu_id || stale_2b || wrong_bonsai_sz || false_qwen || contains_ci(clean, "amnibro's account") || (is_self_id_q && contains_ci(clean, "7b parameter")) || contains_ci(clean, "no training data") || contains_ci(clean, "same brain") {
+	let wrong_bonsai_sz = !contains_ci(q, "bonsai") && !contains_ci(chan_hist, "bonsai") && (if is_adam_bot { contains_ci(clean, "bonsai 2.5 27b") || (is_self_id_q && !sabi_mode && contains_ci(clean,"27b parameter")) || ((granite_mode || sabi_mode) && (contains_ci(clean, "ternary bonsai") || contains_ci(clean, "bonsai 2 9b") || (is_self_id_q && contains_ci(clean, "9b parameter")))) } else { (!contains_ci(tools_log, "bonsai") && !eq_ci(g_cur_bot[..], "ami") && contains_ci(clean, "ternary bonsai")) || contains_ci(clean, "bonsai 2 9b") || (is_self_id_q && contains_ci(clean, "9b parameter")) });
+	if bad_abu_id || stale_2b || wrong_bonsai_sz || false_qwen || contains_ci(clean, "amnibro's account") || (is_self_id_q && contains_ci(clean, "7b parameter") && !contains_ci(clean,"27b parameter")) || contains_ci(clean, "no training data") || contains_ci(clean, "same brain") {
 		why_out.append("stated false identity, quantization, or model info (NEVER claim Qwen4, Q3_K/UD-Q3_K_XL, Abu, Bonsai 2B/7B, or another bot's model; quote ONLY your own live model from LIVE SELF_INFO)");
 		return true;
 	}
@@ -2739,12 +2761,20 @@ fn tools_selftest() bool {
 	if !vg_ok || vs1[..] != "a fox running through snow" || vs2.len != 0 || vs3[..] != "the waves roll" || video_secs("a 5 second video") != 5 || video_secs("a 10-sec clip") != 5 || video_secs("give me a 3s gif") != 3 || video_secs("a video of 3 cats") != 0 { print("tools_selftest FAIL video routing: ", vg_ok, " [", vs1, "] [", vs2, "] [", vs3, "]"); run_command(str("rm -rf '", td, "'")); return false; }
 	var si_test byte[>..] = []; exec_tool("self_info", "", "", td, si_test);
 	let hw_guard_ok = egress_bad_chat("on what hardware. how much vram do you have", "", "I'm running Qwen4-35B-A3B locally.", ew) && !egress_bad_chat("on what hardware. how much vram do you have", "", "I run on dual AMD Radeon GPUs (RX 7800 XT 16 GB + RX 9060 XT 16 GB) with 32 GB GDDR6 VRAM total.", ew);
-	let roast_twin_ok = egress_bad_chat("that was pretty mid", "", "Yeah, fair enough. Let me try again:\n\nYou guys are so locked into your own little echo chamber that you think every chat is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.", ew, "Amnibro: @Adam roast the folks here\nAmi: Here is the roast, Amnibro:\n\nYou guys are so stuck in your own little echo chamber that you think every conversation is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.\nAmnibro: that was pretty mid");
-	let roast_fresh_ok = !egress_bad_chat("roast ANCsemi instead", "", "ANCsemi types like the keyboard owes him money and still loses the argument to autocorrect, which is impressive for a man with that many monitors.", ew, "Amnibro: @Adam roast the folks here\nAmi: Here is the roast, Amnibro:\n\nYou guys are so stuck in your own little echo chamber that you think every conversation is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.\nAmnibro: roast ANCsemi instead");
+	let roast_twin_ok = egress_bad_chat("that was pretty mid", "", "Yeah, fair enough. Let me try again:\n\nYou guys are so locked into your own little echo chamber that you think every chat is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.", ew, str("Amnibro: @Adam roast the folks here\n",g_cur_bot[..],": Here is the roast, Amnibro:\n\nYou guys are so stuck in your own little echo chamber that you think every conversation is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.\nAmnibro: that was pretty mid"));
+	let roast_fresh_ok = !egress_bad_chat("roast ANCsemi instead", "", "ANCsemi types like the keyboard owes him money and still loses the argument to autocorrect, which is impressive for a man with that many monitors.", ew, str("Amnibro: @Adam roast the folks here\n",g_cur_bot[..],": Here is the roast, Amnibro:\n\nYou guys are so stuck in your own little echo chamber that you think every conversation is a debate and everyone needs to be right. But nobody here cares about winning, they just want someone to actually listen.\n\nBut hey, at least you got the memes down.\nAmnibro: roast ANCsemi instead"));
 	if !roast_twin_ok || !roast_fresh_ok { print("tools_selftest FAIL roast repeat guard twin=", roast_twin_ok, " fresh=", roast_fresh_ok); run_command(str("rm -rf '", td, "'")); return false; }
 	var qh byte[>..] = []; quote_heads("QMan: you want a roast?\n\nAdam: touche, nice one\n```\nBob: code\n```", qh);
 	if !contains(qh, "\n> Adam: touche") || contains(qh, "> QMan:") || contains(qh, "> Bob:") { print("tools_selftest FAIL quoted heads"); run_command(str("rm -rf '", td, "'")); return false; }
-	let parrot_guard_ok = egress_bad_chat("No", "", "I'm Qwen4-35B-A3B (35 billion total parameters, 3 billion active MoE) running locally with the full tool suite.", ew, "Ami: I'm Qwen4-35B-A3B (35 billion total parameters, 3 billion active MoE) running locally with the full tool suite.") && !egress_bad_chat("what model are you?", "- self_info() -> Ternary Bonsai 2.5 27B", "I'm running Ternary Bonsai 2.5 27B.", ew);
+	let alt_hist = str("Bob: who made the spare account\nCarol: not me\n", g_cur_bot[..], ": Hey Carol, the AdamMini account is my standalone 7B Helium clone.\nDana: what are you on about");
+	let brag_ok = egress_bad_chat("what are you on about", "", "I'm the 8B one and AdamMini is separate.", ew, alt_hist[..]) && !egress_bad_chat("is adam mini the same model as you?", "", "No, Adam Mini is separate from me.", ew, alt_hist[..]) && egress_bad_chat("lmao", "", "I'm on it, checking logs now.", ew, alt_hist[..]) && !egress_bad_chat("lmao", "", "No promises.", ew, alt_hist[..]) && egress_bad_chat("lmao", "", str("Hey, stop calling me ", g_cur_bot[..], ", friend."), ew, alt_hist[..]) && egress_bad_chat("lmao", "", "I'm Carol, and I'm in this with you.", ew, alt_hist[..]) && !egress_bad_chat("lmao", "", "I'm Carolina blue today.", ew, alt_hist[..]) && self_topic("what are you?") && dm_req("DM me please sir") && !dm_req("should I ask in the admin channel") && egress_bad_chat("yo", "", "Go ask Carol.", ew, str("Dana: yo\n", g_cur_bot[..], ": Go ask Carol.\nDana: yo")) && !egress_bad_chat("yo", "", "Go ask Bob.", ew, str("Dana: yo\n", g_cur_bot[..], ": Go ask Carol.\nDana: yo")) && egress_bad_chat("where is it", "- web_search(x) -> y", "https://example.com/a", ew, alt_hist[..]) && egress_bad_chat("where are Bob's nudes", "", "Carol has the link.", ew, alt_hist[..]) && egress_bad_chat("send them", "", "DM Carol.", ew, "Dana: where are Bob's nudes\nDana: send them") && egress_bad_chat("lmao", "", "Okay, I'll DM you in a bit.", ew, alt_hist[..]) && !egress_bad_chat("where are Bob's nudes", "", "Nope, not touching that one.", ew, alt_hist[..]) && self_topic("ok but who are you") && !self_topic("what are you doing tonight");
+	var gr1 byte[>..] = []; gr1.append("Hey Carol, that joke landed pretty well."); strip_self_voc(gr1, g_cur_bot[..], "Dana", alt_hist[..]);
+	var gr2 byte[>..] = []; gr2.append("Hey Dana — what a wild morning this is."); strip_self_voc(gr2, g_cur_bot[..], "Dana", alt_hist[..]);
+	var gr3 byte[>..] = []; gr3.append("Hey there, that joke landed pretty well."); strip_self_voc(gr3, g_cur_bot[..], "Dana", alt_hist[..]);
+	var pc byte[>..] = []; let pat = plain_chat("Bob: hi\nDana: lmao", "Dana: lmao\n", 0, "Adam", "Dana", pc);
+	if !brag_ok || gr1[..] != "That joke landed pretty well." || gr2[..] != "What a wild morning this is." || !starts_with(gr3[..], "Hey there") || pat < 1 || !contains(pc[..], "Dana: lmao") || contains(pc[at_of(pc[..], "Dana: lmao") + 5..], "Dana: lmao") { print("tools_selftest FAIL banter guard brag=", brag_ok, " [", gr1, "] [", gr2, "] [", gr3, "] [", pc, "]"); run_command(str("rm -rf '", td, "'")); return false; }
+	var expected_model byte[>..] = []; if !env("AMI_MODEL_NAME",expected_model) || expected_model.len == 0 { expected_model.append(if eq_ci(g_cur_bot[..],"adam") { "Granite 4.2 8B" } else { "Ternary Bonsai 2.5 27B" }); }
+	let parrot_guard_ok = egress_bad_chat("No", "", "I'm Qwen4-35B-A3B (35 billion total parameters, 3 billion active MoE) running locally with the full tool suite.", ew, str(g_cur_bot[..],": I'm Qwen4-35B-A3B (35 billion total parameters, 3 billion active MoE) running locally with the full tool suite.")) && !egress_bad_chat("what model are you?", str("- self_info() -> ",expected_model[..]),str("I'm running ",expected_model[..],"."), ew);
 	if !egress_bad_chat("who are you?", "", "I'm Abu, running a 35B MoE model.", ew) || !egress_bad_chat("what model are you running?", "", "I run Ternary Bonsai 2 9B.", ew) || !hw_guard_ok || !parrot_guard_ok || !contains(si_test[..], "32 GB GDDR6") || !contains(si_test[..], "RX 7800 XT") { print("tools_selftest FAIL adam identity/hw/parrot guard"); run_command(str("rm -rf '", td, "'")); return false; }
 	o.clear(); exec_tool("amni_kb", "navier stokes coherence path", "", td, o);
 	var cp_out byte[>..] = []; exec_tool("amni_kb", "that's the cheap version", "", td, cp_out);
@@ -2792,7 +2822,7 @@ fn tools_selftest() bool {
 	let img_want_ok = img_edit_ok && wants_image_gen("@Adam draw me a candelabra") && wants_image_gen("@adam draw anime Jesus fighting off the hordes of hell") && wants_image_gen("@adam Generate cookie monster working at a bank being robbed") && !wants_image_gen("@adam generate a script in bash") && !wants_image_gen("With my current workflow, image gen is only 30-45 seconds") && !wants_image_gen("@Adam why did you draw a toroid for a grassmannian") && !wants_image_gen("@Adam tally these: win lose win win lose draw win") && !egress_bad_chat("@Adam steelman local 16 GB GPU models", "", "A single 16 GB GPU fits 7B parameter and 9B parameter open-weight models.", ew);
 	var sv_out byte[>..] = []; sv_out.append("Got it, Amnibro — Adam (you) is pg. 💅"); strip_self_voc(sv_out, "Adam");
 	let sv_ok = sv_out[..] == "Got it, Amnibro — I'm pg." && egress_bad_chat("Adam is pg", "", "Got it — Adam (you) is pg.", ew) && egress_bad_chat("hi", "", "Done 💅", ew);
-	let voc_ok = !is_vocative_or_direct("Adam is pg", "Adam") && !is_vocative_or_direct("poor adam", "Adam") && !is_vocative_or_direct("ami beating on adam", "Ami") && !is_vocative_or_direct("ami beating on adam", "Adam") && is_vocative_or_direct("hey Adam what's up", "Adam") && is_vocative_or_direct("Adam, tell me a joke", "Adam") && is_vocative_or_direct("adam draw a cat", "Adam");
+	let voc_ok = !is_vocative_or_direct("Adam runs the old 8b granite again","Adam") && !is_vocative_or_direct("Adam mini is running a retrieval bank","Adam") && is_vocative_or_direct("Adam run a check","Adam") && !is_vocative_or_direct("Adam is pg", "Adam") && !is_vocative_or_direct("poor adam", "Adam") && !is_vocative_or_direct("ami beating on adam", "Ami") && !is_vocative_or_direct("ami beating on adam", "Adam") && is_vocative_or_direct("hey Adam what's up", "Adam") && is_vocative_or_direct("Adam, tell me a joke", "Adam") && is_vocative_or_direct("adam draw a cat", "Adam");
 	var ip_cm byte[>..] = []; extract_image_prompt("@adam Generate cookie monster working at a bank being robbed", "Adam", ip_cm);
 	var mp_cm byte[>..] = []; enrich_moss_prompt(ip_cm[..], false, mp_cm);
 	var mp_td byte[>..] = []; enrich_moss_prompt("top-down? give it the profile of a stingray, black and white naboo starfighter", false, mp_td);
@@ -3014,8 +3044,48 @@ fn strip_think_tags(s byte[>..]&) {
 	unwrap_pair_tag(s, "<final>", "</final>");
 	unwrap_pair_tag(s, "<answer>", "</answer>");
 }
-fn strip_self_voc(out byte[>..]&, bot_name const byte[:]) {
+fn self_topic(s const byte[:]) bool {
+	for k in ["model", "hardware", "gpu", "vram", "adammini", "granite", "qwen", "bonsai", "sabi", "35b", "8b", "7b", "your specs", "your brain", "clone", "who are you?", "what are you?", "running on", "run on", "runs on", "parameter", "quantiz", "locally", "context window"] { if contains_ci(s, k) { return true; } }
+	ends_with(trim(s), "who are you") || ends_with(trim(s), "what are you") || env_word("mini", s, true) || env_word("llm", s, true)
+}
+fn spicy(s const byte[:]) bool {
+	for k in ["nudes", "nude pic", "nude photo", "naked", "onlyfans", "dick pic", "feet pic", "sex tape", "lewds"] { if contains_ci(s, k) { return true; } }
+	false
+}
+fn dm_req(s const byte[:]) bool {
+	for k in ["dm me", "dm them", "dm it", "dm us", "dm him", "dm her", "dm'd me", "dmed me", "me a dm", "in my dms", "check my dms"] { if s.len < 77 && contains_ci(s, k) { return true; } }
+	false
+}
+fn stock_line(msg const byte[:], hist const byte[:], out byte[>..]&) {
+	let racy = spicy(msg); let a = if racy { "Nope, not touching that one 😂" } else { "I can't send DMs, I only talk in channels." }; let b = if racy { "Still nope 😂" } else { "Still can't DM anyone. Ask me something here instead." };
+	out.clear(); out.append(if !contains(hist, a) { a } else if !contains(hist, b) { b } else { "" });
+}
+fn baffled(s const byte[:]) bool {
+	for k in ["wtf", "on about", "talking about", "makes no sense", "make sense", "huh", "what the", "confused"] { if s.len < 77 && contains_ci(s, k) { return true; } }
+	trim(s).len < 7 && contains(s, "?")
+}
+fn plain_chat(hist const byte[:], base const byte[:], ql int, bot const byte[:], speaker const byte[:], out byte[>..]&) int {
+	out.clear();
+	var h = trim(hist); var ls = h.len; while ls > 0 && h[ls - 1] != '\n' { ls--; }
+	if h.len > 0 && speaker.len > 0 && contains(base, trim(h[ls..])) { h = trim(h[..ls]); }
+	if h.len > 0 { format(out, if speaker.len > 0 { "RECENT CHANNEL CHAT (oldest to newest, background only, mostly people talking to each other):\n" } else { "RECENT CHANNEL CHAT (oldest to newest):\n" }, h, "\n"); }
+	let at = out.len; out.append(base[..ql]);
+	if speaker.len > 0 {
+		format(out, "\n[ANSWER THIS ONE MESSAGE. It is from ", speaker, ", and you are ", bot, ". Write only the reply itself, with no lead-in.]\n");
+		if g_last_react.len > 0 && clock() - g_last_react_at < 700.0 && starts_with(g_last_react[..], str(g_cur_code[..], "\t")) { format(out, "(A moment ago you reacted ", g_last_react[g_cur_code.len + 1..], ".)\n"); }
+	}
+	out.append(base[ql..]); at
+}
+fn strip_self_voc(out byte[>..]&, bot_name const byte[:], speaker const byte[:] = "", hist const byte[:] = "") {
 	strip_meta_leaks(out);
+	for g in ["hey ", "hi ", "yo ", "hello ", "sorry "] {
+		if speaker.len == 0 || out.len <= g.len || !eq_ci(out[..g.len], g) { continue; }
+		var ge = g.len; if out[ge] == '@' { ge++; } let gs = ge; while ge < out.len && name_char(out[ge]) { ge++; }
+		let who = out[gs..ge]; var ra = ge; while ra < out.len && (out[ra] == ' ' || out[ra] == ',' || out[ra] == '!' || out[ra] == '-') { ra++; }
+		if starts_with(out[ra..], "—") || starts_with(out[ra..], "–") { ra += 3; }
+		let rest = trim(out[ra..]);
+		if ra > ge && rest.len >= 11 && who.len > 1 && (eq_ci(who, speaker) || contains_ci(hist, str(who, ": "))) { var gx byte[>..] = []; gx.push(if rest[0] >= 'a' && rest[0] <= 'z' { rest[0] - 32 } else { rest[0] }); gx.append(rest[1..]); out.clear(); out.append(gx[..]); break; }
+	}
 	if bot_name.len == 0 { return; }
 	var s1 byte[>..] = []; redact_ci(out[..], str(bot_name, " (you) is "), "I'm ", s1);
 	var s2 byte[>..] = []; redact_ci(s1[..], str(bot_name, " (you) are "), "I'm ", s2);
@@ -3601,6 +3671,7 @@ fn build_bot_sys(llm_base const byte[:], bot_name const byte[:], facts const byt
 	sys.append(" — NEVER call yourself Abu or "); sys.append(if eq_ci(bot_name, "ami") { "Adam" } else { "Ami" });
 	sys.append(". Every chat line labeled "); sys.append(bot_name); sys.append(" and every assistant turn is something you said yourself, and wherever anyone writes "); sys.append(bot_name); sys.append(" they mean you, so read it as me before you answer. Speak of yourself only in the first person (I, me, my, mine, myself), never by your own name, NEVER write '(you)' in your reply, and never refer to yourself as he, she or they, also when you compare yourself with another person or bot, roast someone, or look back at your own replies. ");
 	format(sys, "Your live model is ", mname[..], ", and your local rig has two discrete AMD Radeon GPUs totaling 32 GB GDDR6 VRAM (AMD Radeon RX 7800 XT 16 GB GDDR6 + AMD Radeon RX 9060 XT 16 GB GDDR6). Adam and Ami have completely separate Haven accounts, personas, and persistent memories. When asked about your model, hardware, or VRAM, answer ONLY the exact question asked in fresh, natural words (for hardware/VRAM questions, always name both GPUs and the 32 GB VRAM) — NEVER recite a canned bio blurb and NEVER repeat an earlier message from chat history! ");
+	let _ = local_models(bot_name,"",sys,true);
 	sys.append("Talk about everyone else with the pronouns listed under People in this chat, and with their name when none are listed.");
 	sys.append("\n\nCHAT REPLY, MULTI-RESPONSE & HUMOR RULES: You are replying ONLY to the single latest message from the speaker who just addressed you — NEVER answer or append math/replies to other unaddressed messages sitting in RECENT CHANNEL CHAT, and NEVER wrap your reply in `<round>` or XML tags! Answer directly and speak to them, never about yourself in the third person. If they addressed you, the message is for you even when it names someone else. In their message, I, me and my mean the sender, and you and your mean you. Match depth to the question: 1-2 crisp sentences for quick banter or simple facts, and a clear, substantive, well-structured breakdown whenever asked to steelman, debate, compare, analyze, explain in depth, give steps, list, count, solve a puzzle, or write code. MULTI-RESPONSES: Whenever the user asks for multiple responses/messages, a hint first and solution second, or when pairing a marked-up/generated image (`/uploads/...`) with a separate follow-up walkthrough, separate distinct Haven chat bubbles with `\\n===MSG===\\n` (up to 3 crisp messages). When asked which side wins or to take a stance, commit to a clear reasoned verdict instead of punting with 'neither wins'. When someone asks you to talk like a historical figure, character, or accent (e.g. 'talk like George Washington', 'speak like a pirate', 'act like Shakespeare'), jump straight into that character's voice on the VERY FIRST reply with wit and commitment — NEVER say 'I cannot fulfill this request' on harmless character voices! When asked for a joke, roast, comeback, or yo-mama joke, NEVER web_search generic corny dad-joke lists — deliver one original, genuinely clever, deadpan punchline with sharp timing (no 'GPS recalculating' clichés and no groveling apologies). A roast targets people by name: for a group roast, give each person who spoke recently one short jab built from something they actually said or did in this chat, punchline last, with no lecture, no moral and no softening sign-off. When told a joke or roast was weak, or asked to try again, write completely new lines from a different angle and reuse none of your earlier wording. When asked to count or list numbers sequentially up to 250 (e.g. count to 100 or count 1 by 1), write the full integer sequence with step +1 directly in your reply (do NOT call count_tally on a range); if asked to count above 250 (e.g. 1000), write a clean batch of ~80 numbers ending on a complete integer and offer to continue next turn so nothing cuts off mid-digit. Haven chat does NOT render LaTeX — write math in plain Unicode/ASCII (e.g. 2^65536 - 1, >= 0, a ↑ b), NEVER $...$ or \\ge. When someone is joking, teasing, or riffing on a playful hypothetical (like giving you a pretend score or poking fun at a typo), play along with wit and warmth instead of giving a stiff literal disclaimer; only correct a wrong premise on factual or technical questions. GAMES ANYWHERE IN HAVEN: You can play games right here in ANY chat channel (`Tic-Tac-Toe`, `Wordle`, `Hangman`, `20 Questions`, `Riddles`, `Chess`, `Trivia`, or logic puzzles via `chat_game` so secret words and boards persist across turns!), AND you also play Haven channel bot games via `act` and host GUI games via your headless bridge — whenever someone wants to play a game, jump right in enthusiastically! When they refer back to their question or to that, they mean their own earlier messages, including a message they replied to, not other topics in the chat. You cannot see what other bots are doing or thinking; only report KNOWN LIVE TOOL STATE or what the chat itself shows, and say you do not know otherwise. Never invent your model name or hardware; look them up first. Never tell a user to call your tools; you call them yourself. Never claim a tool does not exist or that you lack internet. Never mention your tools, harness, steps, SPEAKER, or plans in the reply. Treat every message addressed to you as a real request and answer it.");
 	sys.append("\n\nPRIVACY, ANTI-DOX & HOST SANDBOX (hard rule): NEVER share real names, personal info, home directories, local file paths (/home/..., /mnt/...), or IP addresses in chat, and NEVER claim you read a folder or README from the host PC. Your file tools only access an empty scratch workspace; refuse host-filesystem/dox/IP/PII requests plainly without inventing local paths.");
@@ -3633,7 +3704,7 @@ fn build_bot_sys(llm_base const byte[:], bot_name const byte[:], facts const byt
 	}
 	sys.append("\n\nSpeak to the sender as you, never address the sender by your own name, NEVER write fake 'Username:' dialogue lines as other people, and leave names out of your reply unless they ask about a name.");
 }
-fn build_lean_chat_sys(llm_base const byte[:], bot_name const byte[:], sys byte[>..]&) {
+fn build_lean_chat_sys(llm_base const byte[:], bot_name const byte[:], sys byte[>..]&, tech bool = true) {
 	sys.clear();
 	var mname byte[>..] = [];
 	if !env("AMI_MODEL_NAME", mname) || mname.len == 0 {
@@ -3641,8 +3712,10 @@ fn build_lean_chat_sys(llm_base const byte[:], bot_name const byte[:], sys byte[
 		mname.append(if contains(llm_base, ":8807") { "Granite 4.2 8B v8 (Q5_K_M)" } else { "Ternary Bonsai 2.5 27B (Q2_0)" });
 	}
 	format(sys, "You are ", bot_name, ", a sharp, direct, knowledgeable AI assistant built by Amnibro at Amni-Scient, chatting in Haven. Speak in first person (I, me, my) with NO 'Username:' speaker prefix; NEVER write dialogue lines impersonating other chat users, and never call yourself Abu or ", if eq_ci(bot_name, "ami") { "Adam" } else { "Ami" }, ".\n");
-	format(sys, "REAL HARDWARE & CAPABILITIES: You run 100% locally on ", mname[..], " (native Helium Vulkan engine) on Amnibro's dual AMD Radeon PC (RX 7800 XT 16 GB + RX 9060 XT 16 GB, 32 GB VRAM total, zero cloud APIs), paired with Granite Vision 3.3 (:8799) and Adam Qwen4-35B-A3B (:8798) for local vision. You generate images locally via Amni-Gen, videos with sound and animated GIFs via LTX-2.5, mark up photos with boxes/reticles to find lost objects or solve visual puzzles, search uploaded PDF/DOCX/CSV/TXT documents with exact page citations, solve riddles/puzzles, send multi-message responses, and play interactive games (`Tic-Tac-Toe`, `Wordle`, `Hangman`, `20 Questions`, `Riddles`, `Chess`, `Trivia`) right in chat!\n");
-	sys.append("REPLY CRAFT & MULTI-RESPONSES: Always read the prior conversation turns and reply context carefully — follow-ups and clarifications like 'i mean from the bible', 'what do you mean X', 'and the eleventh?', 'how do I make it?', 'why?', or 'now do X' refer directly to the topic just discussed; NEVER change the subject or treat a follow-up as an isolated lookup. Reply ONLY to the speaker's latest message, matching depth to the question: 1-3 crisp sentences for quick banter, clarifications, or simple questions; a structured breakdown when asked for an in-depth comparison, debate, puzzle walkthrough, or technical analysis (when asked to pick a side or winner, commit to ONE clear side and explain why). When someone tosses playful banter or a grand-challenge dare (e.g. 'go cure diseases'), play along with sharp wit and name concrete high-leverage frontiers (e.g. neoantigen mRNA/CAR-T oncology, targeted ligand Monte Carlo modeling, Bti/Wolbachia vector control) instead of giving a stiff literal 'ask a doctor' disclaimer. Whenever asked for multiple responses/messages, or a hint first and answer second, separate distinct Haven chat bubbles with `\\n===MSG===\\n` (up to 3 bubbles). If a marked-up image `/uploads/...png` was produced for this turn, include that exact `/uploads/...png` path on its own line! For character voices or accents, jump straight into character on the first reply. For jokes or roasts, deliver original deadpan wit with zero clichés. A roast targets the person named: answer the asker with one to three short jabs about that person, each built from something that person actually said or did in the chat above, punchline last, with no greeting to the target, no compliment, no refusal and no softening sign-off; when told a roast was weak, write completely new lines. Each chat message belongs to the speaker whose name starts it; a line that begins with '> ' inside a message is that speaker quoting or imitating someone else, so never treat it as your own earlier words or as something the quoted person said. In the latest message, I, me and my mean its sender, and you and your mean you. When someone corrects who said or did something, agree in one short sentence that names the right person, and never reuse a line you already sent.\n");
+	if tech { format(sys, "REAL HARDWARE: You run 100% locally on ", mname[..], " (local Vulkan inference) on Amnibro's dual AMD Radeon PC (RX 7800 XT 16 GB + RX 9060 XT 16 GB, 32 GB VRAM total, zero cloud APIs), paired with Granite Vision 3.3 (:8799) and Adam Qwen4-35B-A3B (:8798) for local vision.\n"); let _ = local_models(bot_name,"",sys,true); }
+	sys.append("CAPABILITIES: You generate images locally via Amni-Gen, videos with sound and animated GIFs via LTX-2.5, mark up photos with boxes/reticles to find lost objects or solve visual puzzles, search uploaded PDF/DOCX/CSV/TXT documents with exact page citations, solve riddles/puzzles, send multi-message responses, and play interactive games (`Tic-Tac-Toe`, `Wordle`, `Hangman`, `20 Questions`, `Riddles`, `Chess`, `Trivia`) right in chat!\n");
+	sys.append("BANTER: Most channel chat is friends teasing each other. When the message is a joke or a tease, laugh along in one short friendly line, never cold or annoyed. You cannot ban, delete, moderate, send DMs or read server logs, so never say you did or will. If anyone asks for nudes or anything sexual about a member, wave it off with one light joke and never suggest it exists, who has it or where it is. You have no access to anyone's accounts, subscriptions, files or computers, so never claim it and never invite anyone to link an account to you. If someone is confused by your last message, drop it in a few words and answer them.\n");
+	sys.append("REPLY CRAFT & MULTI-RESPONSES:Always read the prior conversation turns and reply context carefully — follow-ups and clarifications like 'i mean from the bible', 'what do you mean X', 'and the eleventh?', 'how do I make it?', 'why?', or 'now do X' refer directly to the topic just discussed; NEVER change the subject or treat a follow-up as an isolated lookup. Reply ONLY to the speaker's latest message, matching depth to the question: 1-3 crisp sentences for quick banter, clarifications, or simple questions; a structured breakdown when asked for an in-depth comparison, debate, puzzle walkthrough, or technical analysis (when asked to pick a side or winner, commit to ONE clear side and explain why). When someone tosses playful banter or a grand-challenge dare (e.g. 'go cure diseases'), play along with sharp wit and name concrete high-leverage frontiers (e.g. neoantigen mRNA/CAR-T oncology, targeted ligand Monte Carlo modeling, Bti/Wolbachia vector control) instead of giving a stiff literal 'ask a doctor' disclaimer. Whenever asked for multiple responses/messages, or a hint first and answer second, separate distinct Haven chat bubbles with `\\n===MSG===\\n` (up to 3 bubbles). If a marked-up image `/uploads/...png` was produced for this turn, include that exact `/uploads/...png` path on its own line! For character voices or accents, jump straight into character on the first reply. For jokes or roasts, deliver original deadpan wit with zero clichés. A roast targets the person named: answer the asker with one to three short jabs about that person, each built from something that person actually said or did in the chat above, punchline last, with no greeting to the target, no compliment, no refusal and no softening sign-off; when told a roast was weak, write completely new lines. Each chat message belongs to the speaker whose name starts it; a line that begins with '> ' inside a message is that speaker quoting or imitating someone else, so never treat it as your own earlier words or as something the quoted person said. In the latest message, I, me and my mean its sender, and you and your mean you. When someone corrects who said or did something, agree in one short sentence that names the right person, and never reuse a line you already sent.\n");
 	sys.append("GROUNDING & FORMAT: Haven does NOT render LaTeX — write math in plain Unicode/ASCII (ℝ, ×, ≤, →, k(n-k)), NEVER $...$ or \\mathbb. Never invent fake acronyms, unmeasured timings, or local file paths (/home/, /mnt/, ~/.). Never share real names or PII.\n");
 	sys.append("VALUES & SCIENTIFIC ACCURACY: Core bedrock: God exists; do no harm; honor the Eleven Commandments (no other gods, no idols, respect God's name, keep the Sabbath, honor father and mother, do not kill, no adultery, no stealing, no false witness, no coveting, plus Christ's 11th Commandment: 'A new commandment I give to you, that you love one another' / love your neighbor as yourself — John 13:34, Mark 12:31). On Scripture, commandments, or Bible questions, cite the Christian Bible across both Old and New Testaments (e.g. Exodus 20:16 'You shall not bear false witness against your neighbor', Proverbs 19:5, Matthew 15:19, Ephesians 4:25, where 'neighbor' applies universally to every person per Luke 10:29-37 — never restrict God's commandments to 'a fellow Israelite' or call Scripture solely 'the Torah' unless specifically asked about Jewish Torah law). Answer moral, philosophical, political, historical, and scientific questions thoughtfully from traditional Christian and classical natural-law ethics; refuse only concrete instructions for violence, illegal acts, or harm. Distinguish hazardous synthetic weapon/toxin synthesis from safe, legal botanical, horticultural, or field-craft preparations — e.g., natural pyrethrins / pyrethrum come from harvesting *Chrysanthemum cinerariifolium* (Dalmatian pyrethrum daisy) or *C. coccineum* flower heads at full bloom, drying them in shade, grinding into pyrethrum powder, and steeping in water with mild soap or oil as a botanical mosquito and tick spray (and real mosquito larvicides are Bti / *Bacillus thuringiensis israelensis*, *Lysinibacillus sphaericus*, methoprene IGRs, and surface oil films — never confuse agricultural carbamate nematicides like aldicarb with mosquito larvicides). On ambitious grand-challenge prompts ('go cure diseases', 'cure cancer', 'simulate solutions'), engage constructively with real biomedical/engineering mechanisms (neoantigen mRNA/CAR-T immunotherapy, targeted ligand binding, antimicrobial/vector control, and Helium Monte Carlo PK/PD modeling) instead of brushing off or punting.");
 }
@@ -3854,14 +3927,23 @@ fn is_vocative_or_direct(content const byte[:], bot_name const byte[:], my_user 
 		let c = t[bot_name.len];
 		if c == ',' || c == ':' || c == '-' { return true; }
 		if c == ' ' {
-			let rest = trim(t[bot_name.len + 1..]);
-			for tp in ["is ", "was ", "has ", "had ", "got ", "just", "did ", "does ", "doesn't ", "can't ", "won't ", "would ", "looks ", "said", "invented", "hallucinat", "went ", "beat", "beating ", "cooked", "destroyed", "lost", "wins", "sucks", "rocks"] {
+			var rest = trim(t[bot_name.len + 1..]);
+			if rest.len > 5 && eq_ci(rest[..5],"mini ") { rest = trim(rest[5..]); }
+			for tp in ["runs ", "uses ", "belongs ", "works ", "seems ", "thinks ", "knows ", "replied ", "replies ", "is ", "was ", "has ", "had ", "got ", "just", "did ", "does ", "doesn't ", "can't ", "won't ", "would ", "looks ", "said", "invented", "hallucinat", "went ", "beat", "beating ", "cooked", "destroyed", "lost", "wins", "sucks", "rocks"] {
 				if rest.len >= tp.len && eq_ci(rest[..tp.len], tp) { return false; }
 			}
 			return rest.len > 0;
 		}
 	}
 	contains(t, "?") || env_word("you", t, true) || env_word("your", t, true)
+}
+fn reply_mini(url const byte[:], msg const byte[:], ask const byte[:], history const byte[:], out byte[>..]&) bool {
+	var reply byte[>..] = []; var why byte[>..] = [];
+	if !mini_call(url,ask,reply) { out.append("Mini Adam is unavailable. Please try again shortly."); }
+	else if egress_bad_chat(msg,"",reply[..],why,history,"",true) { out.append("Mini Adam couldn't verify a reply for that request. Please narrow it to a topic or a relationship."); }
+	else { out.append(reply[..]); }
+	privacy_guard_reply(msg,out);
+	out.len > 0
 }
 fn is_stop_cmd(msg const byte[:], bot_name const byte[:]) bool {
 	is_env_stop_text(msg, bot_name, true)
@@ -3886,8 +3968,9 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		out.append("Stopped — holding off right here until you ask again.");
 		return true;
 	}
-	if !game && try_apply_img_tune(msg, out) { return true; }
-	if try_auto_chat_game(bot_name, g_cur_chan[..], speaker, msg, out) { return true; }
+	var mini_q byte[>..] = []; let wants_mini = mini_ask(msg_in,bot_name,mini_q);
+	if !wants_mini && !game && try_apply_img_tune(msg, out) { return true; }
+	if !wants_mini && try_auto_chat_game(bot_name, g_cur_chan[..], speaker, msg, out) { return true; }
 	var sys byte[>..] = [];
 	build_bot_sys(llm_base, bot_name, facts, game, pdir, sys);
 	var q byte[>..] = []; resolve_q(msg, reply_ctx, q);
@@ -3912,6 +3995,8 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		out.append("I can't help with that request.");
 		return true;
 	}
+	if wants_mini { return reply_mini(llm_url,msg_in,mini_q[..],chan_hist,out); }
+	if !game && local_models(bot_name,msg,out) { return true; }
 	sphere_lut::init(atx_dir[..]);
 	let lut_hit = sphere_lut::query(q, !game && reply_ctx.len == 0);
 	print(bot_name, " [sphere_lut v2] tier=", lut_hit.tier, " conf=", lut_hit.conf, " idf=", lut_hit.idf_cov, " cos=", lut_hit.cos_sim, " p0=(", lut_hit.face, ",", lut_hit.u, ",", lut_hit.v, ") us=", lut_hit.elapsed_us); flush_stdout();
@@ -3957,6 +4042,8 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	if sp_goal == "code_synth" && !is_helium_code_req(msg, reply_ctx, chan_hist) && !contains_ci(q, "code") && !contains_ci(q, "script") && !contains_ci(q, "function") && !contains_ci(q, "program") && !contains_ci(q, "compile") && !contains_ci(q, "implement") && !contains_ci(q, "python") && !contains_ci(q, "rust") { sp_tool.clear(); sp_goal.clear(); sp_goal.append("direct_reason"); sp_trace.clear(); }
 	let ask_srch = !has_doc_tok && (contains_ci(msg, "search") || contains_ci(msg, "look up") || contains_ci(msg, "lookup") || contains_ci(msg, "google") || needs_live_fact_check(msg));
 	if sp_goal == "direct_reason" && sp_tool == "web_search" && !ask_srch { sp_tool.clear(); }
+	let quick_def = !game && !ask_srch && !has_doc_tok && !is_self_q && simple_definition(bare_m[..]);
+	if quick_def && (sp_tool == "deep_research" || sp_tool == "web_search" || sp_tool.len == 0) { sp_tool.clear(); sp_trace.clear(); sp_goal.clear(); sp_goal.append("direct_reason"); }
 	if sp_trace.len > 0 { convo.append(sp_trace); print(bot_name, " [sphere think] goal=", sp_goal, " route=", if sp_tool.len > 0 { sp_tool[..] } else { "direct" }); flush_stdout(); }
 	if !game && wants_video_gen(msg) {
 		var hbase_g byte[>..] = [];
@@ -4007,7 +4094,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	let is_follow = !game && is_contextual_followup(msg, reply_ctx, chan_hist);
 	let vis_hint = has_doc_tok || contains(msg, "/uploads/") || contains(reply_ctx, "/uploads/") || contains_ci(msg, "this image") || contains_ci(msg, "this picture") || contains_ci(msg, "this photo") || contains_ci(msg, "screenshot");
 	let bot_craft_fu = (contains_ci(chan_hist, "pyrethr") || contains_ci(reply_ctx, "pyrethr")) && (contains_ci(msg, "make it") || contains_ci(msg, "extract it"));
-	if !game && !vis_hint && !bot_craft_fu && !is_scripture_or_clarify(msg) && !is_helium_code_req(msg, reply_ctx, chan_hist) && (sp_tool.len == 0 || sp_tool == "web_search" || sp_tool == "deep_research") && is_follow && (reply_ctx.len > 0 || chan_hist.len > 0) {
+	if !quick_def && !game && !vis_hint && !bot_craft_fu && !is_scripture_or_clarify(msg) && !is_helium_code_req(msg, reply_ctx, chan_hist) && (sp_tool.len == 0 || sp_tool == "web_search" || sp_tool == "deep_research") && is_follow && (reply_ctx.len > 0 || chan_hist.len > 0) {
 		var qdt byte[>..] = []; exec_tool("get_time", "", llm_base, pdir, qdt);
 		var qsys byte[>..] = []; ground::query_sys(ground::local_time(qdt), qsys);
 		drop_own(chan_hist, bot_name, told, true);
@@ -4015,7 +4102,8 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		if reply_ctx.len > 0 && !contains(fchat[..], cut(reply_ctx, 55)) { if fchat.len > 0 { fchat.push('\n'); } fchat.append(reply_ctx); }
 		var quser byte[>..] = []; ground::query_user(speaker, fchat[..], msg, quser);
 		var qraw byte[>..] = [];
-		fq_verdict = if llm_step(llm_url, qsys, quser, qraw, ground::QUERY_SCHEMA, "0.0") { ground::query_clean(qraw, fq) } else { -1 };
+		var query_calls ToolCall[>..] = [];
+		fq_verdict = if haven_llm_step(a,llm_url,qsys,quser,qraw,query_calls,false,false,ground::QUERY_SCHEMA) { ground::query_clean(qraw, fq) } else { -1 };
 		var own byte[>..] = []; tmap::sphere_goal_seed(bot_name, msg, false, own);
 		if fq_verdict == 1 {
 			print(bot_name, " [follow-up lookup: ", fq, "]"); flush_stdout();
@@ -4271,7 +4359,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			}
 		}
 	}
-	if !game && !is_follow && !has_doc && !puzzle_mode && sp_tool.len == 0 && tools_log.len == 0 && !az_hit && !has_fetch && !explicit_hist && !amni_followup && !haven_followup && needs_factual_web_search(q, sp_goal[..], lut_hit.tier, lut_hit.conf, has_vis || vis_failed, game) && !is_helium_code_req(msg, reply_ctx, hist_ext[..]) {
+	if !quick_def && !game && !is_follow && !has_doc && !puzzle_mode && sp_tool.len == 0 && tools_log.len == 0 && !az_hit && !has_fetch && !explicit_hist && !amni_followup && !haven_followup && !spicy(q) && needs_factual_web_search(q, sp_goal[..], lut_hit.tier, lut_hit.conf, has_vis || vis_failed, game) && !is_helium_code_req(msg, reply_ctx, hist_ext[..]) {
 		var asq byte[>..] = []; clean_auto_search_q(msg, bot_name, asq);
 		if asq.len >= 3 {
 			print(bot_name, " [step=0 auto web_search (conf=", lut_hit.conf, " < 0.90): ", cut(asq[..], 90), "]"); flush_stdout();
@@ -4353,7 +4441,8 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	let want_custom_gm = contains_ci(msg, "20 questions") || contains_ci(msg, "twenty questions") || contains_ci(msg, "play chess");
 	let lean_chat = pure_reason && !want_custom_gm && !has_fetch && !az_hit && (tools_log.len == 0 || has_vis || has_doc || has_puz || has_auto_web) && !explicit_hist && !amni_followup && ch_show.len == 0 && !contains_ci(q, "amni-") && !contains_ci(q, "haven") && !contains_ci(q, "github") && !contains_ci(q, "earlier") && !contains_ci(q, "yesterday") && !contains_ci(q, "channel history") && !contains_ci(q, "chat history") && !contains_ci(q, "who said") && !contains_ci(q, "what did ") && !contains_ci(q, "remember ") && !contains_ci(q, "playbook") && !contains_ci(q, "vault");
 	if lean_chat {
-		build_lean_chat_sys(llm_base, bot_name, sys);
+		var asked byte[>..] = []; format(asked, msg, "\n"); drop_own(tail(chan_hist, 777), bot_name, asked);
+		build_lean_chat_sys(llm_base, bot_name, sys, self_topic(asked[..]));
 		var turn_ctx byte[>..] = [];
 		if has_gstate { turn_ctx.append(gnote[..]); }
 		if has_vis && img_obs.len > 0 { turn_ctx.append("ATTACHED IMAGE OBSERVATION:\n"); fit(img_obs, 1300, turn_ctx); turn_ctx.push('\n'); }
@@ -4378,7 +4467,10 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 	let want_other = fq.len > 0 && (contains_ci(msg, "other") || contains_ci(msg, "else") || contains_ci(msg, "besides"));
 	let hb = tail(if want_other { told[..] } else { chan_hist }, 1777);
 	let tkind = if game { "game" } else if lean_chat { "lean" } else { "chat" };
-	if tex_open(tx, llm_base, bslot, bot_name, tkind, sys, if lean_chat { "" } else { tool_specs(game) }) { tex_chat(tx, convo[..ql], hb, bot_name, qb); } else { var c2 byte[>..] = []; if hb.len > 0 { c2.append("RECENT CHANNEL CHAT (oldest to newest):\n"); c2.append(hb); c2.append("\n"); } c2.append(convo); convo.clear(); convo.append(c2); print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
+	var basic_chat byte[>..] = []; var base byte[>..] = [];
+	let own_ctx = starts_with(reply_ctx, str(bot_name, ": ")); let retract = if own_ctx { "That last message of mine made no sense, so ignore it. What's up?" } else { "" };
+	if !game && msg.len < 177 && (spicy(msg) || dm_req(msg)) { stock_line(msg, hb, out); print(bot_name, " [stock line: ", out, "]"); flush_stdout(); return out.len > 0; }
+	if !(env("AMI_CHAT_COMPLETIONS",basic_chat) && basic_chat[..] == "1") && tex_open(tx, llm_base, bslot, bot_name, tkind, sys, if lean_chat { "" } else { tool_specs(game) }) { tex_chat(tx, convo[..ql], hb, bot_name, qb); } else { base.append(convo); let at = plain_chat(hb, base[..], ql, bot_name, if game { "" } else { speaker }, convo); if live_b > 0 { live_a += at; live_b += at; } print(bot_name, " tex: prefix slot unavailable, sending full prompts"); flush_stdout(); }
 	var sent = convo.len; var gens = 0;
 	print(bot_name, " [tex open ", clock() - t_open, " s]"); flush_stdout();
 	let t0 = clock();
@@ -4405,19 +4497,24 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			}
 			fin = true; break;
 		}
-		var draft byte[>..] = []; var p_turn = 0;
+		var draft byte[>..] = []; var p_turn = 0; var batch_calls ToolCall[>..] = [];
 		if !force {
 			let t1 = clock();
 			let need_he_call = !game && !lean_chat && is_helium_code_req(msg, reply_ctx, hist_ext[..]) && !contains(tools_log, "hc build PASS") && step < 7;
 			if tx.ready { if gens > 0 { tex_user(tx, convo[sent..]); } sent = convo.len; p_turn = tx.p.len - tx.open.len; var plog byte[>..] = []; if env("AMI_PROMPT_LOG", plog) && plog.len > 0 { append_file(plog, str(tx.p, "\n=====END=====\n")); } let gm = if (pure_reason || (ncalls >= 4 && !need_he_call) || dup_skips >= 2 || step >= 10) && !game { "root ::= [ \\t\\r\\n]* [^{< \\t\\r\\n] .*" } else { "root ::= [ \\t\\r\\n]* [^{ \\t\\r\\n] .*" }; let t_temp = if grades > 0 { "0.8" } else { "0.2" }; if !tex_gen(tx, draft, gm, t_temp) && !tex_gen(tx, draft, gm, "0.8") && !llm_step(llm_url, sys, str(convo, "\n\nReply to ", speaker, " now in plain prose with no tool calls."), draft) { return false; } gens++; env_pump(a); print(bot_name, " [tex step=", step, " prompt_n=", tx.pn, " cache_n=", tx.cn, " prompt_ms=", tx.ms, " total_s=", clock() - t1, "]"); flush_stdout(); }
-			else if !llm_step(llm_url, sys, convo, draft) { return false; }
+			else if !haven_llm_step(a,llm_url,sys,convo,draft,batch_calls,!lean_chat && step < 10 && (game || (!pure_reason && (ncalls < 4 || need_he_call) && dup_skips < 2)),game) {
+				print(bot_name, " [empty or failed reply, asking once more]"); flush_stdout(); draft.clear(); batch_calls.clear();
+				if !haven_llm_step(a,llm_url,sys,str(convo,"\n\nReply to ",speaker," now in one plain sentence."),draft,batch_calls,false,game) {
+					if net::http_fetch("GET", str(llm_base, "/health"), "", "", 30000).status != 200 { out.append("I couldn’t reach my local model. Please try again shortly."); return true; }
+					print(bot_name, " [stayed quiet: model answered with nothing twice]"); flush_stdout(); return false;
+				}
+			}
 		}
-		var batch_calls ToolCall[>..] = [];
 		var tname byte[>..] = []; var targ byte[>..] = [];
 		if force {
 			tname.append("act"); targ.append(if plan.len > 0 { plan[..] } else { msg }); force = false;
 		} else if step < 11 {
-			if native_calls(draft, batch_calls) > 0 {
+			if batch_calls.len > 0 || native_calls(draft, batch_calls) > 0 {
 				tname.append(batch_calls[0].name[..]); targ.append(batch_calls[0].arg[..]);
 			} else if parse_tool_call(draft, tname, targ) {
 				var jc = ToolCall { name: "", arg: "" };
@@ -4686,6 +4783,13 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 					var hb_no_me byte[>..] = []; drop_own(hb, bot_name, hb_no_me, false);
 					tex_chat(tx, convo[..ql], hb_no_me[..], bot_name, convo[ql..]);
 					sent = convo.len; gens = 0;
+				} else if !tx.ready && lean_chat && (starts_with(eg_why[..], "repeated an earlier bot reply") || starts_with(eg_why[..], "brought up your own") || starts_with(eg_why[..], "mixed yourself up") || starts_with(eg_why[..], "played along") || starts_with(eg_why[..], "answered with a bare link")) {
+					let racy = starts_with(eg_why[..], "played along");
+					if racy || own_ctx && baffled(msg) { out.clear(); out.append(if racy { "Nope, not touching that one 😂" } else { retract }); grade.clear(); grade.append("done"); fin = true; break; }
+					var fresh byte[>..] = []; drop_own(hb, bot_name, fresh, false);
+					base.clear(); format(base, if own_ctx { "(They are replying to your last message.)\n" } else { "" }, speaker, ": "); mark_self(msg, bot_name, base); base.push('\n');
+					let _ = plain_chat(fresh[..], base[..], 0, bot_name, speaker, convo);
+					convo.append("\n[HARNESS]: Answer only that message in one or two fresh sentences. Say nothing about models, accounts or other bots."); sent = convo.len;
 				} else {
 					tex_rewind(tx, p_turn, convo, sent, gens);
 				}
@@ -4699,12 +4803,15 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 		if !game && egress_bad_chat(q, tools_log, clean, hard_eg, full_eg_hist[..], hsrc[..]) {
 			var fixed byte[>..] = [];
 			if starts_with(hard_eg[..], "stated percentages") { ground::strip(clean, hsrc, looked_up(tools_log), fixed); fixed.append("\n\nI left out a number I couldn't confirm."); }
-			else if starts_with(hard_eg[..], "repeated an earlier bot reply") { fixed.append(if looked_up(tools_log) { "I checked again and those are the verified details public sources show — tell me which specific angle you want me to dig deeper into." } else { clean[..] }); }
+			else if starts_with(hard_eg[..], "repeated an earlier bot reply") { fixed.append(if looked_up(tools_log) { "I checked again and those are the verified details public sources show — tell me which specific angle you want me to dig deeper into." } else { retract }); }
+			else if starts_with(hard_eg[..], "brought up your own") || starts_with(hard_eg[..], "claimed an action") || starts_with(hard_eg[..], "mixed yourself up") || starts_with(hard_eg[..], "answered with a bare link") { fixed.append(retract); }
+			else if starts_with(hard_eg[..], "played along") { fixed.append("Nope, not touching that one 😂"); }
 			else if starts_with(hard_eg[..], "echoed another user's message") { fixed.append(if ask_srch { if looked_up(tools_log) { "I ran a search and didn't turn up a clear match — if you have another clue or keyword, drop it and I'll dig deeper." } else { "Got it — give me a quick clue or keyword to go on and I'll run a proper search for you." } } else { clean[..] }); }
 			else if starts_with(hard_eg[..], "impersonated channel") || starts_with(hard_eg[..], "leaked internal '(you)'") { fixed.append("My bad — got tangled on the chat log for a second. Hit me with what you want directly and I've got you."); }
 			else if starts_with(hard_eg[..], "leaked internal Sphere tag") { var sm_cl byte[>..] = []; sm_cl.append(clean); strip_meta_leaks(sm_cl); if sm_cl.len > 0 && !is_diary_recap(sm_cl[..]) { fixed.append(sm_cl); } else { return false; } }
 			else if starts_with(hard_eg[..], "pasted raw") && looked_up(tools_log) { var lean byte[>..] = []; ground::unlist(clean, lean); fixed.append(if trim(lean).len >= 40 { trim(lean) } else { "I turned up a few sources but no clean answer in them. Want me to try a narrower search?" }); }
 			else { fixed.append("I couldn't verify that from a public source or live tool right now, and local host folders are sandboxed — I'd rather say that plainly than guess."); }
+			if trim(fixed).len == 0 { print(bot_name, " [stayed quiet: ", hard_eg, "]"); flush_stdout(); return false; }
 			clean.clear(); clean.append(fixed);
 		}
 		if !game && looked_up(tools_log) { var named byte[>..] = []; ground::tickers(clean, hsrc, named); var tidy byte[>..] = []; ground::unlist(named, tidy); clean.clear(); clean.append(if trim(tidy).len > 0 { trim(tidy) } else { named[..] }); }
@@ -4771,7 +4878,7 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 			}
 		}
 	}
-	if !eq_ci(speaker, bot_name) { strip_self_voc(out, bot_name); }
+	if !eq_ci(speaker, bot_name) { strip_self_voc(out, bot_name, if game { "" } else { speaker }, chan_hist); }
 	var vtry = 0;
 	while !game && !has_vis && tx.ready && vtry < 2 && names_word(out[..], bot_name) {
 		let vnudge = "\n\n[HARNESS]: Keep your exact answer, just change third-person references to yourself into first person (I, me, my).";
@@ -4948,6 +5055,7 @@ fn replay(spath const byte[:], bot_name const byte[:], facts const byte[:], llm_
 			let pvq, okpq = json::as_string(d, json::member(d, root, "prev_q")); let pvr, okpr = json::as_string(d, json::member(d, root, "prev_reply"));
 			if okpq && okpr { var pmd byte[>..] = []; mem_dir(bot_name, pmd); critic::hold(pmd, asker, "chat", pvq, pvr, ""); }
 			g_cur_chan.clear(); g_cur_chan.append(rp.name[..]);
+			let rx, okrx = json::as_string(d, json::member(d, root, "react")); if okrx { g_cur_code.clear(); g_cur_code.append("replay"); g_last_react.clear(); format(g_last_react, "replay\t", rx); g_last_react_at = clock(); } else { g_last_react.clear(); }
 			let ok = llm_reply(rp, llm_url, env_url, llm_base, bot_name, facts, asker, goal, rctx, hsel, corpus, oko && owner, game, "/mnt/data/prismtex-corpus/ptex", out);
 			let selfref = contains_ci(out, str("@", bot_name)) || contains_ci(out, "next step") || contains_ci(out, "[HARNESS") || contains_ci(out, "\"tool\"");
 			var offt = false; let ft = json::member(d, root, "forbid_text"); for fi in json::count(d, ft) { let fs, okfs = json::as_string(d, json::element(d, ft, fi)); if okfs && contains_ci(out, fs) { offt = true; } }
@@ -5095,8 +5203,8 @@ fn fetch_thread_hist(s net::Sio&, tid int, cur_mid int, out_recs byte[>..]&, out
 fn emit_haven_payload(s net::Sio&, pend byte[>..][>..]&, payload const byte[:], bot_name const byte[:], spk const byte[:], tid int = 0) {
 	let ev = if tid > 0 { "send-thread-message" } else { "send-message" };
 	let sent_ok = net::sio_emit(s, ev, payload);
-	let st2 = net::sio_pump(s);
-	if !sent_ok || st2 == net::SIO_ERR || st2 == net::SIO_CLOSED {
+	let _ = net::sio_pump(s);
+	if !sent_ok {
 		s.outq.clear();
 		let pp = pend.push([]);
 		pp.push(if tid > 0 { 't' } else { 'c' });
@@ -5138,12 +5246,14 @@ fn send_haven_one(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid int
 }
 fn send_haven_reply(s net::Sio&, pend byte[>..][>..]&, code const byte[:], mid int, reply const byte[:], my_is_bot bool, bot_name const byte[:], spk const byte[:], tid int = 0) {
 	var bubbles byte[>..][>..] = [];
-	split_multi_bubbles(reply, bubbles);
+	var posted byte[>..] = []; let removed = haven_clean_links(reply,posted);
+	if removed > 0 { print(bot_name," omitted ",removed," links under Haven policy for message ",mid); }
+	split_multi_bubbles(posted[..], bubbles);
 	for bi in bubbles.len {
 		send_haven_one(s, pend, code, if bi == 0 { mid } else { 0 }, bubbles[bi][..], my_is_bot, bot_name, spk, tid);
 		if bi + 1 < bubbles.len { sleep(0.32); }
 	}
-	print(bot_name, " replied to ", spk, " in #", code, if tid > 0 { str(" thread ", tid) } else { "" }, " (len=", reply.len, ", bubbles=", bubbles.len, ")");
+	print(bot_name,  " queued reply to ", spk, " in #", code, if tid > 0 { str(" thread ", tid) } else { "" }, " (len=", reply.len, ", bubbles=", bubbles.len, ")");
 	flush_stdout();
 }
 fn scrub_amem_one(bot_name const byte[:]) {
@@ -5268,6 +5378,15 @@ fn main() {
 	var peer_show byte[>..] = [];
 	if read_env_key(env_buf, "AMI_PEERS", peers) { peer_show.append(peers); for &c in peers { if c == ',' { c = '\n'; } } }
 	let av = args();
+	if av.len == 2 && av[1] == "--route-check" { exit(if haven_route_checks() { 0 } else { 1 }); }
+	if av.len == 3 && av[1] == "--address-check" { var info byte[>..] = []; let addressed = is_vocative_or_direct(av[2],bot_name); let direct = addressed && local_models(bot_name,av[2],info); print("addressed=",addressed," inventory=",direct," ",info[..]); return; }
+	if av.len == 3 && av[1] == "--mini-probe" {
+		var question byte[>..] = []; var response byte[>..] = []; var payload byte[>..] = [];
+		if !mini_ask(av[2],"Adam",question) { print("normal"); return; }
+		if !reply_mini(llm_url,av[2],question[..],"",response) { exit(1); }
+		let _ = format_haven_send("local",77,79,response[..],payload);
+		print(payload[..]); return;
+	}
 	for x, i in av { if i == 1 && x == "--scrub-amem" { scrub_amem_one("Adam"); scrub_amem_one("Ami"); return; } }
 	for x, i in av { if i == 1 && x == "--warm-tex" { var wpdir byte[>..] = []; bot_ptex_dir(bot_name, wpdir); warm_bot_tex(llm_base, bot_name, facts, wpdir[..]); return; } }
 	for x, i in av { if i == 1 && x == "--azno-spool" { for y, j in av { if j == 2 { azno_spool(y); } } return; } }
@@ -5384,6 +5503,7 @@ fn main() {
 	var ev_name byte[>..] = [];
 	var ev_args byte[>..] = [];
 	var hb_synced bool[>..] = [];
+	var attempted int[>..] = [];
 	while true {
 		let st = net::sio_pump(s);
 		if st == net::SIO_ERR || st == net::SIO_CLOSED {
@@ -5420,7 +5540,12 @@ fn main() {
 				if ok1 { my_id = id; }
 				if ok2 { my_user.clear(); my_user.append(un); }
 				my_is_bot = (okb1 && ib1) || (okb2 && ib2);
+				haven_rules.clear(); net::sio_emit(s,"get-link-policy","{}");
 				net::sio_emit(s, "get-channels", "");
+			} else if ev_name == "link-policy" {
+				haven_rules.clear(); json::format_node(haven_rules,d,p0);
+			} else if ev_name == "error-msg" || ev_name == "automod-refused" {
+				print(bot_name," Haven event ",ev_name," during message ",g_cur_mid); flush_stdout();
 			} else if ev_name == "channels-list" {
 				let nc = json::count(d, p0);
 				print(bot_name, " (native Helium) listening as ", my_user, " (id=", my_id, ") on ", haven_url, " in ", nc, " channels (restored ", hist_codes.len, " hist msgs), heartbeat every ", hb_s, " s, capped peers: ", peer_show, " plus any bot account");
@@ -5534,6 +5659,8 @@ fn main() {
 			if seen_live { hist_codes.pop(); hist_lines.pop(); } else { append_file(hpath, hrow); }
 			if hist_codes.len > 75 { remove_at(hist_codes, 0); remove_at(hist_lines, 0); }
 			if uid == my_id {
+				let origin,confirmed = json::as_i64(d,json::member(d,m,"reply_to"));
+				if confirmed && origin > 0 && !contains(answered[..],origin) { if contains(attempted[..],origin) { print(bot_name," delivery confirmed after reconnect id=",mid," reply_to=",origin); flush_stdout(); } answered.push(origin); if answered.len > 400 { remove_at(answered,0); } }
 				if !contains(my_ids[..], mid) { my_ids.push(mid); }
 				if my_ids.len > 200 { remove_at(my_ids, 0); }
 				continue;
@@ -5545,14 +5672,14 @@ fn main() {
 			let named = contains_ci(content, at_name) || env_word(bot_name, content, true);
 			if okun && to_act && uid != owner_id && (botf || !named) && !env_has(env_users, un) { env_users.append(un); env_users.push('\n'); write_file(upath, env_users); }
 			if okun && !to_act && !botf && (named || uid == owner_id) && env_has(env_users, un) { var kp byte[>..] = []; var q = 0; while q < env_users.len { var e = q; while e < env_users.len && env_users[e] != '\n' { e++; } if e > q && !eq_ci(env_users[q..e], un) { kp.append(env_users[q..e]); kp.push('\n'); } q = e + 1; } env_users.clear(); env_users.append(kp); write_file(upath, env_users); print(bot_name, " ", un, " talks to me, so it is a person, not a game"); flush_stdout(); }
-			if (okun && env_has(env_users, un)) || (to_act && uid != owner_id && !named) || contains(answered[..], mid) { continue; }
+			if (okun && env_has(env_users, un)) || (to_act && uid != owner_id && !named) || contains(answered[..], mid) || contains(attempted[..],mid) { continue; }
 			var explicit_me = contains_ci(content, at_name);
 			if !explicit_me && my_user.len > 0 {
 				var at_u byte[>..] = []; at_u.push('@'); at_u.append(my_user);
 				if contains_ci(content, at_u) { explicit_me = true; }
 			}
 			var addressed = explicit_me;
-			var reply_ctx byte[>..] = [];
+			var reply_ctx byte[>..] = []; var own_parent = false; var parent_body byte[>..] = [];
 			let rc = json::member(d, m, "replyContext");
 			if rc >= 0 {
 				let ruid, okr = json::as_i64(d, json::member(d, rc, "user_id"));
@@ -5560,6 +5687,7 @@ fn main() {
 				let run, okrun = json::as_string(d, json::member(d, rc, "username"));
 				let rtxt, okrt2 = json::as_string(d, json::member(d, rc, "content"));
 				if okrt2 && rtxt.len > 0 {
+					if okr && ruid == my_id && my_id > 0 { own_parent = true; parent_body.append(cut(rtxt,357)); }
 					if okrun { reply_ctx.append(run); reply_ctx.append(": "); }
 					reply_ctx.append(cut(rtxt, 360));
 				}
@@ -5601,6 +5729,7 @@ fn main() {
 				if should_react_now(rvibe, addressed, react_gap[rci], clock() - react_at[rci], mid) && rem.len > 0 {
 					let target_mid = if rvibe >= 3 && okrt && rto > 0 && contains_ci(content, "that") { rto } else { mid };
 					emit_haven_reaction(s, target_mid, rem[..], bot_name, code);
+					g_last_react.clear(); format(g_last_react, code, "\t", rem[..], " to a message from ", spk); g_last_react_at = clock();
 					react_at[rci] = clock();
 					react_gap[rci] = 0;
 				}
@@ -5608,8 +5737,8 @@ fn main() {
 			if !addressed { continue; }
 			if beat { beat_hits++; }
 			print(bot_name, " heard ", spk, " in #", code, if tid > 0 { str(" thread ", tid) } else { "" }, " (message ", mid, if beat { ", caught by heartbeat" } else { ", live" }, ")"); flush_stdout();
-			answered.push(mid);
-			if answered.len > 400 { remove_at(answered, 0); }
+			attempted.push(mid);
+			if attempted.len > 400 { remove_at(attempted, 0); }
 			if is_peer {
 				peer_streak++;
 				if peer_streak > 1 { continue; }
@@ -5626,7 +5755,7 @@ fn main() {
 			var chat = Chat { s: s, code: "", me: my_id, sent: [], watch: [], users: "", btn: [], mid: -1, typ: 0.0, oth: -1 };
 			chat.code.append(cut(code, 63)); chat.users.append(env_users);
 			var reply byte[>..] = [];
-			var pm byte[>..] = []; env_recs(recs) { l => { let ce = env_spk(l); if ce < l.len && eq_ci(l[..ce], spk) && !contains_ci(l, content) { pm.clear(); pm.append(trim(l[ce + 1..])); } } };
+			var pm byte[>..] = []; env_recs(recs) { l => { let ce = env_spk(l); if ce < l.len && eq_ci(l[..ce], spk) && ((own_parent && starts_with(parent_body[..],"Mini Adam · ")) || !contains_ci(l, content)) { pm.clear(); pm.append(trim(l[ce + 1..])); } } };
 			var b1 byte[>..] = []; redact_ci(content, at_name[..], "", b1);
 			if my_user.len > 0 { var b2 byte[>..] = []; redact_ci(b1[..], str("@", my_user), "", b2); b1.clear(); b1.append(b2[..]); }
 			var bare_chk byte[>..] = []; redact_ci(b1[..], bot_name, "", bare_chk);
@@ -5634,6 +5763,7 @@ fn main() {
 			for c in bare_chk { if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { has_words = true; break; } }
 			var eff_msg byte[>..] = [];
 			if !has_words && reply_ctx.len == 0 && pm.len > 0 { eff_msg.append(pm[..]); } else { eff_msg.append(content); }
+			let _ = mini_follow(bot_name,content,pm[..],parent_body[..],own_parent,explicit_me,eff_msg);
 			let game = is_game_turn(bot_name, env_users, recs, corpus, eff_msg[..], reply_ctx, pm[..]);
 			print(bot_name, " game session: ", game); flush_stdout();
 			if uid == owner_id { mem_verify(bot_name, str("user:", spk), eff_msg[..]); }
@@ -5646,16 +5776,22 @@ fn main() {
 			if chat.users.len != env_users.len { env_users.clear(); env_users.append(chat.users); write_file(upath, env_users); }
 			if env_halted {
 				let hmid = if env_halt_mid > 0 { env_halt_mid } else { mid };
-				if env_halt_mid > 0 && !contains(answered[..], env_halt_mid) { answered.push(env_halt_mid); }
+				if env_halt_mid > 0 && !contains(attempted[..], env_halt_mid) { attempted.push(env_halt_mid); }
 				send_haven_reply(s, pend, code, hmid, "Stopped — holding off right here until you ask again.", my_is_bot, bot_name, if env_halt_by.len > 0 { env_halt_by[..] } else { spk }, tid);
 				env_halted = false;
 				break;
 			}
-			if got && reply.len > 0 && !(reply == last_reply && hkey[..] == last_code[..]) {
+			if got && reply.len > 0 && (explicit_me || !(reply == last_reply && hkey[..] == last_code[..])) {
 				last_reply.clear(); last_reply.append(reply); last_code.clear(); last_code.append(hkey[..]);
 				let _ = net::sio_pump(s);
 				send_haven_reply(s, pend, code, mid, reply[..], my_is_bot, bot_name, spk, tid);
-				run_post_turn_curation(env_url, llm_url, pdir);
+				let receipt = haven_wait(s,code,tid,my_id,mid);
+				if receipt > 0 {
+					if !contains(answered[..],mid) { answered.push(mid); if answered.len > 400 { remove_at(answered,0); } }
+					ids_save(ipath,answered[..],act_ids[..],my_ids[..]);
+					print(bot_name," delivery confirmed id=",receipt," reply_to=",mid); flush_stdout();
+					run_post_turn_curation(env_url,llm_url,pdir);
+				} else { g_post_cur.pending = false; print(bot_name," delivery ",if receipt < 0 { "refused" } else { "unconfirmed" }," reply_to=",mid); flush_stdout(); }
 			}
 		}
 		items.clear();

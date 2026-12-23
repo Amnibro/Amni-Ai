@@ -1,0 +1,135 @@
+import os;
+import ffi;
+import net.sock;
+fn send_all(fd int, b byte[>..]&) bool {
+	var o = 0;
+	while o < b.len {
+		let n = net::k_send(fd as i32, ffi::ptr(b[o..]), (b.len - o) as uint, 0 as i32);
+		if n <= 0 { return false; }
+		o += n as int;
+	}
+	true
+}
+fn pack_fd(p byte[>..]&, i int, fd int, ev int) {
+	let o = i * 8;
+	p[o] = (fd & 255) as! byte; p[o + 1] = ((fd >> 8) & 255) as! byte; p[o + 2] = ((fd >> 16) & 255) as! byte; p[o + 3] = ((fd >> 24) & 255) as! byte;
+	p[o + 4] = (ev & 255) as! byte; p[o + 5] = ((ev >> 8) & 255) as! byte; p[o + 6] = 0; p[o + 7] = 0;
+}
+fn poll_re(p byte[>..]&, i int) int { let o = i * 8; (p[o + 6] as int) | ((p[o + 7] as int) << 8) }
+fn has_models(b byte[>..]&) bool {
+	if b.len < 16 || b[0] != 'G' || b[1] != 'E' || b[2] != 'T' || b[3] != ' ' { return false; }
+	let ned = "/v1/models";
+	var i = 0;
+	while i + ned.len <= b.len && b[i] != '\n' as! byte {
+		var ok = true;
+		for j in ned.len { if b[i + j] != ned[j] { ok = false; break; } }
+		if ok { return true; }
+		i += 1;
+	}
+	false
+}
+fn reply_models(fd int, alias byte[>..]&) {
+	var body byte[>..] = [];
+	body.append("{\"object\":\"list\",\"data\":[{\"id\":\""); body.append(alias[..]); body.append("\",\"object\":\"model\",\"owned_by\":\"amni\"}]}");
+	var msg byte[>..] = [];
+	msg.append("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
+	format(msg, body.len); msg.append("\r\n\r\n"); msg.append(body[..]);
+	let _ = send_all(fd, msg);
+	print("adam_front models ", alias); flush_stdout();
+}
+fn dial(port int) int {
+	for _ in 77 {
+		let fd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
+		if fd >= 0 {
+			var sa byte[>..] = []; sa.resize(16, 0);
+			sa[0] = 2; sa[1] = 0; sa[2] = ((port >> 8) & 255) as! byte; sa[3] = (port & 255) as! byte;
+			sa[4] = 127; sa[5] = 0; sa[6] = 0; sa[7] = 1;
+			if net::k_connect(fd, ffi::ptr(sa[..]), 16 as u32) == 0 { return fd; }
+			let _ = net::k_close(fd);
+		}
+		sleep(1.0);
+	}
+	-1
+}
+fn pump(a int, b int, buf byte[>..]&) {
+	var pa = true; var pb = true;
+	var pfd byte[>..] = []; pfd.resize(16, 0);
+	while pa && pb {
+		pack_fd(pfd, 0, a, if pa { 1 } else { 0 }); pack_fd(pfd, 1, b, if pb { 1 } else { 0 });
+		if net::k_poll(ffi::ptr(pfd[..]), 2 as uint, 1000 as i32) < 0 { return; }
+		if pa && (poll_re(pfd, 0) & 1) != 0 {
+			let n = net::k_recv(a as i32, ffi::ptr(buf[..]), buf.len as uint, 0 as i32);
+			if n <= 0 { return; } else { var chunk byte[>..] = []; chunk.append(buf[..n]); if !send_all(b, chunk) { return; } }
+		}
+		if pb && (poll_re(pfd, 1) & 1) != 0 {
+			let n = net::k_recv(b as i32, ffi::ptr(buf[..]), buf.len as uint, 0 as i32);
+			if n <= 0 { pb = false; } else { var chunk byte[>..] = []; chunk.append(buf[..n]); if !send_all(a, chunk) { return; } }
+		}
+		if pa && (poll_re(pfd, 0) & 17) == 16 { pa = false; }
+		if pb && (poll_re(pfd, 1) & 17) == 16 { pb = false; }
+	}
+}
+fn serve_one(cfd int, backend int, alias byte[>..]&, buf byte[>..]&) {
+	var req byte[>..] = [];
+	var hdr = -1;
+	while hdr < 0 && req.len < 65536 {
+		let n = net::k_recv(cfd as i32, ffi::ptr(buf[..]), buf.len as uint, 0 as i32);
+		if n <= 0 { return; }
+		req.append(buf[..n]);
+		for i in req.len - 3 { if i >= 0 && req[i] == '\r' as! byte && req[i + 1] == '\n' as! byte && req[i + 2] == '\r' as! byte && req[i + 3] == '\n' as! byte { hdr = i; break; } }
+	}
+	if hdr < 0 { return; }
+	if has_models(req) { reply_models(cfd, alias); return; }
+	let bfd = dial(backend);
+	if bfd < 0 { return; }
+	var le = 0; while req[le] != '\r' as! byte { le += 1; }
+	var fwd byte[>..] = []; fwd.append(req[..le]); fwd.append("\r\nConnection: close"); fwd.append(req[le..]);
+	if send_all(bfd, fwd) { pump(cfd, bfd, buf); }
+	let _ = net::k_close(bfd as i32);
+}
+fn bind_port(port int) int {
+	let fd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
+	if fd < 0 { return -1; }
+	var one byte[>..] = [1, 0, 0, 0];
+	let _ = net::k_setsockopt(fd, 1 as i32, 2 as i32, ffi::ptr(one[..]), 4 as u32);
+	var sa byte[>..] = []; sa.resize(16, 0);
+	sa[0] = 2; sa[1] = 0; sa[2] = ((port >> 8) & 255) as! byte; sa[3] = (port & 255) as! byte;
+	sa[4] = 127; sa[5] = 0; sa[6] = 0; sa[7] = 1;
+	if net::k_bind(fd, ffi::ptr(sa[..]), 16 as u32) < 0 || net::k_listen(fd, 32 as i32) < 0 { let _ = net::k_close(fd); return -1; }
+	fd
+}
+fn main() {
+	let av = args();
+	var backend = 18807; var listen_port = 0; var use_fd = 0; var idle = 90;
+	var alias byte[>..] = []; alias.append("Adam-Granite-4.2-8B-v8");
+	var i = 1;
+	while i < av.len {
+		let a = av[i];
+		if a == "--backend" && i + 1 < av.len { let p, ok = parse_int(av[i + 1]); if ok { backend = p; } i += 2; continue; }
+		if a == "--port" && i + 1 < av.len { let p, ok = parse_int(av[i + 1]); if ok { listen_port = p; } i += 2; continue; }
+		if a == "--fd" && i + 1 < av.len { let p, ok = parse_int(av[i + 1]); if ok { use_fd = p; } i += 2; continue; }
+		if a == "--idle" && i + 1 < av.len { let p, ok = parse_int(av[i + 1]); if ok { idle = p; } i += 2; continue; }
+		if a == "--alias" && i + 1 < av.len { alias.clear(); alias.append(av[i + 1]); i += 2; continue; }
+		i += 1;
+	}
+	var lf byte[>..] = [];
+	if use_fd == 0 && env("LISTEN_FDS", lf) && lf.len > 0 && lf[0] != '0' { use_fd = 3; }
+	let lfd = if use_fd > 0 { use_fd } else { bind_port(if listen_port > 0 { listen_port } else { 18808 }) };
+	if lfd < 0 { print("adam_front: listen failed"); exit(1); }
+	print("adam_front ready fd=", lfd, " backend=", backend, " alias=", alias); flush_stdout();
+	var buf byte[>..] = []; buf.resize(16384, 0);
+	var pfd byte[>..] = []; pfd.resize(8, 0);
+	var quiet = 0;
+	while true {
+		pack_fd(pfd, 0, lfd, 1);
+		let n = net::k_poll(ffi::ptr(pfd[..]), 1 as uint, 1000 as i32);
+		if n > 0 && (poll_re(pfd, 0) & 1) != 0 {
+			quiet = 0;
+			let cfd = net::k_accept4(lfd as i32, 0 as uint, 0 as uint, 0 as i32);
+			if cfd >= 0 { serve_one(cfd, backend, alias, buf); let _ = net::k_close(cfd); }
+		} else {
+			quiet += 1;
+			if quiet >= idle { print("adam_front idle exit"); flush_stdout(); exit(0); }
+		}
+	}
+}

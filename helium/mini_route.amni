@@ -1,0 +1,190 @@
+import os;
+import json;
+import net.sio;
+import net.tls;
+import net.http;
+import env.core;
+import env.base;
+import env.tools;
+import chat_calls;
+fn simple_definition(text const byte[:]) bool {
+	let t = lower(trim(text));
+	if t.len > 111 || !(starts_with(t,"what is a ") || starts_with(t,"what is an ") || starts_with(t,"what's a ") || starts_with(t,"what's an ") || starts_with(t,"define ")) { return false; }
+	for term in ["research","today","latest","current","recent","news","source","cite","link","http","price","now","this year","forecast","weather","this week","study","release","dosing","dosage","investment","legal","medical","verify","online","web","\n","@"] { if contains(t,term) { return false; } }
+	words(t[..]).len <= 11
+}
+fn local_models(bot const byte[:], ask const byte[:], out byte[>..]&, hint bool = false) bool {
+	if !eq_ci(bot,"Adam") { return false; }
+	if !hint {
+		let local = contains_ci(ask,"your model") || contains_ci(ask,"what model are you") || contains_ci(ask,"which model are you") || contains_ci(ask,"brain swap") || contains_ci(ask,"your brain") || contains_ci(ask,"what happened to adam") || contains_ci(ask,"what happened to you") && contains_ci(ask,"model") || ((env_word("adam",ask,true) || env_word("ami",ask,true) || env_word("mini",ask,true)) && (contains_ci(ask,"which model") || contains_ci(ask,"what model") || contains_ci(ask,"brain swap") || contains_ci(ask,"who runs mini") || contains_ci(ask,"whose model") || contains_ci(ask,"who is mini")));
+		if !local || ask.len > 175 || contains_ci(ask,"http") || contains_ci(ask,"compare") || contains_ci(ask,"benchmark") || contains_ci(ask,"how does") || contains_ci(ask,"how do") || contains_ci(ask,"why ") { return false; }
+	}
+	var own byte[>..] = []; var peer byte[>..] = []; var mini byte[>..] = [];
+	if !env("AMI_MODEL_NAME",own) || own.len == 0 { return false; }
+	var end = at_of(own[..]," ("); if end < 1 { end = own.len; }
+	format(out,"I run ",own[..end],".");
+	if env("AMI_DESKTOP_MODEL",peer) && peer.len > 0 { format(out," Ami runs ",peer[..],"."); }
+	if env("AMI_MINI_URL",mini) && mini.len > 0 { out.append(" Adam Mini runs independently with its own Helium planner and retrieval bank."); }
+	if hint { out.append(" Use these current assignments over old chat. Never infer model ownership, sizes or training history from web results.\n"); }
+	true
+}
+fn mini_ask(msg const byte[:], bot const byte[:], out byte[>..]&) bool {
+	out.clear();
+	if !eq_ci(bot, "Adam") { return false; }
+	let text = trim(msg);
+	for i in text.len {
+		if text[i] != '@' || i + 5 >= text.len || !eq_ci(text[i..i+5], "@adam") { continue; }
+		if i > 0 && text[i-1] > 32 && text[i-1] != ',' && text[i-1] != ':' && text[i-1] != '(' { continue; }
+		var p = i + 5;
+		if text[p] > 32 && text[p] != ',' && text[p] != ':' { continue; }
+		while p < text.len && (text[p] <= 32 || text[p] == ',' || text[p] == ':') { p++; }
+		if p + 4 > text.len || !eq_ci(text[p..p+4], "mini") { continue; }
+		p += 4;
+		if p < text.len && (is_tok(text[p]) || text[p] >= 128) { continue; }
+		while p < text.len && (text[p] <= 32 || text[p] == ',' || text[p] == ':' || text[p] == '-') { p++; }
+		out.append(trim(text[p..]));
+		return true;
+	}
+	false
+}
+fn mini_call(url const byte[:], q const byte[:], out byte[>..]&) bool {
+	var b byte[>..] = [];
+	var base byte[>..] = []; let addr = if env("AMI_MINI_URL",base) && base.len > 0 { str(trim(base),"/v1/chat/completions") } else { str(url) };
+	llm_body(addr[..],"Haven Mini Adam v1",q,"","0",b);
+	let r = net::http_json("POST",addr[..],"",b,25000);
+	llm_take(r.status,r.body,out) && starts_with(out[..],"Mini Adam · ")
+}
+var haven_rules byte[>..] = [];
+fn haven_listed(d json::Doc&, obj int, key const byte[:], host const byte[:]) bool {
+	let a = json::member(d,obj,key);
+	for i in json::count(d,a) {
+		let x = json::element(d,a,i); let s,ok = json::as_string(d,json::member(d,x,"domain"));
+		let sub,allow = json::as_bool(d,json::member(d,x,"includeSubdomains"));
+		if ok && s.len > 0 && (eq_ci(host,s) || (allow && sub && host.len > s.len && host[host.len-s.len-1] == '.' && eq_ci(host[host.len-s.len..],s))) { return true; }
+	}
+	false
+}
+fn haven_allowed(url const byte[:]) bool {
+	if haven_rules.len == 0 { return false; }
+	var doc = json::Doc{}; let root,err = json::parse(haven_rules,doc);
+	if root < 0 || err.len > 0 { return false; }
+	let enabled,present = json::as_bool(doc,json::member(doc,root,"enabled"));
+	let mode,modeok = json::as_string(doc,json::member(doc,root,"mode"));
+	if !present || !modeok { return false; }
+	if !enabled || mode == "off" { return true; }
+	let u,ok = net::url_parse(url);
+	if !ok || u.host.len == 0 || contains(u.host,"@") || contains(u.host,"xn--") || haven_listed(doc,root,"deny",u.host[..]) { return false; }
+	var numeric = true;
+	for c in u.host { if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { numeric = false; } }
+	if numeric { return false; }
+	return mode == "blocklist" || (mode == "allowlist" && haven_listed(doc,root,"allow",u.host[..]));
+}
+fn haven_clean_links(src const byte[:], out byte[>..]&) int {
+	out.clear();
+	let check = lower(src); var i = 0; var n = 0;
+	while i < src.len {
+		let bare = i+4 <= src.len && check[i..i+4] == "www.";
+		if !bare && !is_url_at(check[..],i) { out.push(src[i]); i++; continue; }
+		var e = i;
+		while e < src.len && src[e] > 32 && src[e] != '>' && src[e] != '"' { e++; }
+		let url = if bare { str("https://",check[i..e]) } else { str(check[i..e]) };
+		if haven_allowed(url[..]) { out.append(src[i..e]); }
+		else {
+			n++;
+			if out.len > 1 && out[out.len-1] == '(' && out[out.len-2] == ']' {
+				out.pop(); out.pop();
+				var j = out.len;
+				while j > 0 && out[j-1] != '[' && out[j-1] != '\n' { j--; }
+				if j > 0 && out[j-1] == '[' { remove_at(out,j-1); }
+			} else if out.len > 0 && out[out.len-1] == '(' && src[e-1] == ')' { out.pop(); }
+			else if out.len > 0 && out[out.len-1] == '<' && e < src.len && src[e] == '>' { out.pop(); e++; }
+			while out.len > 0 && out[out.len-1] == ' ' { out.pop(); }
+		}
+		i = e;
+	}
+	if n > 0 && trim(out).len == 0 { out.clear(); out.append("The channel's link policy prevents me from posting that link."); }
+	n
+}
+fn haven_ack(doc json::Doc&, m int, me int, parent int) int {
+	let u,a = json::as_i64(doc,json::member(doc,m,"user_id")); let r,b = json::as_i64(doc,json::member(doc,m,"reply_to")); let id,c = json::as_i64(doc,json::member(doc,m,"id"));
+	if a && b && c && me > 0 && u == me && r == parent && id > 0 { id } else { 0 }
+}
+fn haven_wait(s net::Sio&, code const byte[:], tid int, me int, mid int) int {
+	let start = clock(); var asked = false; var name byte[>..] = []; var args byte[>..] = [];
+	while clock()-start < 7.0 {
+		let st = net::sio_pump(s);
+		if st == net::SIO_ERR || st == net::SIO_CLOSED { return 0; }
+		while net::sio_event(s,name,args) != -2 {
+			env_keep(name,args);
+			if name == "automod-refused" || name == "error-msg" { return -1; }
+			if name != "new-message" && name != "new-thread-message" && name != "message-history" { continue; }
+			var d = json::Doc{}; let root,err = json::parse(args,d);
+			if root < 0 || err.len > 0 { continue; }
+			let p = json::element(d,root,0); let room,ok = json::as_string(d,json::member(d,p,"channelCode"));
+			if !ok || room != code { continue; }
+			if name == "message-history" {
+				let list = json::member(d,p,"messages");
+				for i in json::count(d,list) {
+					let got = haven_ack(d,json::element(d,list,i),me,mid);
+					if got > 0 { return got; }
+				}
+			} else {
+				let got = haven_ack(d,json::member(d,p,"message"),me,mid);
+				if got > 0 { return got; }
+			}
+		}
+		if !asked && tid == 0 && clock()-start > 1.5 {
+			asked = true; var q byte[>..] = []; q.append("{\"code\":\""); esc_json(code,q); format(q,"\",\"after\":",mid,",\"limit\":50}"); net::sio_emit(s,"get-messages",q);
+		}
+		sleep(0.01);
+	}
+	0
+}
+fn mini_follow(bot const byte[:], text const byte[:], previous const byte[:], parent const byte[:], own bool, explicit bool, out byte[>..]&) bool {
+	if !own || explicit || !eq_ci(bot,"adam") || !starts_with(parent,"Mini Adam · ") || trim(text).len == 0 || contains(text,"@") { return false; }
+	var prior byte[>..] = []; let short = trim(text);
+	let tag = "Mini Adam · Chat · ";
+	if starts_with(parent,tag) && !starts_with(short,"/") && !starts_with(short,"calc ") && !contains(short,"->") && !contains(short,"~") && parent.len > tag.len && parent.len <= 133 && short.len <= 1500 {
+		out.clear(); out.append("@adam mini /talk "); out.append(trim(parent[tag.len..])); out.append(" ~ "); out.append(short); return true;
+	}
+	let clarifying = contains(parent,"What other topic") || contains(parent,"Which field") || contains(parent,"Which topic");
+	let repeat = clarifying && short.len > 2 && short.len <= 31 && !contains(short," ") && mini_ask(previous,bot,prior) && env_word(short,prior[..],true) && (contains_ci(prior[..],"inform") || contains_ci(prior[..],"look") || contains_ci(prior[..],"research") || contains_ci(prior[..],"search") || contains_ci(prior[..],"find "));
+	out.clear(); out.append("@adam mini "); out.append(if repeat { prior[..] } else { short });
+	true
+}
+fn haven_io(a Chat&) { net::sio_pump(a.s); }
+fn haven_io(a Replay&) { }
+fn haven_llm_step(a, url const byte[:], sys const byte[:], convo const byte[:], draft byte[>..]&, calls ToolCall[>..]&, tools bool, game bool, schema const byte[:] = "") bool {
+	var body byte[>..] = []; llm_body(url,sys,convo,schema,if schema.len > 0 { "0.0" } else { "0.4" },body,"",false,if schema.len > 0 { 127 } else { 777 });
+	if tools { body.pop(); format(body,",\"tools\":",tool_specs(game),"}"); }
+	var h = net::http_start("POST",url,"Content-Type: application/json\r\nAccept: application/json\r\n",body);
+	let started = clock(); var last = started;
+	while clock()-started < 217.0 {
+		let state = net::http_pump(h);
+		if state == net::HTTP_DONE { return chat_result(h.status,h.body,draft,calls); }
+		if state == net::HTTP_ERR { return false; }
+		if clock()-last >= 1.7 { env_pump(a); last = clock(); } else { haven_io(a); }
+		sleep(0.027);
+	}
+	net::tls_close(h.c); false
+}
+fn haven_route_checks() bool {
+	var buf byte[>..] = [];
+	haven_rules.clear(); haven_rules.append("{\"enabled\":true,\"mode\":\"allowlist\",\"allow\":[{\"domain\":\"safe.example\",\"includeSubdomains\":true}],\"deny\":[{\"domain\":\"no.safe.example\"}]}");
+	let count = haven_clean_links("Study [chapters](https://unlisted.example/page) https://x.safe.example/a\nNotes https://no.safe.example/b",buf);
+	let ok = count == 2 && buf[..] == "Study chapters https://x.safe.example/a\nNotes" && !haven_allowed("https://notsafe.example") && !haven_allowed("https://safe.example.bad/");
+	haven_rules.clear(); haven_rules.append("{\"enabled\":true,\"mode\":\"blocklist\",\"deny\":[{\"domain\":\"bad.example\",\"includeSubdomains\":true}]}");
+	let valid = !haven_allowed("https://sub.bad.example/k") && haven_allowed("https://safe.example/q");
+	haven_rules.clear();
+	var d = json::Doc{}; let m,err = json::parse("{\"user_id\":37,\"reply_to\":7,\"id\":70}",d);
+	let receipts = err.len == 0 && haven_ack(d,m,37,7) == 70 && haven_ack(d,m,38,7) == 0 && haven_ack(d,m,37,5) == 0;
+	var calls ToolCall[>..] = []; buf.clear();
+	let tools = chat_result(200,"{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\\\"tides\\\"}\"}}]}}]}",buf,calls) && calls.len == 1 && calls[0].name[..] == "web_search" && calls[0].arg[..] == "tides";
+	let parent = "Mini Adam · I found computing. What other topic or relationship should I look for?";
+	let prev = "@adam mini looking for information on data storage";
+	let follow = mini_follow("Adam","Storage",prev,parent,true,false,buf) && buf[..] == prev && !mini_follow("Adam","Storage",prev,parent,false,false,buf) && !mini_follow("Adam","@adam test",prev,parent,true,true,buf) && !mini_follow("Adam","Storage",prev,"Normal reply",true,false,buf) && mini_follow("Adam","calc 7+7",prev,parent,true,false,buf) && buf[..] == "@adam mini calc 7+7";
+	let conversational = mini_follow("Adam","The pacing",prev,"Mini Adam · Chat · What did you like?",true,false,buf) && buf[..] == "@adam mini /talk What did you like? ~ The pacing" && !mini_follow("Adam","The pacing",prev,"Mini Adam · Chat · What did you like?",false,false,buf) && mini_follow("Adam","/ascend",prev,"Mini Adam · Chat · What did you like?",true,false,buf) && buf[..] == "@adam mini /ascend";
+	print("Mini follow-up checks=",follow," conversation=",conversational);
+	print("Haven policy checks=",ok && valid," receipt checks=",receipts," tool checks=",tools);
+	ok && valid && receipts && tools && follow && conversational
+}

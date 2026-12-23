@@ -1,0 +1,58 @@
+use std
+into chat_calls.amni
+lang amni
+```amni
+import os;
+import json;
+import env.base;
+import env.tools;
+fn extract_first_arg_val(args_raw const byte[:], out byte[>..]&) {
+	out.clear();
+	let s = trim(args_raw);
+	if s.len == 0 || s == "{}" { return; }
+	var d = json::Doc{};
+	let r, err = json::parse(s, d);
+	if err.len == 0 && r >= 0 {
+		for k in ["query", "expression", "items", "code", "url", "spec", "keywords", "kv", "key", "path", "timezone", "topic", "product", "arg"] {
+			let v, ok = json::as_string(d, json::member(d, r, k));
+			if ok { out.append(v); return; }
+		}
+	}
+	out.append(s);
+}
+fn parse_openai_tool_calls(rd json::Doc&, msg_node int, content const byte[:], calls ToolCall[>..]&) int {
+	calls.clear();
+	let tcs = json::member(rd, msg_node, "tool_calls");
+	let n = json::count(rd, tcs);
+	for i in min(n, 4) {
+		let el = json::element(rd, tcs, i);
+		let fn_node = json::member(rd, el, "function");
+		let nm, okn = json::as_string(rd, json::member(rd, fn_node, "name"));
+		if !okn || nm.len == 0 || eq_ci(nm, "none") { continue; }
+		var av byte[>..] = [];
+		let a_node = json::member(rd, fn_node, "arguments");
+		let as_s, oks = json::as_string(rd, a_node);
+		if oks { extract_first_arg_val(as_s, av); }
+		else if a_node >= 0 {
+			var raw_a byte[>..] = []; json::format_node(raw_a, rd, a_node);
+			extract_first_arg_val(raw_a[..], av);
+		}
+		var tc = ToolCall { name: "", arg: "" };
+		tc.name.append(cut(trim(nm), 55));
+		tc.arg.append(cut(av[..], 2047));
+		calls.push(tc);
+	}
+	if calls.len > 0 { return calls.len; }
+	native_calls(content, calls)
+}
+fn chat_result(status int, data const byte[:], draft byte[>..]&, calls ToolCall[>..]&) bool {
+	if status != 200 { return false; }
+	var d = json::Doc{}; let root,err = json::parse(data,d);
+	if err.len > 0 || root < 0 { return false; }
+	let c = json::element(d,json::member(d,root,"choices"),0);
+	let m = json::member(d,c,"message");
+	let s,ok = json::as_string(d,json::member(d,m,"content"));
+	if ok { draft.append(s); }
+	parse_openai_tool_calls(d,m,draft[..],calls) > 0 || draft.len > 0
+}
+```
