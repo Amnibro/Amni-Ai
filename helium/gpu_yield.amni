@@ -1,20 +1,34 @@
 import os;
+import net.http;
+import env.base;
 fn read_sys_int(path const byte[:]) int {
 	var buf byte[>..] = [];
 	if !read_file(path, buf) { return 0; }
 	let v, ok = parse_int(trim(buf[..]), 10);
 	if ok { v } else { 0 }
 }
-fn main() {
-	let av = args();
-	if av.len < 2 { exit(0); }
-	let peer = av[1];
-	if run_command(str("systemctl --user is-active --quiet ", peer)) != 0 { exit(0); }
+fn free_ollama() {
+	let api = "http://127.0.0.1:11434/api/";
+	for _ in 7 {
+		let r = net::http_fetch("GET", str(api, "ps"), "", "", 3000);
+		let tag = "\"model\":\"";
+		let a = at_of(r.body[..], tag);
+		if r.status != 200 || a < 0 { return; }
+		let rest = r.body[a + tag.len..];
+		let name = rest[..at_of(rest, "\"")];
+		let _ = net::http_fetch("POST", str(api, "generate"), "Content-Type: application/json\r\n", str("{\"model\":\"", name, "\",\"keep_alive\":0}"), 7000);
+		sleep(0.5);
+	}
+}
+fn unit_in(peer const byte[:], states const byte[:]) bool { return run_command(str("systemctl --user show -p SubState --value ", peer, " | grep -qxE '", states, "'")) == 0; }
+fn yield_unit(peer const byte[:]) {
+	for _ in 300 { if !unit_in(peer, "start|start-post") { break; } sleep(0.5); }
+	if !unit_in(peer, "running") { return; }
 	var quiet = 0;
 	for _ in 300 {
 		let busy = read_sys_int("/sys/class/drm/card0/device/gpu_busy_percent");
 		quiet = if busy <= 5 { quiet + 1 } else { 0 };
-		if quiet >= 2 { break; }
+		if quiet >= 7 { break; }
 		sleep(0.25);
 	}
 	let _ = run_command(str("systemctl --user stop ", peer));
@@ -22,5 +36,9 @@ fn main() {
 		if read_sys_int("/sys/class/drm/card0/device/mem_info_vram_used") < 2147483648 { break; }
 		sleep(0.2);
 	}
+}
+fn main() {
+	let av = args();
+	for i in av.len - 1 { if av[i + 1] == "ollama" { free_ollama(); } else { yield_unit(av[i + 1]); } }
 	exit(0);
 }
