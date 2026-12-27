@@ -77,12 +77,20 @@ Break-even rule of thumb: do not touch a task unless
 
 ## Setting the cap
 
-Fail-closed defaults. Until the human sets these, `authorize` denies
-every spend and the loop does not run:
+**Maintainer-approved (2026-12-26): $50/month ceiling, $0 target.**
+
+The target is zero: most of the setup already exists locally (Adam,
+hardware, tooling), so a job absorbed by that setup costs the treasury
+nothing — `uses_existing_setup` jobs score at $0 agent cost, are always
+authorised, and rank ahead on net. The $50 is a backstop ceiling for
+work local setup cannot absorb, not a budget to spend down to.
+Explicitly setting the cap to `0` still fails closed for paid spend;
+$0 spend is authorised at any cap.
 
 ```bash
-export AMNI_TREASURY_MONTHLY_CAP_USD=50     # total autonomous spend / month
-export AMNI_TREASURY_PER_JOB_CAP_USD=10     # max estimated cost per task
+export AMNI_TREASURY_MONTHLY_CAP_USD=50     # ceiling (approved default if unset)
+export AMNI_TREASURY_PER_JOB_CAP_USD=0      # 0 = no separate per-job limit
+export AMNI_TREASURY_TARGET_USD=0           # target spend: zero, local-first
 export AMNI_TREASURY_MIN_MARGIN=3           # optional, default 3
 export AMNI_TREASURY_HUMAN_RATE_USD=0       # optional: price review time
 ```

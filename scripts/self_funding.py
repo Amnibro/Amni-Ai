@@ -5,8 +5,9 @@ The agent cannot hold money. Payouts land with the human maintainer;
 this tool only meters cost, records reported income, scores paid tasks,
 and checks spend against a human-set cap. It sends nothing and pays no one.
 
-Cap (human sets, fail-closed when unset):
-    AMNI_TREASURY_MONTHLY_CAP_USD    e.g. 50
+Cap (maintainer-approved: $50/month ceiling, $0 target, local-first):
+    AMNI_TREASURY_MONTHLY_CAP_USD    default 50; explicit 0 = fail-closed
+    AMNI_TREASURY_TARGET_USD         default 0  (existing setup absorbs work)
     AMNI_TREASURY_PER_JOB_CAP_USD    e.g. 10
     AMNI_TREASURY_MIN_MARGIN         e.g. 3   (default)
     AMNI_TREASURY_HUMAN_RATE_USD     e.g. 0   (price review time, optional)

@@ -58,6 +58,19 @@ class TestPolicy(unittest.TestCase):
         self.assertEqual(pol.monthly_cap_usd, 50.0)
         self.assertEqual(pol.per_job_cap_usd, 10.0)
 
+    def test_approved_default_cap_and_explicit_zero(self):
+        self.assertEqual(TreasuryPolicy.from_env({}).monthly_cap_usd, 50.0)
+        self.assertEqual(TreasuryPolicy.from_env({}).target_monthly_spend_usd, 0.0)
+        ok, _ = TreasuryPolicy.from_env(
+            {"AMNI_TREASURY_MONTHLY_CAP_USD": "0"}
+        ).authorize_spend(1.00, 0.0)
+        self.assertFalse(ok)
+
+    def test_zero_spend_always_authorised(self):
+        ok, why = TreasuryPolicy().authorize_spend(0.0, 0.0)
+        self.assertTrue(ok)
+        self.assertIn("zero spend", why)
+
 
 def _job(**kw):
     base = dict(
@@ -93,6 +106,13 @@ class TestJobGate(unittest.TestCase):
     def test_nda_needs_approval_not_reject(self):
         d = evaluate_job(_job(flags=("needs-nda",)), self.pol)
         self.assertEqual(d.verdict, "needs_approval")
+
+    def test_existing_setup_costs_zero(self):
+        job = _job(uses_existing_setup=True)
+        self.assertEqual(job.effective_agent_cost_usd, 0.0)
+        d = evaluate_job(job, TreasuryPolicy())  # no cap, still fine at $0
+        self.assertEqual(d.verdict, "accept")
+        self.assertEqual(d.expected_net_usd, 50.0)
 
     def test_rank_accepts_first(self):
         ranked = rank_jobs([_job(payout_usd=20.0), _job()], self.pol)

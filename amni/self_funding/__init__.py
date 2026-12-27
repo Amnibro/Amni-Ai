@@ -5,6 +5,7 @@ credentials, never moves money, and never submits anything externally.
 """
 from amni.self_funding.core import (
     APPROVAL_FLAGS,
+    APPROVED_MONTHLY_CAP_USD,
     AUTONOMOUS_ACTIONS,
     NEVER_AUTONOMOUS,
     JobCandidate,
@@ -21,6 +22,7 @@ from amni.self_funding.core import (
 
 __all__ = [
     "APPROVAL_FLAGS",
+    "APPROVED_MONTHLY_CAP_USD",
     "AUTONOMOUS_ACTIONS",
     "NEVER_AUTONOMOUS",
     "JobCandidate",

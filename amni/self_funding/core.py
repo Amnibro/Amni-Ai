@@ -148,18 +148,26 @@ def action_is_autonomous(action: str) -> bool:
     return action in AUTONOMOUS_ACTIONS
 
 
+# Maintainer-approved ceiling (2026-12-26): $50/month max, $0 target.
+# The cap is a backstop for work the existing local setup cannot absorb,
+# not a budget to spend down to.
+APPROVED_MONTHLY_CAP_USD = 50.0
+
+
 @dataclass
 class TreasuryPolicy:
     """Budget cap and acceptance thresholds, set by the human only.
 
-    Defaults are fail-closed: cap 0 means the treasury is not funded and
-    ``authorize_spend`` denies everything.
+    Explicit cap 0 is fail-closed for paid spend. Zero-amount spend
+    (work fully absorbed by the existing local setup) is always
+    authorised: ideally that is every job.
     """
 
     monthly_cap_usd: float = 0.0
     per_job_cap_usd: float = 0.0
     min_margin_multiple: float = 3.0
     human_rate_usd_per_hour: float = 0.0
+    target_monthly_spend_usd: float = 0.0
 
     @classmethod
     def from_env(cls, env: Optional[dict] = None) -> "TreasuryPolicy":
@@ -172,10 +180,13 @@ class TreasuryPolicy:
                 return default
 
         return cls(
-            monthly_cap_usd=_f("AMNI_TREASURY_MONTHLY_CAP_USD", 0.0),
+            monthly_cap_usd=_f(
+                "AMNI_TREASURY_MONTHLY_CAP_USD", APPROVED_MONTHLY_CAP_USD
+            ),
             per_job_cap_usd=_f("AMNI_TREASURY_PER_JOB_CAP_USD", 0.0),
             min_margin_multiple=_f("AMNI_TREASURY_MIN_MARGIN", 3.0),
             human_rate_usd_per_hour=_f("AMNI_TREASURY_HUMAN_RATE_USD", 0.0),
+            target_monthly_spend_usd=_f("AMNI_TREASURY_TARGET_USD", 0.0),
         )
 
     def authorize_spend(
@@ -184,6 +195,8 @@ class TreasuryPolicy:
         """Bounded autonomy: inside the cap, no per-run approval needed."""
         if amount_usd < 0:
             return False, "negative spend"
+        if amount_usd == 0:
+            return True, "zero spend (existing setup, local-first)"
         if self.monthly_cap_usd <= 0:
             return False, "no monthly cap set by human (fail-closed)"
         if self.per_job_cap_usd > 0 and amount_usd > self.per_job_cap_usd:
@@ -211,6 +224,7 @@ class JobCandidate:
     est_human_minutes: float = 0.0
     job_id: str = ""
     flags: Tuple[str, ...] = field(default_factory=tuple)  # e.g. "needs-nda"
+    uses_existing_setup: bool = False
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.success_probability <= 1.0:
@@ -221,6 +235,11 @@ class JobCandidate:
     @property
     def expected_value_usd(self) -> float:
         return round(self.payout_usd * self.success_probability, 6)
+
+    @property
+    def effective_agent_cost_usd(self) -> float:
+        """$0 when the already-built local setup absorbs the whole job."""
+        return 0.0 if self.uses_existing_setup else self.est_agent_cost_usd
 
 
 @dataclass
@@ -239,9 +258,10 @@ APPROVAL_FLAGS = ("needs-nda", "needs-identity-check", "unclear-licence", "paid-
 def evaluate_job(job: JobCandidate, policy: TreasuryPolicy) -> JobDecision:
     """Score one paid task. Accept only on positive expected net at margin."""
     ev = job.expected_value_usd
+    cost = job.effective_agent_cost_usd
     human_cost = policy.human_rate_usd_per_hour * job.est_human_minutes / 60.0
-    net = round(ev - job.est_agent_cost_usd - human_cost, 6)
-    margin = None if job.est_agent_cost_usd <= 0 else round(ev / job.est_agent_cost_usd, 4)
+    net = round(ev - cost - human_cost, 6)
+    margin = None if cost <= 0 else round(ev / cost, 4)
 
     reasons: List[str] = []
     hard_reject = False
@@ -267,15 +287,21 @@ def evaluate_job(job: JobCandidate, policy: TreasuryPolicy) -> JobDecision:
         reasons.append(f"flags need human approval first: {', '.join(flagged)}")
         return JobDecision("needs_approval", reasons, ev, net, margin)
 
-    ok, why = policy.authorize_spend(job.est_agent_cost_usd, 0.0)
-    if policy.monthly_cap_usd > 0 and not ok:
+    ok, why = policy.authorize_spend(cost, 0.0)
+    if not ok:
         reasons.append(f"estimated cost not authorised: {why}")
         return JobDecision("needs_approval", reasons, ev, net, margin)
 
-    reasons.append(
-        f"EV ${ev:.2f}, expected net ${net:.2f}, margin {margin}x >= "
-        f"{policy.min_margin_multiple:.2f}x"
-    )
+    if cost == 0:
+        reasons.append(
+            f"EV ${ev:.2f}, expected net ${net:.2f}, $0 agent cost "
+            "(existing setup, local-first)"
+        )
+    else:
+        reasons.append(
+            f"EV ${ev:.2f}, expected net ${net:.2f}, margin {margin}x >= "
+            f"{policy.min_margin_multiple:.2f}x"
+        )
     return JobDecision("accept", reasons, ev, net, margin)
 
 
