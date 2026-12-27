@@ -1,3 +1,6 @@
+## 2026-12-26 SELF-FUNDING-LABOUR: agent labour sold under a human-set cap pays for agent usage
+- New `amni/self_funding` + `scripts/self_funding.py`: append-only USD ledger (cost vs labour income, `covers_own_cost` = self-paid), job gate (accept only when EV >= 3x estimated agent cost and expected net > 0; upfront-fee = scam reject, NDA/identity/licence flags = needs approval), bounded-autonomy policy (research/reproduce/patch/test/draft inside cap; bids, outreach, external PRs, terms, money movement never autonomous), sweep split (replenish cap first, rest to human). Fail-closed: no `AMNI_TREASURY_*_CAP_USD` set, no autonomous spend. Human is merchant of record throughout. Design: `docs/SELF_FUNDING_LABOUR.md`. Tests: `tests/test_self_funding.py` (13).
+
 ## 2026-11-30 HAVEN-GAME-LOOP: Haven angels play games with a live socket, a full command list and true reports
 - The game loop no longer loses its Haven connection while the model thinks. Each step's model call is now non-blocking and the socket is serviced the whole time (pings answered, typing shown), so runs stop ending in "connection dropped".
 - The step prompt is ordered for the prompt cache: goal, channel text and learned rules first, the growing action log next, and the parts that change every step (latest replies, command catalog, run facts, step counter) last.
