@@ -589,18 +589,77 @@ fn post_vision(url const byte[:], body const byte[:], max_s int, out byte[>..]&)
 	out.append(trim(txt));
 	true
 }
+fn vision_url(name const byte[:], port const byte[:]) byte[>..] {
+	var u byte[>..] = []; if !env(name, u) || u.len == 0 { u.clear(); u.append(str("http://127.0.0.1:", port)); }
+	while u.len > 0 && u[u.len - 1] == '/' { u.pop(); }
+	u.append("/v1/chat/completions"); u
+}
+fn picture_care(q const byte[:]) bool {
+	for w in ["solve", "count", "detail", "details", "diagram", "chart", "graph", "map", "how many", "how much", "read", "text", "say", "says", "written", "number", "numbers", "price", "total", "error", "code", "translate", "screenshot", "small", "puzzle", "maze", "table", "menu", "receipt", "label", "form", "score", "date", "time", "which", "where", "spell", "exact", "exactly", "compare", "wrong"] { if has_phrase(q, w) { return true; } }
+	false
+}
+fn has_phrase(txt const byte[:], w const byte[:]) bool {
+	for i in 0..max(0, txt.len - w.len + 1) { if (i == 0 || !isalnum(txt[i - 1])) && (i + w.len == txt.len || !isalnum(txt[i + w.len])) && eq_ci_s(txt[i..i + w.len], w) { return true; } }
+	false
+}
+fn is_b64(s const byte[:]) bool {
+	for c in s { if !isalnum(c) && c != '+' && c != '/' && c != '=' { return false; } }
+	s.len > 111
+}
+fn picture_wait() bool {
+	for p in ["18798", "18799"] { if net::http_fetch("GET", str("http://127.0.0.1:", p, "/health"), "", "", 277).status > 0 { return false; } }
+	run_command("test -e \"$HOME/.cache/amni-art/gpu.lock\" && ! flock -n \"$HOME/.cache/amni-art/gpu.lock\" true") == 0
+}
+fn tok_key(s const byte[:]) const byte[:] {
+	var e = s.len;
+	while e > 0 && (s[e - 1] == ',' || s[e - 1] == ';' || s[e - 1] == '.') { e--; }
+	s[..e]
+}
+fn degen_trim(src const byte[:], out byte[>..]&) {
+	out.clear();
+	var p = 0; var prev_line byte[>..] = []; var lrun = 0;
+	while p <= src.len {
+		var le = p; while le < src.len && src[le] != '\n' { le++; }
+		let line = src[p..le]; let lt = trim(line);
+		if lt.len > 0 && lt == prev_line[..] { lrun++; } else { prev_line.clear(); prev_line.append(lt); lrun = 1; }
+		if lrun <= 3 {
+			if p > 0 { out.push('\n'); }
+			var i = 0; var prev_k byte[>..] = []; var pend byte[>..] = []; var sp byte[>..] = []; var run = 0; var cut_line = false;
+			while i < line.len {
+				sp.clear();
+				while i < line.len && (line[i] == ' ' || line[i] == '\t') { sp.push(line[i]); i++; }
+				if i >= line.len { if !cut_line { out.append(pend[..]); out.append(sp[..]); } pend.clear(); break; }
+				var j = i; while j < line.len && line[j] != ' ' && line[j] != '\t' { j++; }
+				let tok = line[i..j]; let key = tok_key(tok);
+				if key.len > 0 && key.len <= 17 && key == prev_k[..] { run++; } else { if cut_line { out.append(" ... (repeated)"); out.append(sp[..]); cut_line = false; } else { out.append(pend[..]); out.append(sp[..]); } pend.clear(); prev_k.clear(); prev_k.append(key); run = 1; sp.clear(); }
+				if run <= 3 { out.append(sp[..]); out.append(tok); } else if run < 7 { pend.append(sp[..]); pend.append(tok); } else if run == 7 { pend.clear(); cut_line = true; }
+				i = j;
+			}
+			if cut_line { out.append(" ... (repeated)"); } else { out.append(pend[..]); }
+		} else if lrun == 4 { out.append("\n... (repeated)"); }
+		if le >= src.len { break; }
+		p = le + 1;
+	}
+}
+fn read_picture(small const byte[:], big const byte[:], question const byte[:], care bool, out byte[>..]&) bool {
+	var own byte[>..] = []; let awake = !env("AMI_VISION_URL", own) && net::http_fetch("GET", "http://127.0.0.1:18798/health", "", "", 277).status == 200;
+	let first = care || awake;
+	for k in 2 {
+		let deep = (k == 0) == first; let pic = if deep && big.len > 0 { big } else { small }; if !is_b64(pic) { continue; }
+		var body byte[>..] = []; format(body, "{\"model\":\"ami-vision\",\"temperature\":0.1,\"repeat_penalty\":1.15,\"frequency_penalty\":0.25,\"max_tokens\":", if deep { 777 } else { 277 }, ",\"chat_template_kwargs\":{\"enable_thinking\":false},\"messages\":[{\"role\":\"system\",\"content\":\"You look at pictures for another assistant that cannot see them. Answer the question first in one or two sentences. Then copy all readable text exactly, name the objects, characters or memes, and explain what is happening. Describe people by what you can see. Leave out anything you cannot see and say which parts are unclear. Do not repeat long runs of identical digits or tokens; summarize dense grids compactly instead of listing every cell.\"},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,", pic, "\"}},{\"type\":\"text\",\"text\":\"");
+		esc_json(cut(if trim(question).len > 0 { trim(question) } else { "What is in this picture?" }, 400), body);
+		body.append("\"}]}]}");
+		var raw byte[>..] = [];
+		if post_vision(if deep { vision_url("AMI_VISION_URL", "8798") } else { vision_url("AMI_VISION_FAST_URL", "8799") }, body[..], if deep { 177 } else { 37 }, raw) && trim(raw[..]).len > 0 { degen_trim(raw[..], out); return trim(out[..]).len > 0; }
+	}
+	out.clear(); false
+}
 fn describe_fast(jpg_path const byte[:], app const byte[:], act_cmd const byte[:], out byte[>..]&) bool {
 	var jpg byte[>..] = [];
 	if !read_file(jpg_path, jpg) || jpg.len == 0 { return false; }
 	var b64 byte[>..] = [];
 	b64_encode(jpg[..], b64);
-	var vurl byte[>..] = [];
-	if !env("AMI_VISION_FAST_URL", vurl) || vurl.len == 0 {
-		vurl.clear();
-		vurl.append("http://127.0.0.1:8799");
-	}
-	while vurl.len > 0 && vurl[vurl.len - 1] == '/' { vurl.pop(); }
-	vurl.append("/v1/chat/completions");
+	let vurl = vision_url("AMI_VISION_FAST_URL", "8799");
 	var body byte[>..] = [];
 	body.append("{\"model\":\"ami-vision-fast\",\"temperature\":0.1,\"max_tokens\":72,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
 	body.append(b64[..]);
@@ -616,13 +675,7 @@ fn describe_vision(jpg_path const byte[:], app const byte[:], out byte[>..]&) bo
 	if !read_file(jpg_path, jpg) || jpg.len == 0 { return false; }
 	var b64 byte[>..] = [];
 	b64_encode(jpg[..], b64);
-	var vurl byte[>..] = [];
-	if !env("AMI_VISION_URL", vurl) || vurl.len == 0 {
-		vurl.clear();
-		vurl.append("http://127.0.0.1:8798");
-	}
-	while vurl.len > 0 && vurl[vurl.len - 1] == '/' { vurl.pop(); }
-	vurl.append("/v1/chat/completions");
+	let vurl = vision_url("AMI_VISION_URL", "8798");
 	var body byte[>..] = [];
 	body.append("{\"model\":\"ami-vision\",\"temperature\":0.1,\"max_tokens\":220,\"chat_template_kwargs\":{\"enable_thinking\":false},\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
 	body.append(b64[..]);

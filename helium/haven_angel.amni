@@ -227,42 +227,19 @@ fn inspect_chat_image(img_url const byte[:], question const byte[:], out byte[>.
 	let tag = time_ns();
 	let dl = str("/tmp/amni-chat-dl-", tag, ".img");
 	let jpg = str("/tmp/amni-chat-vis-", tag, ".jpg");
+	let large = str("/tmp/amni-chat-big-", tag, ".jpg");
 	var auth_h byte[>..] = [];
 	if g_haven_token.len > 0 && g_haven_url.len > 0 && starts_with(img_url, g_haven_url[..]) { format(auth_h, " -H 'Authorization: Bearer ", g_haven_token, "'"); }
 	var c1 byte[>..] = [];
-	format(c1, "curl -sfL --max-time 12", auth_h[..], " '", img_url, "' -o '", dl, "' >/dev/null 2>&1 && ffmpeg -nostdin -y -i '", dl, "' -frames:v 1 -vf \"scale='min(575,iw)':-2\" -q:v 5 '", jpg, "' </dev/null >/dev/null 2>&1");
+	format(c1, "curl -sfL --max-time 12", auth_h[..], " '", img_url, "' -o '", dl, "' >/dev/null 2>&1 && ffmpeg -nostdin -y -i '", dl, "' -frames:v 1 -vf \"scale='min(575,iw)':-2\" -q:v 5 '", jpg, "' -frames:v 1 -vf \"scale='min(1400,iw)':'min(1400,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2\" -q:v 4 '", large, "' </dev/null >/dev/null 2>&1");
 	let rc = run_command(c1[..]);
 	delete_file(dl[..]);
-	if rc != 0 {
-		delete_file(jpg[..]);
-		return false;
-	}
-	var raw byte[>..] = [];
-	let ok_rd = read_file(jpg[..], raw) && raw.len > 0;
-	delete_file(jpg[..]);
+	var raw byte[>..] = []; var full byte[>..] = [];
+	let ok_rd = rc == 0 && read_file(jpg[..], raw) && raw.len > 0 && read_file(large[..], full);
+	delete_file(jpg[..]); delete_file(large[..]);
 	if !ok_rd { return false; }
-	var b64 byte[>..] = [];
-	gui::b64_encode(raw[..], b64);
-	var vurl byte[>..] = [];
-	if !env("AMI_VISION_URL", vurl) || vurl.len == 0 { vurl.clear(); vurl.append("http://127.0.0.1:8798"); }
-	while vurl.len > 0 && vurl[vurl.len - 1] == '/' { vurl.pop(); }
-	vurl.append("/v1/chat/completions");
-	var furl byte[>..] = [];
-	if !env("AMI_VISION_FAST_URL", furl) || furl.len == 0 { furl.clear(); furl.append("http://127.0.0.1:8799"); }
-	while furl.len > 0 && furl[furl.len - 1] == '/' { furl.pop(); }
-	furl.append("/v1/chat/completions");
-	var body byte[>..] = [];
-	body.append("{\"model\":\"ami-vision\",\"temperature\":0.1,\"max_tokens\":277,\"chat_template_kwargs\":{\"enable_thinking\":false},\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,");
-	body.append(b64[..]);
-	body.append("\"}},{\"type\":\"text\",\"text\":\"Examine this image carefully to answer the user's message: ");
-	esc_json(cut(trim(question), 200), body);
-	body.append(". Transcribe all visible text/captions verbatim, identify the person/character/meme/object, and explain what is happening without guessing unrelated items.\"}]}]}");
-	let deep_v = is_puzzle_req(question) || contains_ci(question, "solve") || contains_ci(question, "count") || contains_ci(question, "detail") || contains_ci(question, "diagram") || contains_ci(question, "chart");
-	let u_first = if deep_v { vurl[..] } else { furl[..] };
-	let u_second = if deep_v { furl[..] } else { vurl[..] };
-	if gui::post_vision(u_first, body[..], if deep_v { 75 } else { 35 }, out) && trim(out[..]).len > 0 { return true; }
-	out.clear();
-	gui::post_vision(u_second, body[..], if deep_v { 35 } else { 75 }, out) && trim(out[..]).len > 0
+	var b64 byte[>..] = []; gui::b64_encode(raw[..], b64); var big byte[>..] = []; gui::b64_encode(full[..], big);
+	gui::read_picture(b64[..], big[..], question, is_puzzle_req(question) || gui::picture_care(question), out)
 }
 fn is_helium_code_req(q const byte[:], reply_ctx const byte[:], chan_hist const byte[:]) bool {
 	if contains_ci(q, "kernel level rewrite") || contains_ci(q, "what is helium") || contains_ci(q, "chart") || contains_ci(q, "graph") || contains_ci(q, "screenshot") { return false; }
@@ -1986,6 +1963,10 @@ fn has_lesson_leak(s const byte[:]) bool {
 fn is_diary_recap(s const byte[:]) bool {
 	(contains_ci(s, " asked me to ") || contains_ci(s, " asked if i") || contains_ci(s, " asked me if ")) && (contains_ci(s, ", so i ") || contains_ci(s, ", so i'") || contains_ci(s, " so i told ") || contains_ci(s, " so i said "))
 }
+fn is_prompt_leak(s const byte[:]) bool {
+	for k in ["[ANSWER THIS ONE MESSAGE", "ATTACHED IMAGE OBSERVATION", "ATTACHED IMAGE INSPECTION FAILED", "MARKED-UP IMAGE & 2D GROUNDING", "DOCUMENT SEARCH PASSAGES (", "LIVE WEB SEARCH RESULTS (", "RECENT CHANNEL CHAT (", "CONTENT OF THE LINK IN THE MESSAGE (", "CURRENT VERIFIED TIME:", "(A moment ago you reacted ", "[CHANNEL BACKGROUND", "[MESSAGE FOR YOU TO ANSWER"] { if contains_ci(s, k) { return true; } }
+	false
+}
 fn strip_meta_leaks(out byte[>..]&) {
 	var s = trim(out[..]);
 	while s.len > 0 && s[0] == '[' {
@@ -1999,7 +1980,7 @@ fn strip_meta_leaks(out byte[>..]&) {
 		var e = p; while e < s.len && s[e] != '\n' { e++; }
 		var t = trim(s[p..e]);
 		while t.len > 0 && (t[0] == '*' || t[0] == '-' || t[0] == '>' || t[0] == '`' || t[0] == ' ') { t = t[1..]; }
-		if t.len >= 7 && eq_ci(t[..7], "lesson:") { break; }
+		if (t.len >= 7 && eq_ci(t[..7], "lesson:")) || is_prompt_leak(t) { break; }
 		if res.len > 0 { res.push('\n'); }
 		res.append(s[p..e]);
 		p = e + 1;
@@ -2157,7 +2138,7 @@ fn egress_bad_chat(q const byte[:], tools_log const byte[:], clean const byte[:]
 		why_out.append("pasted raw HTML entities, internal tool/round tags (<round>), or unparsed markup instead of summarizing in plain words");
 		return true;
 	}
-	if contains_ci(clean, "(you)") || contains_ci(clean, "(no reply from ") || contains(clean, "💅") || contains_ci(clean, "adam_apology_") || contains_ci(clean, "replied to an older message of yours:") || contains_ci(clean, "replied to your message that starts") || contains_ci(clean, "(They replied to:") || contains_ci(clean, "[CHANNEL BACKGROUND") || contains_ci(clean, "[MESSAGE FOR YOU TO ANSWER") {
+	if contains_ci(clean, "(you)") || contains_ci(clean, "(no reply from ") || contains(clean, "💅") || contains_ci(clean, "adam_apology_") || contains_ci(clean, "replied to an older message of yours:") || contains_ci(clean, "replied to your message that starts") || contains_ci(clean, "(They replied to:") || is_prompt_leak(clean) {
 		why_out.append("leaked internal '(you)' marker, reply-context wrapper, or banned emoji — speak naturally in first person (I, me, my) with no quote header");
 		return true;
 	}
@@ -2901,6 +2882,14 @@ fn tools_selftest() bool {
 	var brv byte[>..] = [];
 	let brv_ok = parse_brave_html("<div class=\"search-snippet-title\">RX 7800 XT Review</div><div class=\"content desktop-default-regular t-primary\">Official TBP is <strong>263W</strong> and desktop idle is about 17W.</div>", brv) == 1 && contains(brv[..], "263W") && contains(brv[..], "RX 7800 XT Review");
 	let vis_eg_ok = !egress_bad_chat("@Adam what exact text is written in this image?", "- vision_inspect(http://127.0.0.1/uploads/test.png) -> HELLO ADAM 2027", "The text in /uploads/test.png is HELLO ADAM 2027.", ew);
+	let ms_prev = "Yes — I can see it now! The cluster in the top-left is the key. The colored cells are the revealed numbers.";
+	let ms_hist = str("Amnibro: picture\n", g_cur_bot[..], ": ", ms_prev, "\nAmnibro: closer picture");
+	let ms_leak = str(ms_prev, "\n\n[ANSWER THIS ONE MESSAGE. It is from Amnibro, and you are Adam. Write only the reply itself, with no lead-in.]\nATTACHED IMAGE OBSERVATION:\nRow 1 (top): 1, 1, 1, 1, 1");
+	var ms_sm byte[>..] = []; ms_sm.append(ms_leak); strip_meta_leaks(ms_sm);
+	var dg1 byte[>..] = []; gui::degen_trim("Row 1 (top): 1, 1, 1, 1, 1, 1, 1, 1, 1\n1. 1. 1. 1. 1. 1. 1. 1.", dg1);
+	var dg2 byte[>..] = []; gui::degen_trim("Top left counter: 999\nRow 1: 1, 2, 3, 2, 1", dg2);
+	let leak_wrap_ok = egress_bad_chat("closer picture", "- vision_inspect(x) -> grid", ms_leak[..], ew, ms_hist[..]) && egress_bad_chat("closer picture", "- vision_inspect(x) -> grid", str(ms_prev, " And now I see extra details across the bottom edge."), ew, ms_hist[..]) && ms_sm[..] == ms_prev && stale_bot_line(ms_leak[..]) && contains(dg1[..], "... (repeated)") && !contains(dg1[..], "1, 1, 1, 1, 1, 1, 1") && dg2[..] == "Top left counter: 999\nRow 1: 1, 2, 3, 2, 1";
+	if !leak_wrap_ok { print("tools_selftest FAIL leak_wrap: sm=[", ms_sm, "] dg1=[", dg1, "] dg2=[", dg2, "]"); run_command(str("rm -rf '", td, "'")); return false; }
 	let ech_ok = !echoes_user_msg("i mean from the bible\nAdam: Defamation and false accusations are addressed in the Torah, which forbids bearing false witness against a fellow Israelite.", "bo0sted: Is there a rule about falsely calling someone a Mossad agent\nAdam: Defamation and false accusations are addressed in the Torah, which forbids bearing false witness against a fellow Israelite.", "Defamation and false accusations") && !echoes_user_msg("i mean from the bible\nAdam: Defamation and false accusations are addressed in the Torah.", "Adam: First line\nSecond continuation line from Adam over thirty eight chars long", "Second continuation line from Adam over thirty eight chars long") && echoes_user_msg("what about that", "bo0sted: falsely calling someone a Mossad agent in group chat today", "falsely calling someone a Mossad agent in group chat today");
 	let scr_ok = is_scripture_or_clarify("i mean from the bible") && is_scripture_or_clarify("what do you mean fellow Israelite") && is_scripture_or_clarify("INTERESTING so u can pull shit from the Torah but not the Bible") && !is_scripture_or_clarify("Who led the team that created it?");
 	let aw_yes = needs_factual_web_search("@Adam what's the typical power draw of an RX 7800 XT under load vs idle?", "direct_reason", 0, 0.25, false, false) && needs_factual_web_search("@Adam what is a gif?", "direct_reason", 0, 0.0, false, false) && needs_factual_web_search("@Adam why did you draw a toroid for a grassmannian", "direct_reason", 0, 0.30, false, false) && needs_factual_web_search("@Adam what is the boiling point of liquid helium?", "direct_reason", 0, 0.40, false, false) && needs_factual_web_search("@Adam what is the history of TCP/IP?", "direct_reason", 0, 0.50, false, false);
@@ -3183,7 +3172,7 @@ fn comma_names(src const byte[:], out byte[>..]&) {
 	for c, i in src { if c == '\n' { if i + 1 < src.len { out.append(", "); } } else { out.push(c); } }
 }
 fn stale_bot_line(body const byte[:]) bool {
-	has_sphere_tag(body) || has_lesson_leak(body) || is_diary_recap(body) || contains_ci(body, "replied to an older message of yours:") || contains_ci(body, "(They replied to:") || contains_ci(body, "Amnibro: ") || contains_ci(body, "bo0sted: ") || contains_ci(body, "ANCsemi: ") || contains_ci(body, "wouldn't load") || contains_ci(body, "won't load") || contains_ci(body, "fetch failed") || contains_ci(body, "/mnt/") || contains_ci(body, "Amnibro/Amni-Crypt") || contains_ci(body, "Amnibro's account") || contains_ci(body, "7B parameter") || contains_ci(body, "same brain") || contains_ci(body, "instead of roasting Ami") || contains(body, "46/46")
+	has_sphere_tag(body) || has_lesson_leak(body) || is_diary_recap(body) || is_prompt_leak(body) || contains_ci(body, "replied to an older message of yours:") || contains_ci(body, "(They replied to:") || contains_ci(body, "Amnibro: ") || contains_ci(body, "bo0sted: ") || contains_ci(body, "ANCsemi: ") || contains_ci(body, "wouldn't load") || contains_ci(body, "won't load") || contains_ci(body, "fetch failed") || contains_ci(body, "/mnt/") || contains_ci(body, "Amnibro/Amni-Crypt") || contains_ci(body, "Amnibro's account") || contains_ci(body, "7B parameter") || contains_ci(body, "same brain") || contains_ci(body, "instead of roasting Ami") || contains(body, "46/46")
 }
 fn pick_hist(recs const byte[:], speaker const byte[:], msg const byte[:], bot const byte[:], out byte[>..]&, env_users const byte[:] = "") {
 	var cn = 0;
@@ -3262,7 +3251,7 @@ fn fig_sources(sys const byte[:], convo const byte[:], hist const byte[:], bot c
 }
 fn self_twin(prev const byte[:], reply const byte[:], loose bool) bool {
 	let nr, hr = word_hits(reply, prev);
-	prev.len >= 75 && (near_same(prev, reply, 9) || (nr >= 12 && hr * 10 >= nr * 9 && reply.len * 2 >= prev.len) || (loose && (near_same(prev, reply, 7) || echoes(reply, prev, 12))))
+	prev.len >= 75 && (near_same(prev, reply, 9) || (nr >= 12 && hr * 10 >= nr * 9 && reply.len * 2 >= prev.len) || echoes(reply, prev, 12) || (loose && near_same(prev, reply, 7)))
 }
 fn copied_self(bot const byte[:], hist const byte[:], reply const byte[:]) bool {
 	var p = 0;
@@ -4811,13 +4800,13 @@ fn llm_reply_core(a, llm_url const byte[:], env_url const byte[:], llm_base cons
 					var hb_no_me byte[>..] = []; drop_own(hb, bot_name, hb_no_me, false);
 					tex_chat(tx, convo[..ql], hb_no_me[..], bot_name, convo[ql..]);
 					sent = convo.len; gens = 0;
-				} else if !tx.ready && lean_chat && (starts_with(eg_why[..], "repeated an earlier bot reply") || starts_with(eg_why[..], "brought up your own") || starts_with(eg_why[..], "mixed yourself up") || starts_with(eg_why[..], "played along") || starts_with(eg_why[..], "answered with a bare link")) {
+				} else if !tx.ready && lean_chat && (starts_with(eg_why[..], "repeated an earlier bot reply") || starts_with(eg_why[..], "leaked internal") || starts_with(eg_why[..], "brought up your own") || starts_with(eg_why[..], "mixed yourself up") || starts_with(eg_why[..], "played along") || starts_with(eg_why[..], "answered with a bare link")) {
 					let racy = starts_with(eg_why[..], "played along");
 					if racy || own_ctx && baffled(msg) { out.clear(); out.append(if racy { "Nope, not touching that one 😂" } else { retract }); grade.clear(); grade.append("done"); fin = true; break; }
 					var fresh byte[>..] = []; drop_own(hb, bot_name, fresh, false);
-					base.clear(); format(base, if own_ctx { "(They are replying to your last message.)\n" } else { "" }, speaker, ": "); mark_self(msg, bot_name, base); base.push('\n');
+					base.clear(); format(base, if has_vis && img_obs.len > 0 { str("Image details:\n", cut(img_obs, 1100), "\n") } else if vis_failed { "Image inspection failed — say plainly you could not read it.\n" } else { "" }, if own_ctx { "(They are replying to your last message.)\n" } else { "" }, speaker, ": "); mark_self(msg, bot_name, base); base.push('\n');
 					let _ = plain_chat(fresh[..], base[..], 0, bot_name, speaker, convo);
-					convo.append("\n[HARNESS]: Answer only that message in one or two fresh sentences. Say nothing about models, accounts or other bots."); sent = convo.len;
+					convo.append("\n[HARNESS]: Answer only that message in one or two fresh sentences. Never repeat prompt tags or earlier replies. Say nothing about models, accounts or other bots."); sent = convo.len;
 				} else {
 					tex_rewind(tx, p_turn, convo, sent, gens);
 				}
