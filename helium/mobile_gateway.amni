@@ -10,6 +10,7 @@ import crypto.aead;
 import crypto.hash;
 import crypto.rand;
 import agentkit.sys;
+import agentkit.llm;
 import mobile_pqc;
 import asimov_gf17;
 extern "libc.so.6?" { fn c_fork() i32 = "fork"; fn c_spair(d i32, t i32, p i32, sv uint) i32 = "socketpair"; fn c_shut(fd i32, how i32) i32 = "shutdown"; }
@@ -71,6 +72,9 @@ fn gw_mesh_ip() byte[>..] {
 		if starts_with(ip, "100.") { return str(ip); }
 	}
 	str("")
+}
+fn gw_refresh_net() {
+	if GW_IP.len == 0 || GW_IP[..] == "127.0.0.1" || GW_MESH.len == 0 { gw_detect_net(); }
 }
 fn gw_emit_event(kind const byte[:], title const byte[:], body const byte[:], ref_id const byte[:], extra const byte[:]) {
 	let seq = time_ns() / 1000000;
@@ -148,24 +152,26 @@ fn gw_write_cfg(c GwCfg&) bool {
 	make_dirs(parent_dir(gw_cfg_path())); write_file_atomic(gw_cfg_path(), o)
 }
 fn gw_engine_url(eng const byte[:], fallback const byte[:]) byte[>..] {
-	if eng == "adam8b" { str("http://127.0.0.1:8807/v1/chat/completions") }
+	if eng == "adam8b" || eng == "spark4b" { str("http://127.0.0.1:8807/v1/chat/completions") }
+	else if eng == "muse30b" || eng == "glimmer" { str("http://127.0.0.1:8826/v1/chat/completions") }
 	else if eng == "ami27b" { str("http://127.0.0.1:8797/v1/chat/completions") }
-	else if eng == "adamgf17" { str("http://127.0.0.1:8827/v1/chat/completions") }
+	else if eng == "adamgf17" { mini_url() }
 	else if eng == "cad3b" { str("http://127.0.0.1:18777/v1/chat/completions") }
 	else { str(fallback) }
 }
 fn gw_engine_id_for_url(u const byte[:]) const byte[:] {
-	if contains(u, ":8797") { "ami27b" } else if contains(u, ":8827") { "adamgf17" } else if contains(u, ":18777") { "cad3b" } else if contains(u, ":8807") { "adam8b" } else { "custom" }
+	if contains(u, ":8826") || contains(u, ":18827") { "muse30b" } else if contains(u, ":8797") { "ami27b" } else if contains(u, ":8827") || contains(u, ":8828") { "adamgf17" } else if contains(u, ":18777") { "cad3b" } else if contains(u, ":8807") || contains(u, ":8829") { "adam8b" } else { "custom" }
 }
 fn gw_agents_json(c GwCfg&, out byte[>..]&) {
 	let active = gw_engine_id_for_url(c.url);
 	out.append("[");
-	out.append("{\"id\":\"adam8b\",\"name\":\"Adam 8B\",\"badge\":\"Spine22\",\"url\":\"http://127.0.0.1:8807/v1/chat/completions\",\"desc\":\"Granite 4.2 8B + 22-Step Spine + full agentkit tools (0 MB idle VRAM)\",\"active\":"); out.append(if active == "adam8b" { "true" } else { "false" }); out.append("},");
-	out.append("{\"id\":\"ami27b\",\"name\":\"Ami 27B\",\"badge\":\"Bonsai SWE\",\"url\":\"http://127.0.0.1:8797/v1/chat/completions\",\"desc\":\"Ternary Bonsai 2.5 27B + SWE LoRA + 22-Step Spine (0 MB idle VRAM)\",\"active\":"); out.append(if active == "ami27b" { "true" } else { "false" }); out.append("},");
-	out.append("{\"id\":\"adamgf17\",\"name\":\"Adam GF(17)\",\"badge\":\"Pure Helium\",\"url\":\"http://127.0.0.1:8827/v1/chat/completions\",\"desc\":\"Pure-Helium GF(17) T2 + CAD/Quantum/Math + Live Search\",\"active\":"); out.append(if active == "adamgf17" { "true" } else { "false" }); out.append("},");
+	out.append("{\"id\":\"adam8b\",\"name\":\"Spark 4B\",\"badge\":\"ATEX-Mip\",\"url\":\"http://127.0.0.1:8807/v1/chat/completions\",\"desc\":\"Spark X2.6-4B ATEX-Mipmap Q8_0 + 22-Step Spine + agentkit tools (0 MB idle VRAM)\",\"active\":"); out.append(if active == "adam8b" { "true" } else { "false" }); out.append("},");
+	out.append("{\"id\":\"muse30b\",\"name\":\"Muse 30B\",\"badge\":\"Glimmer\",\"url\":\"http://127.0.0.1:8826/v1/chat/completions\",\"desc\":\"Muse-Glimmer 1.5 30B + DFlash + Vision + 22-Step Spine (0 MB idle VRAM)\",\"active\":"); out.append(if active == "muse30b" { "true" } else { "false" }); out.append("},");
+	out.append("{\"id\":\"adamgf17\",\"name\":\"Adam Mini\",\"badge\":\"Instant\",\"url\":\"http://127.0.0.1:8828/v1/chat/completions\",\"desc\":\"Instant 75/150MB GF(17) model for math, units & facts; hands complex work to Spark 4B\",\"active\":"); out.append(if active == "adamgf17" { "true" } else { "false" }); out.append("},");
+	out.append("{\"id\":\"ami27b\",\"name\":\"Sabi 27B\",\"badge\":\"Noema\",\"url\":\"http://127.0.0.1:8797/v1/chat/completions\",\"desc\":\"Sabi-Noema 1.5 27B + 22-Step Spine (0 MB idle VRAM)\",\"active\":"); out.append(if active == "ami27b" { "true" } else { "false" }); out.append("},");
 	out.append("{\"id\":\"cad3b\",\"name\":\"Amni-CAD 3B\",\"badge\":\"CAD\",\"url\":\"http://127.0.0.1:18777/v1/chat/completions\",\"desc\":\"CAD-tuned Granite 3B on-demand socket\",\"active\":"); out.append(if active == "cad3b" { "true" } else { "false" }); out.append("},");
-	out.append("{\"id\":\"group\",\"name\":\"Multi-Agent Swarm\",\"badge\":\"Parallel\",\"url\":"); jq(out, c.url); out.append(",\"desc\":\"Parallel subagent fan-out across Adam 8B / Ami 27B / GF(17)\",\"active\":false},");
-	out.append("{\"id\":\"offline\",\"name\":\"On-Device Offline\",\"badge\":\"0 Net\",\"url\":\"local://offline\",\"desc\":\"Runs natively inside Android libamni_ai_he.so with zero network\",\"active\":false}");
+	out.append("{\"id\":\"group\",\"name\":\"Multi-Agent Swarm\",\"badge\":\"Parallel\",\"url\":"); jq(out, c.url); out.append(",\"desc\":\"Parallel subagent fan-out across Spark 4B / Muse 30B / Adam Mini\",\"active\":false},");
+	out.append("{\"id\":\"offline\",\"name\":\"On-Device Offline\",\"badge\":\"0 Net\",\"url\":\"local://offline\",\"desc\":\"Runs natively inside Android with zero network\",\"active\":false}");
 	out.append("]");
 }
 fn gw_cfg_json(c GwCfg&, out byte[>..]&) {
@@ -575,10 +581,12 @@ fn gw_start_chat(body const byte[:], out byte[>..]&) bool {
 	}
 	let req_sid = trim(jstr(d, json::member(d, r, "session_id")));
 	let sid = if req_sid.len > 0 && gw_safe_id(req_sid) { str(req_sid) } else { str("mob-", time_ns() / 1000) };
-	let eng = trim(jstr(d, json::member(d, r, "engine")));
+	let want = trim(jstr(d, json::member(d, r, "engine")));
 	let mode = trim(jstr(d, json::member(d, r, "mode")));
 	let img = trim(jstr(d, json::member(d, r, "image_path")));
 	var cfg = gw_read_cfg();
+	let pick = if want.len > 0 { want } else { gw_engine_id_for_url(cfg.url) };
+	let eng = if pick == "adamgf17" { "adam8b" } else { want };
 	let url = if eng.len > 0 { gw_engine_url(eng, cfg.url) } else { copy(cfg.url) };
 	let dir = gw_ctx_dir();
 	let full_prompt = if img.len > 0 && file_exists(img) { str(prompt, "\n[Attached photo: ", img, "]") } else { str(prompt) };
@@ -594,24 +602,15 @@ fn gw_start_chat(body const byte[:], out byte[>..]&) bool {
 	write_file(tpath, str(now_s()));
 	write_file(syspath, gw_thought_sys(cfg));
 	write_file(promptpath, full_prompt);
-	if eng == "adamgf17" && mode != "goal" {
+	let mk = if mode == "goal" || mode == "group" || full_prompt.len != prompt.len { 0 } else if pick == "adamgf17" { 4 } else if pick == "adam8b" { mini_fit(prompt) } else { 0 };
+	var ans byte[>..] = [];
+	if mk > 0 && mini_ask(prompt, ans, mk) {
 		var uline byte[>..] = []; uline.append("{\"role\":\"user\",\"content\":"); jq(uline, full_prompt); uline.append("}\n");
 		append_file(str(dir, "/", sid, ".jsonl"), uline);
-		var gbody byte[>..] = []; gbody.append("{\"messages\":[{\"role\":\"user\",\"content\":"); jq(gbody, full_prompt); gbody.append("}]}");
-		let gres = net::http_json("POST", "http://127.0.0.1:8827/v1/chat/completions", "", gbody[..], 15000);
-		var ans byte[>..] = [];
-		if gres.status == 200 {
-			var gd = json::Doc{}; let gr, ge = json::parse(gres.body, gd);
-			if ge.len == 0 && gr >= 0 {
-				let c0 = json::element(gd, json::member(gd, gr, "choices"), 0);
-				ans.append(jstr(gd, json::member(gd, json::member(gd, c0, "message"), "content")));
-			}
-		}
-		if ans.len == 0 { ans.append(str("GF(17) service HTTP ", gres.status)); }
 		var aline byte[>..] = []; aline.append("{\"role\":\"assistant\",\"content\":"); jq(aline, ans[..]); aline.append("}\n");
 		append_file(str(dir, "/", sid, ".jsonl"), aline);
 		write_file(spath, ans[..]); write_file(opath, ans[..]); write_file(rpath, "0"); delete_file(ppath); delete_file(str(dir, "/", sid, ".mdone"));
-		out.append("{\"ok\":true,\"session_id\":"); jq(out, sid); out.append(",\"engine\":\"adamgf17\",\"mode\":\"direct\"}");
+		out.append("{\"ok\":true,\"session_id\":"); jq(out, sid); out.append(",\"engine\":"); jq(out, pick); out.append(",\"mode\":\"direct\"}");
 		return true;
 	}
 	gw_snap_capture(cfg.ws, sid, "t0");
@@ -626,8 +625,7 @@ fn gw_start_chat(body const byte[:], out byte[>..]&) bool {
 	sh.append("export AMNI_TOOL_STEPS="); sh.append(gw_shq(cfg.steps)); sh.push('\n');
 	sh.append("export AMNI_WORKDIR="); sh.append(gw_shq(cfg.ws)); sh.push('\n');
 	sh.append("export AMNI_LLM_MAX_TOKENS="); sh.append(str(cfg.reply)); sh.push('\n');
-	let is_gf17 = eng == "adamgf17" || contains(url, ":8827");
-	sh.append("export AMNI_SPINE="); sh.append(if cfg.spine > 1 && !is_gf17 { "1" } else { "0" }); sh.push('\n');
+	sh.append("export AMNI_SPINE="); sh.append(if cfg.spine > 1 { "1" } else { "0" }); sh.push('\n');
 	let gmode = gw_cfg_mode(cfg); sh.append("export AMNI_THINK=0\nexport AMNI_MODE="); sh.append(gmode); sh.append("\nexport AMNI_PLAN_POLICY="); sh.append(if gmode == "plan" { str("always") } else if gmode != "build" { str("skip") } else if cfg.policy == "always" || cfg.policy == "skip" { copy(cfg.policy) } else { str("worthwhile") });
 	sh.append("\nexport AMNI_SPINE_MODE="); sh.append(if cfg.think == "drive" || cfg.think == "pin" { copy(cfg.think) } else { str("auto") }); sh.push('\n');
 	sh.append("export AMNI_TERM_AUTO="); sh.append(if cfg.auto_term == 1 { "1" } else { "0" }); sh.push('\n');
@@ -760,6 +758,7 @@ fn gw_dispatch_priv(method const byte[:], full_path const byte[:], body const by
 	let path = gw_base_path(full_path);
 	let bin = gw_agent_bin();
 	if path == "/api/bootstrap" {
+		gw_refresh_net();
 		let cfg = gw_read_cfg();
 		out.append("{\"ok\":true,\"host\":"); jq(out, GW_HOST);
 		out.append(",\"ip\":"); jq(out, GW_IP);
@@ -962,6 +961,7 @@ fn gw_dispatch_priv(method const byte[:], full_path const byte[:], body const by
 		return;
 	}
 	if path == "/api/pair/qr" {
+		gw_refresh_net();
 		let rot = gw_qparam(full_path, "rotate") == "1";
 		if rot { GW_CODE = mpqc_ensure_code(true); }
 		let uri = mpqc_pair_uri(GW_IP, GW_PORT, GW_CODE, GW_FP, GW_HOST);
@@ -1174,6 +1174,7 @@ fn gw_handle_http(cfd i32, is_loopback bool) {
 	}
 	if method == "OPTIONS" { gw_http_reply(cfd, 200, "text/plain", ""); return; }
 	if path == "/api/health" {
+		gw_refresh_net();
 		var o byte[>..] = [];
 		o.append("{\"ok\":true,\"app\":\"amni-ai\",\"version\":\"1.0.0\",\"host\":"); jq(o, GW_HOST);
 		o.append(",\"ip\":"); jq(o, GW_IP);
