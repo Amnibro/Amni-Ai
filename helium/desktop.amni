@@ -86,6 +86,7 @@ fn origin_of(u const byte[:]) byte[>..] { let t = trim(u); let s = find(t, "://"
 fn chat_url_of(u const byte[:]) byte[>..] { let o = origin_of(u); if o.len == 0 { str("") } else { str(o, "/v1/chat/completions") } }
 fn active_base() byte[>..] { origin_of(if BACKEND == "ollama" { OLLAMA_URL } else if BACKEND == "api" { API_URL } else { HELIUM_URL }) }
 fn active_model() byte[..] { if BACKEND == "ollama" { OLLAMA_MODEL[..] } else if BACKEND == "api" { API_MODEL[..] } else if BACKEND == "helium" { HELIUM_MODEL[..] } else { "" } }
+fn helium_engine_label() byte[>..] { if contains(HELIUM_URL, ":8807") { str("Spark 4B Vulkan") } else if contains(HELIUM_URL, ":8797") { str("Bonsai 27B") } else { str("Muse 30B") } }
 fn sync_url() { URL = chat_url_of(active_base()); }
 fn refresh_key_flag() { var k byte[>..] = []; KEY_SAVED = sec_get(API_KEY_HANDLE, k) && k.len > 0; }
 fn cfg_val(v const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(v, d); if e.len == 0 { str(jstr(d, r)) } else { str(v) } }
@@ -229,7 +230,12 @@ fn index_files() { if FIDX_WS != WS && !busy(6) { var a = parts(WS); job(6, WS, 
 fn set_ws(p const byte[:]) {
 	WS = str(p); var r byte[>..][>..] = []; if p != home() { r.push(str(p)); } for x in RECENT { if x != p && r.len < 7 { r.push(copy(x)); } } RECENT = copy(r); FT.clear(); FT_DIR.clear(); FIDX.clear(); FIDX_WS.clear(); cfg_save(); snap_warm(); DIRTY = 3;
 }
-fn start_adam() { if !busy(7) { var a = parts(""); job(7, "", "systemctl --user start adam-helium.socket adam-gf17-haven-serve.service 2>&1", a); EP_ST = 0; } }
+fn start_adam() {
+	if busy(7) { return; }
+	var a = parts(EXE_DIR);
+	job(7, "", "systemctl --user start adam-helium.socket ami-helium.socket glimmer-helium.socket adam-gf17-haven-serve.service 2>/dev/null; if ! grep -qE '0100007F:(2267|225D|227A) 00000000:0000 0A' /proc/net/tcp 2>/dev/null; then B=$(command -v bonsai_serve || true); for p in \"$1/bonsai_serve\" \"$HOME/.local/lib/amni-ai-desktop/bonsai_serve\" \"$HOME/ai/Amni-Ai/helium/bonsai_serve\"; do [ -x \"$p\" ] && B=\"$p\" && break; done; M=\"\"; for g in \"$HOME/ai/models/adam-candidates/Spark-X2.6-4B-atex-mipmap-Q8_0.gguf\" \"$HOME/ai/models/Ternary-Bonsai-2-9B-Q2_0.gguf\" \"$HOME/.local/share/amni-ai/models/Ternary-Bonsai-2-9B-Q2_0.gguf\"; do [ -s \"$g\" ] && M=\"$g\" && break; done; if [ -n \"$B\" ] && [ -z \"$M\" ]; then mkdir -p \"$HOME/.local/share/amni-ai/models\"; M=\"$HOME/.local/share/amni-ai/models/Ternary-Bonsai-2-9B-Q2_0.gguf\"; curl -fL --retry 3 -C - -o \"$M.part\" https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf/resolve/main/Ternary-Bonsai-2-9B-Q2_0.gguf && mv -f \"$M.part\" \"$M\"; fi; [ -n \"$B\" ] && [ -s \"$M\" ] && setsid -f \"$B\" -m \"$M\" --alias Spark-Helium-Vulkan -c 12288 --port 8807 >/dev/null 2>&1; sleep 1; fi", a);
+	EP_ST = 0;
+}
 fn mini_base() byte[>..] { origin_of(getenv_or("AMNI_MINI_URL", "http://127.0.0.1:8828")) }
 fn mini_check() { MH = net::http_start("GET", str(mini_base(), "/health"), "Accept: application/json\r\n", ""); MH_ON = true; MH_T = clock(); }
 fn poll_mini() { if !MH_ON { return; } let r = net::http_pump(MH); if r == net::HTTP_PENDING && clock() - MH_T < 4.0 { return; } MH_ON = false; MH_ST = if r == net::HTTP_DONE && MH.status == 200 { 1 } else { 2 }; DIRTY = 3; }
@@ -303,8 +309,17 @@ fn open_terminal() {
 fn probe_path(i int) byte[>..] { if BACKEND == "ollama" { str("/api/tags") } else if BACKEND == "helium" { if i == 0 { str("/v1/models") } else if i == 1 { str("/props") } else { str("/health") } } else { str("/v1/models") } }
 fn probe_last() int { if BACKEND == "helium" { 2 } else { 0 } }
 fn auth_headers() byte[>..] { var hd = str("Accept: application/json\r\n"); if BACKEND == "api" { var k byte[>..] = []; if sec_get(API_KEY_HANDLE, k) && k.len > 0 { hd.append(str("Authorization: Bearer ", k, "\r\n")); } } hd }
+fn hex4(p int) byte[>..] { let h = "0123456789ABCDEF"; var o byte[>..] = []; o.push(h[(p >> 12) & 15]); o.push(h[(p >> 8) & 15]); o.push(h[(p >> 4) & 15]); o.push(h[p & 15]); o }
+fn local_listen(u const byte[:]) bool {
+	if !starts_with(u, "http://127.0.0.1:") && !starts_with(u, "http://localhost:") { return false; }
+	let c = find(u, ":", 7); if c < 0 { return false; }
+	var e = c + 1; while e < u.len && u[e] >= '0' && u[e] <= '9' { e++; }
+	let p, ok = parse_int(u[c + 1..e]); if !ok || p <= 0 || p > 70000 { return false; }
+	var raw byte[>..] = []; if !read_file("/proc/net/tcp", raw) { return false; }
+	let hx = hex4(p); contains(raw, str("0100007F:", hx, " 00000000:0000 0A")) || contains(raw, str("00000000:", hx, " 00000000:0000 0A"))
+}
 fn probe_start() { EP = net::http_start("GET", str(active_base(), probe_path(EP_PATH)), auth_headers(), ""); EP_ON = true; EP_T = clock(); }
-fn probe() { EP_N = 0; EP_PATH = 0; EP_ST = 0; let b = active_base(); if b.len == 0 { EP_ON = false; EP_ST = 2; EP_DONE_T = clock(); return; } probe_start(); }
+fn probe() { EP_N = 0; EP_PATH = 0; EP_ST = 0; let b = active_base(); if b.len == 0 { EP_ON = false; EP_ST = 2; EP_DONE_T = clock(); return; } if LIVE && BACKEND == "helium" && local_listen(b) { EP_ON = false; EP_ST = 1; EP_DONE_T = clock(); EP_MODEL = helium_engine_label(); return; } probe_start(); }
 fn tags_fetch() { if origin_of(OLLAMA_URL).len == 0 { TAGS_ON = false; TAGS_ST = 2; MODELS.clear(); return; } TAGS = net::http_start("GET", str(origin_of(OLLAMA_URL), "/api/tags"), "Accept: application/json\r\n", ""); TAGS_ON = true; TAGS_T = clock(); TAGS_ST = 0; }
 fn apply_backend() { sync_url(); refresh_key_flag(); probe(); if BACKEND == "ollama" { tags_fetch(); } if BACKEND == "helium" { hm_fetch(); } }
 fn pick_backend(b const byte[:]) { if BACKEND == b { return; } BACKEND = str(b); apply_backend(); cfg_save(); }
@@ -315,8 +330,9 @@ fn poll_tags() {
 	if TAGS_ST == 1 { var d = json::Doc{}; let root, e = json::parse(TAGS.body, d); if e.len != 0 { TAGS_ST = 2; return; } json::each(d, json::member(d, root, "models")) { m => let n = jstr(d, json::member(d, m, "name")); if n.len > 0 { MODELS.push(str(n)); } }; }
 }
 fn hm_fetch() {
-	if origin_of(HELIUM_URL).len == 0 { HM_ON = false; HM_ST = 2; HMODELS.clear(); return; }
-	HM = net::http_start("GET", str(origin_of(HELIUM_URL), "/v1/models"), "Accept: application/json\r\n", "");
+	let o = origin_of(HELIUM_URL); if o.len == 0 { HM_ON = false; HM_ST = 2; HMODELS.clear(); return; }
+	if LIVE && local_listen(o) { HM_ON = false; HM_ST = 1; HMODELS.clear(); return; }
+	HM = net::http_start("GET", str(o, "/v1/models"), "Accept: application/json\r\n", "");
 	HM_ON = true; HM_T = clock(); HM_ST = 0; HMODELS.clear();
 }
 fn poll_hm() {
@@ -902,13 +918,12 @@ fn b_user(i int, x f32, y f32, w f32, dr bool) f32 {
 	if hov(rr(x, y, w, lab + bh + 34.0)) { let ck = str("user", i); if ibtn(if copied(ck) { "check" } else { "copy" }, x + w - 30.0, by + bh + 3.0, 28.0, if copied(ck) { "Copied" } else { "Copy" }, false) { clip_put(ck, BL[i].text); } if ibtn("pencil", x + w - 62.0, by + bh + 3.0, 28.0, "Edit and resend", false) { ed_set(CE, BL[i].text); FOC = 1; } }
 	lab + bh + 36.0
 }
-fn helium_engine_label() byte[>..] { if contains(HELIUM_URL, ":8807") { str("Adam Spark Vulkan") } else if contains(HELIUM_URL, ":8797") { str("Adam Bonsai 27B") } else { str("Adam Glimmer") } }
 fn b_text(i int, x f32, y f32, w f32, dr bool) f32 {
 	if BL[i].lw != w { rich(BL[i], w); BL[i].lw = w; } let h = lines_h(BL[i].lines); if dr { draw_rich(BL[i], x, y, w, i, C_TEXT); }
 	if !final_at(i) { return h + 12.0; } if !dr { return h + 50.0; }
 	let fy = y + h + 8.0; var fx = x; let mini = BL[i].who == "mini"; let ck = str("ans", i); let last = BL.len - i < 4 || hov(rr(x - 10.0, y, w + 20.0, h + 50.0));
 	if BL[i].who.len > 0 { ico(if mini { "bolt" } else { "cpu" }, fx, fy + 6.0, 16.0, if mini { C_ACCENT } else { C_DIM }); fx += 22.0; let nm = if mini { str("Adam Mini") } else if BACKEND == "helium" { helium_engine_label() } else { str(active_model()) }; let t = str(nm, if BL[i].ms >= 0 { str(" \xc2\xb7 ", secs(BL[i].ms)) } else { str("") }, if mini && BL[i].src.len > 0 { str(" \xc2\xb7 ", BL[i].src) } else { str("") }); fx += tx(fx, fy, 28.0, t, F_SMALL, C_DIM) + 10.0; }
-	if last { if ibtn(if copied(ck) { "check" } else { "copy" }, fx, fy, 28.0, if copied(ck) { "Copied" } else { "Copy answer" }, false) { clip_put(ck, BL[i].text); } fx += 32.0; if !RUNNING { if ibtn("retry", fx, fy, 28.0, "Try again", false) { act(str("redo:", i, ":", if mini { "large" } else { "" })); } fx += 38.0; if mini && btn(fx, fy, btnw("Ask Glimmer"), 28.0, "Ask Glimmer", if BL[i].miss { 1 } else { 0 }) { act(str("redo:", i, ":large")); } } }
+	if last { if ibtn(if copied(ck) { "check" } else { "copy" }, fx, fy, 28.0, if copied(ck) { "Copied" } else { "Copy answer" }, false) { clip_put(ck, BL[i].text); } fx += 32.0; if !RUNNING { if ibtn("retry", fx, fy, 28.0, "Try again", false) { act(str("redo:", i, ":", if mini { "large" } else { "" })); } fx += 38.0; let askl = str("Ask ", helium_engine_label()); if mini && btn(fx, fy, btnw(askl), 28.0, askl, if BL[i].miss { 1 } else { 0 }) { act(str("redo:", i, ":large")); } } }
 	h + 50.0
 }
 fn more_row(i int, x f32, y f32, n int, mx int) { let r = rr(x + 8.0, y, 150.0, 24.0); let hv = hov(r); if tap(r, "Show all lines") { BL[i].full = !BL[i].full; } tx(x + 14.0, y, 24.0, if BL[i].full { str("Show less") } else { str("Show all ", n, " lines") }, F_SMSB, if hv { C_ASOFT } else { C_DIM }); }
@@ -1011,7 +1026,7 @@ fn transcript(x f32, y f32, w f32, h f32, cx f32, cw f32) {
 	if ph > 0.0 { draw_rich(PB, cx, yy, cw, -1, C_TEXT); yy += ph; } if loose { let _p = plan_card(cx, yy, cw, true); yy += plh; }
 	if run { spin(cx - 1.0, yy + 6.0, 18.0, C_ACCENT); var xx = cx + 25.0; xx += tx(xx, yy, 30.0, fit(doing(), F_BODY, cw - 200.0), F_BODY, C_SOFT) + 12.0; spine_reload(); tx(xx, yy, 30.0, str((clock() - T0) as int, "s", if SPJ_N > 0 { str(" \xc2\xb7 step ", SPJ_N, " of 22") } else { str("") }, " \xc2\xb7 Esc stops"), F_SMALL, C_DIM); yy += sh; }
 	if qh > 0.0 { let sw = min(tw(F_BODY, STEER) + 56.0, cw * 0.84); box(rr(cx + cw - sw, yy, sw, 36.0), 14.0, C_PANEL, C_BORDER2); ico("clock", cx + cw - sw + 14.0, yy + 10.0, 16.0, C_DIM); tx(cx + cw - sw + 38.0, yy, 36.0, fit(STEER, F_BODY, sw - 52.0), F_BODY, C_SOFT); yy += qh; }
-	if eon { let off = EP_ST == 2; box(rr(cx, yy, cw, 78.0), 11.0, C_PANEL, C_BORDER2); ico("warn", cx + 16.0, yy + 15.0, 20.0, C_ERR); tx(cx + 48.0, yy + 10.0, 28.0, if off { "Glimmer is not running" } else { "Something went wrong" }, F_SEMI, C_TEXT); tx(cx + 48.0, yy + 38.0, 24.0, fit(if off { str("Your message is saved. Start Adam, then try again.") } else { clean_label(ERR) }, F_SMALL, cw - 270.0), F_SMALL, C_DIM); if btn(cx + cw - 16.0 - btnw("Try again"), yy + 22.0, btnw("Try again"), 34.0, "Try again", if off { 0 } else { 1 }) { act(str("redo:", BL.len - 1, ":")); } if off && btn(cx + cw - 24.0 - btnw("Try again") - btnw("Start Adam"), yy + 22.0, btnw("Start Adam"), 34.0, "Start Adam", 1) { start_adam(); } }
+	if eon { let off = EP_ST == 2; box(rr(cx, yy, cw, 78.0), 11.0, C_PANEL, C_BORDER2); ico("warn", cx + 16.0, yy + 15.0, 20.0, C_ERR); tx(cx + 48.0, yy + 10.0, 28.0, if off { str(helium_engine_label(), " is not running") } else { str("Something went wrong") }, F_SEMI, C_TEXT); tx(cx + 48.0, yy + 38.0, 24.0, fit(if off { str("Your message is saved. Click Start Adam, then try again.") } else { clean_label(ERR) }, F_SMALL, cw - 270.0), F_SMALL, C_DIM); if btn(cx + cw - 16.0 - btnw("Try again"), yy + 22.0, btnw("Try again"), 34.0, "Try again", if off { 0 } else { 1 }) { act(str("redo:", BL.len - 1, ":")); } if off && btn(cx + cw - 24.0 - btnw("Try again") - btnw("Start Adam"), yy + 22.0, btnw("Start Adam"), 34.0, "Start Adam", 1) { start_adam(); } }
 	sel_mouse(r); let was = TSC; scroller(rr(x, y, w - 2.0, h), tot, TSC, 801); if TSC != was { FOLLOW = TSC >= mx - 2.0; DIRTY = 3; } unclip();
 	if !FOLLOW && mx - TSC > 200.0 { let b = rr(cx + cw * 0.5 - 17.0, y + h - 44.0, 34.0, 34.0); let hv = hov(b); if tap(b, "Jump to latest") { FOLLOW = true; } box(b, 17.0, if hv { C_HOV } else { C_PANEL2 }, C_BORDER2); ico("down", b.x + 8.0, b.y + 9.0, 18.0, C_TEXT); COVN.push(b); }
 }
@@ -1022,7 +1037,7 @@ fn mi(t const byte[:], s const byte[:], ic const byte[:], a const byte[:], on bo
 fn menu_items(k int, o Mi[>..]&) {
 	o.clear();
 	if k == 1 { o.push(mi("Build", "Edits files and asks before risky commands", "hammer", "mode:build", D_MODE == "build")); o.push(mi("Plan first", "Drafts a plan for you to approve", "map", "mode:plan", D_MODE == "plan")); o.push(mi("Ask", "Reads and answers without changing anything", "chat", "mode:ask", D_MODE == "ask")); o.push(mi("Auto", "Runs commands without stopping to ask", "fast", "mode:auto", D_MODE == "auto")); }
-	if k == 2 { let h = BACKEND == "helium"; o.push(mi("Adam", "Picks Mini or Glimmer for each message", "spark", "brain:auto", h && D_BRAIN == "auto")); o.push(mi("Adam Mini", "Instant math, units and facts, then Glimmer", "bolt", "brain:mini", h && D_BRAIN == "mini")); o.push(mi("Adam Glimmer", "Coding, files and tools", "cpu", "brain:large", h && D_BRAIN == "large")); if !h { o.push(mi(model_name(), str("Running on ", backend_name()), "globe", "none", true)); } o.push(mi("Other models", "Ollama or any API", "gear", "settings:4", false)); }
+	if k == 2 { let h = BACKEND == "helium"; let sp = contains(HELIUM_URL, ":8807"); let bn = contains(HELIUM_URL, ":8797"); let gl = contains(HELIUM_URL, ":8826"); o.push(mi("Adam", "Auto-routes instant lookups + Native Helium Vulkan coding", "spark", "engine:auto", h && D_BRAIN == "auto")); o.push(mi("Spark 4B Vulkan", "Fast local coding & Merc-ATEX (4 GB VRAM)", "cpu", "engine:spark", h && D_BRAIN == "large" && sp)); o.push(mi("Bonsai 27B", "Deep multi-file engineering (9 GB VRAM)", "cpu", "engine:bonsai", h && D_BRAIN == "large" && bn)); o.push(mi("Muse 30B", "Large architecture & reasoning", "cpu", "engine:glimmer", h && D_BRAIN == "large" && gl)); o.push(mi("Adam Mini", "Instant math, units and quick facts", "bolt", "brain:mini", h && D_BRAIN == "mini")); if !h { o.push(mi(model_name(), str("Running on ", backend_name()), "globe", "none", true)); } o.push(mi("Other models", "Ollama or API key", "gear", "settings:4", false)); }
 	if k == 3 { for p in RECENT { o.push(mi(base_name(p), tilde(p), "folder", str("ws:", p), p == WS)); } if WS == home() || RECENT.len == 0 { o.push(mi("Home folder", "Chat without a project", "folder", str("ws:", home()), WS == home())); } o.push(mi("Choose another folder", "", "plus", "folder", false)); }
 }
 fn open_menu(k int, r ui::Rect) { MENU = k; MR = r; MSC = 0.0; MSEL = 0; var o Mi[>..] = []; menu_items(k, o); for i in 0..o.len { if o[i].on { MSEL = i; } } DIRTY = 3; }
@@ -1078,7 +1093,7 @@ fn composer(cx f32, cy f32, cw f32, ch f32) {
 	if run && !full { if tap(b, "Stop") { stop_turn(); } box(b, 17.0, if hv { C_TEXT } else { C_SOFT }, -1); ico("stop", b.x + 7.0, b.y + 7.0, 20.0, C_BG); tip(b, "Stop (Esc)"); } else { if tap(b, "Send") && full { act("send"); } box(b, 17.0, if full { if hv { C_ASOFT } else { C_ACCENT } } else { C_PANEL2 }, -1); ico("up", b.x + 8.0, b.y + 8.0, 18.0, if full { C_INK } else { C_DIM }); if full { tip(b, if run { "Steer (Enter)" } else { "Send (Enter)" }); } }
 	popup(cx, cy, cw);
 }
-fn status_line() int, byte[>..] { if BACKEND == "helium" && D_BRAIN == "mini" { return if MH_ST == 2 { 2 } else if MH_ST == 0 { 0 } else { 1 }, str(if MH_ST == 2 { "Adam Mini is offline" } else { "Adam Mini is ready" }); } let nm = if BACKEND == "helium" { str("Adam") } else { backend_name() }; if busy(7) || EP_ST == 0 { return 0, if BACKEND == "helium" { str("Waking Glimmer") } else { str("Connecting to ", nm) }; } if EP_ST == 1 { return 1, str(nm, " is ready"); } return 2, str(nm, " is offline"); }
+fn status_line() int, byte[>..] { if BACKEND == "helium" && D_BRAIN == "mini" { return if MH_ST == 2 { 2 } else if MH_ST == 0 { 0 } else { 1 }, str(if MH_ST == 2 { "Adam Mini is offline" } else { "Adam Mini is ready" }); } let nm = if BACKEND == "helium" { helium_engine_label() } else { backend_name() }; if busy(7) || EP_ST == 0 { return 0, if BACKEND == "helium" { str("Waking ", nm) } else { str("Connecting to ", nm) }; } if EP_ST == 1 { return 1, str(nm, " is ready"); } return 2, str(nm, " is offline"); }
 fn dot(x f32, y f32, st int) { if st == 0 { spin(x - 4.0, y - 4.0, 16.0, C_ACCENT); } else { ui::fill_circle(G, rr(x, y, 8.0, 8.0), col(if st == 1 { C_ADD } else { C_ERR })); } }
 fn hero(x f32, w f32, cx f32, cw f32, ch f32) {
 	let st, sl = status_line(); let nof = WS == home(); let tot = 52.0 + 18.0 + 38.0 + 8.0 + 24.0 + 26.0 + ch + 22.0 + 3.0 * 44.0; var y = max((HF - tot) * 0.45, 60.0); let mid = x + w * 0.5;
@@ -1186,6 +1201,7 @@ fn run_acts() { while ACTS.len > 0 { let q = copy(ACTS); ACTS.clear(); for a in 
 fn run_act(a const byte[:]) {
 	DIRTY = 3; let c = find(a, ":", 0); let op = if c > 0 { str(a[..c]) } else { str(a) }; let v = if c > 0 { str(a[c + 1..]) } else { str("") };
 	if op == "new" { new_chat(); } else if op == "palette" { PAL = !PAL; ed_set(QE, ""); PSEL = 0; PLSC = 0.0; FOC = if PAL { 2 } else { 1 }; } else if op == "folder" { pick_folder(); } else if op == "ws" { set_ws(v); FOC = 1; } else if op == "mode" { D_MODE = copy(v); cfg_save(); FOC = 1; } else if op == "open" { open_session(v); }
+	else if op == "engine" { BACKEND = str("helium"); HELIUM_URL = str(if v == "bonsai" { "http://127.0.0.1:8797/v1/chat/completions" } else if v == "glimmer" { "http://127.0.0.1:8826/v1/chat/completions" } else { "http://127.0.0.1:8807/v1/chat/completions" }); D_BRAIN = str(if v == "auto" { "auto" } else { "large" }); apply_backend(); cfg_save(); FOC = 1; }
 	else if op == "brain" { if BACKEND != "helium" { BACKEND = str("helium"); apply_backend(); } D_BRAIN = copy(v); cfg_save(); if want_large() && EP_ST != 1 && !EP_ON { probe(); } FOC = 1; } else if op == "panel" { open_panel(num_of(v)); } else if op == "stop" { stop_turn(); } else if op == "archive" { let id = if v.len > 0 { copy(v) } else { copy(SID) }; if id.len > 0 { archive(id, false); } } else if op == "unarchive" { archive(v, true); open_session(v); TOAST_T = -99.0; }
 	else if op == "go" { open_link(v); } else if op == "send" { send(); } else if op == "plandec" { plan_decide_ui(v); } else if op == "redo" { let p = split(v, 0x3a as! byte); redo(num_of(p[0]), p[1]); } else if op == "decide" { let p = split(v, 0x3a as! byte); decide(num_of(p[1]), p[0]); }
 	else if op == "copylast" { var i = BL.len - 1; while i >= 0 && BL[i].kind != 1 { i--; } if i >= 0 { clip_put("", BL[i].text); toast("Answer copied", "", ""); } } else if op == "settings" { SEC = num_of(v); SHEET = true; SHSC = 0.0; sheet_load(); } else if op == "exttui" { open_terminal(); } else if op == "link" { run_command(str("setsid -f xdg-open ", desk_shq(remote_url(v)), " >/dev/null 2>&1")); }
@@ -1219,9 +1235,9 @@ fn sheet() {
 	let t = split("spark:Model|hammer:Behavior|pencil:Instructions|eye:Appearance|gear:Advanced|steps:Shortcuts", '|'); for i in 0..t.len { let p = split(t[i], ':'); let q = rr(x + 10.0, y + 56.0 + i as f32 * 38.0, nw - 20.0, 36.0); let hv = hov(q); if tap(q, str("section ", p[1])) { SEC = i; SHSC = 0.0; FOC = if i == 2 { 17 } else { 0 }; } if SEC == i || hv { box(q, 8.0, if SEC == i { C_PANEL2 } else { C_HOV }, -1); } ico(p[0], q.x + 9.0, q.y + 10.0, 17.0, if SEC == i { C_ASOFT } else { C_SOFT }); if nw > 100.0 { tx(q.x + 36.0, q.y, 36.0, p[1], F_BODY, if SEC == i { C_TEXT } else { C_SOFT }); } }
 	if ibtn("x", x + w - 44.0, y + 12.0, 32.0, "Close (Esc)", false) { sheet_close(); return; } let ix = x + nw + 26.0; let iw = w - nw - 52.0; tx(ix, y + 12.0, 34.0, split(t[SEC], ':')[1], F_H, C_TEXT); let area = rr(x + nw + 1.0, y + 56.0, w - nw - 2.0, h - 58.0); clip(area); var yy = area.y + 8.0 - SHSC; let y0 = yy;
 	if SEC == 0 {
-		var o Mi[>..] = []; menu_items(2, o); for i in 0..3 { if radio(ix, yy, iw, o[i]) { let a = copy(o[i].a); act(a); } yy += 66.0; } yy += 14.0; tx(ix, yy, 26.0, "On this computer", F_SMSB, C_SOFT); yy += 32.0;
-		dot(ix + 4.0, yy + 8.0, if MH_ST == 0 { 0 } else { MH_ST }); tx(ix + 26.0, yy, 24.0, "Adam Mini", F_BODY, C_TEXT); tr(ix + iw, yy, 24.0, if MH_ST == 1 { "Ready" } else if MH_ST == 2 { "Offline" } else { "Checking" }, F_SMALL, C_DIM); yy += 32.0; let es = if BACKEND == "helium" { EP_ST } else { 1 }; dot(ix + 4.0, yy + 8.0, es); tx(ix + 26.0, yy, 24.0, "Adam Glimmer", F_BODY, C_TEXT); tr(ix + iw, yy, 24.0, if BACKEND != "helium" { "Not in use" } else if EP_ST == 1 { "Ready" } else if EP_ST == 2 { "Offline" } else { "Waking up" }, F_SMALL, C_DIM); yy += 34.0;
-		if (EP_ST == 2 && BACKEND == "helium") || MH_ST == 2 { if btn(ix, yy, btnw("Start Adam"), 34.0, "Start Adam", 1) { start_adam(); } yy += 44.0; } yy += para(ix, yy, iw, "Glimmer sleeps after two quiet minutes to free your graphics card. It wakes by itself when you type.") + 14.0;
+		var o Mi[>..] = []; menu_items(2, o); for i in 0..5 { if radio(ix, yy, iw, o[i]) { let a = copy(o[i].a); act(a); } yy += 66.0; } yy += 14.0; tx(ix, yy, 26.0, "On this computer", F_SMSB, C_SOFT); yy += 32.0;
+		dot(ix + 4.0, yy + 8.0, if MH_ST == 0 { 0 } else { MH_ST }); tx(ix + 26.0, yy, 24.0, "Adam Mini", F_BODY, C_TEXT); tr(ix + iw, yy, 24.0, if MH_ST == 1 { "Ready" } else if MH_ST == 2 { "Offline" } else { "Checking" }, F_SMALL, C_DIM); yy += 32.0; let es = if BACKEND == "helium" { EP_ST } else { 1 }; dot(ix + 4.0, yy + 8.0, es); tx(ix + 26.0, yy, 24.0, helium_engine_label(), F_BODY, C_TEXT); tr(ix + iw, yy, 24.0, if BACKEND != "helium" { "Not in use" } else if EP_ST == 1 { "Ready" } else if EP_ST == 2 { "Offline" } else { "Waking up" }, F_SMALL, C_DIM); yy += 34.0;
+		if (EP_ST == 2 && BACKEND == "helium") || MH_ST == 2 { if btn(ix, yy, btnw("Start Adam"), 34.0, "Start Adam", 1) { start_adam(); } yy += 44.0; } yy += para(ix, yy, iw, "Models sleep automatically when idle so your graphics card stays at 0 MB VRAM, and wake on demand when you send a message.") + 14.0;
 	}
 	if SEC == 1 {
 		var o Mi[>..] = []; menu_items(1, o); for i in 0..o.len { if radio(ix, yy, iw, o[i]) { let a = copy(o[i].a); act(a); } yy += 66.0; } yy += 14.0; tx(ix, yy, 24.0, "Step by step thinking", F_SEMI, C_TEXT); yy += 26.0; yy += para(ix, yy, iw, if THINK == "auto" { "Adam works through 22 thinking steps on tasks and answers short questions right away." } else if THINK == "drive" { "Adam works through 22 thinking steps on every message." } else if THINK == "pin" { "Adam keeps the 22 steps in view and moves faster." } else { "Adam answers without written thinking steps." }) + 10.0; let h1 = segc(ix, yy, "auto:Smart|drive:Always|pin:Light|off:Off", THINK); if h1.len > 0 { THINK = copy(h1); cfg_save(); } yy += 58.0;
