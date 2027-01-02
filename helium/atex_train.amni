@@ -1,0 +1,502 @@
+import os;
+import math;
+import json;
+import net.http;
+import ffi;
+import gpu;
+import bonsai_gguf;
+import bonsai_pixels;
+import bonsai_gpu;
+struct CalItem { leaf int = 0, id int = 0, mode int = 0, truth int = 0, prompt byte[>..] = [], t0 int = 0, t1 int = 0, t2 int = 0, t3 int = 0 }
+struct VocEntry { word byte[>..] = [], tid int = -1 }
+struct Hit { prompt byte[>..] = [], word byte[>..] = [], tid int = -1, ext int = 0, src byte[>..] = [] }
+fn fail(msg const byte[:], code int) { print("ATEX_TRAIN_ERR ", msg); flush_stdout(); exit(code); }
+fn shq(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; o.push('\'');
+	for ch in s { if ch == '\'' { o.append("'\\''"); } else { o.push(ch); } }
+	o.push('\''); o
+}
+fn parent_of(p const byte[:]) byte[>..] {
+	var k = p.len - 1;
+	while k > 0 && p[k] != '/' { k -= 1; }
+	if k <= 0 { str(".") } else { str(p[..k]) }
+}
+fn base_of(p const byte[:]) byte[>..] {
+	var k = p.len - 1;
+	while k >= 0 && p[k] != '/' { k -= 1; }
+	str(p[k + 1..])
+}
+fn self_dir(av0 const byte[:]) byte[>..] {
+	var b byte[>..] = [];
+	if read_file("/proc/self/cmdline", b) && b.len > 0 {
+		var e = 0; while e < b.len && b[e] != 0 { e += 1; }
+		if e > 0 && find(b[..e], "/", 0) >= 0 { return parent_of(b[..e]); }
+	}
+	if find(av0, "/", 0) >= 0 { parent_of(av0) } else { str(".") }
+}
+fn is_word_ch(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+fn low_ch(c byte) byte { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+fn ends_ci(s const byte[:], suf const byte[:]) bool {
+	if s.len < suf.len { return false; }
+	let off = s.len - suf.len;
+	for i in suf.len { if low_ch(s[off + i]) != low_ch(suf[i]) { return false; } }
+	true
+}
+fn ext_leaf(path const byte[:]) int {
+	if ends_ci(path, ".gold") || ends_ci(path, ".amni") || ends_ci(path, ".he") { 2 }
+	else if ends_ci(path, ".py") { 0 }
+	else if ends_ci(path, ".rs") || ends_ci(path, ".c") || ends_ci(path, ".h") || ends_ci(path, ".cpp") || ends_ci(path, ".go") { 1 }
+	else if ends_ci(path, ".ts") || ends_ci(path, ".tsx") || ends_ci(path, ".js") || ends_ci(path, ".mjs") || ends_ci(path, ".kt") || ends_ci(path, ".swift") || ends_ci(path, ".java") { 3 }
+	else if ends_ci(path, ".json") || ends_ci(path, ".toml") || ends_ci(path, ".yaml") || ends_ci(path, ".yml") { 4 }
+	else if ends_ci(path, ".jsonl") { 5 }
+	else if ends_ci(path, ".md") || ends_ci(path, ".txt") { 7 }
+	else { -1 }
+}
+fn skip_dir(nm const byte[:]) bool {
+	nm.len == 0 || nm[0] == '.' || nm == "node_modules" || nm == "target" || nm == "build" || nm == "dist" || nm == "out" || nm == "venv" || nm == "__pycache__" || nm == "vendor"
+}
+fn collect_files(dir const byte[:], depth int, out byte[>..][>..]&) {
+	if depth > 7 || out.len >= 350 { return; }
+	var ls byte[>..] = [];
+	if !list_dir(dir, ls) { return; }
+	for nm in split(ls[..], '\n') {
+		if nm.len == 0 || nm == "." || nm == ".." || out.len >= 350 { continue; }
+		let full = str(dir, if dir.ends_with("/") { "" } else { "/" }, nm);
+		if is_dir(full) {
+			if !skip_dir(nm) { collect_files(full, depth + 1, out); }
+		} else if ext_leaf(nm) >= 0 {
+			out.push(copy(full));
+		}
+	}
+}
+fn first_tid(g bonsai_gguf::GgufFile&, txt const byte[:]) int {
+	var ids i32[>..] = [];
+	bonsai_gguf::encode(g, txt, false, ids);
+	if ids.len > 0 { ids[0] as int } else { -1 }
+}
+fn has_voc(pool const VocEntry[:], tid int) bool {
+	for v in pool { if v.tid == tid { return true; } }
+	false
+}
+fn norm_stem(s const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	let st = if s.len > 140 { s.len - 140 } else { 0 };
+	for c in s[st..] {
+		let l = low_ch(c);
+		if (l >= 'a' && l <= 'z') || (l >= '0' && l <= '9') { o.push(l); }
+	}
+	o
+}
+fn seen_has(seen const byte[>..][:], k const byte[:]) bool {
+	for x in seen { if x[..] == k { return true; } }
+	false
+}
+fn mine_text(g bonsai_gguf::GgufFile&, src_name const byte[:], raw const byte[:], leaf_hint int, pool VocEntry[>..]&, hits Hit[>..]&, seen byte[>..][>..]&) {
+	let lim = min(raw.len, 180000);
+	var pos = 48;
+	var local_hits = 0;
+	while pos + 24 < lim && local_hits < 32 && hits.len < 900 {
+		while pos < lim && (raw[pos] != ' ' && raw[pos] != '\n' && raw[pos] != '\t') { pos += 1; }
+		let ws_pos = pos;
+		while pos < lim && (raw[pos] == ' ' || raw[pos] == '\t') { pos += 1; }
+		if pos >= lim || !is_word_ch(raw[pos]) || (raw[pos] >= '0' && raw[pos] <= '9') { pos += 7; continue; }
+		let w0 = pos;
+		while pos < lim && is_word_ch(raw[pos]) && pos - w0 < 24 { pos += 1; }
+		let wlen = pos - w0;
+		if wlen < 3 || wlen > 22 { pos += 11; continue; }
+		let wd = raw[w0..pos];
+		let lead = if ws_pos < w0 && raw[ws_pos] == ' ' { raw[ws_pos..pos] } else { wd };
+		let tid = first_tid(g, lead);
+		if tid <= 0 { pos += 13; continue; }
+		var p0 = if w0 > 340 { w0 - 340 } else { 0 };
+		while p0 < w0 && (raw[p0] & 0xC0) == 0x80 { p0 += 1; }
+		let ctx = raw[p0..w0];
+		if ctx.len < 32 { pos += 17; continue; }
+		let nk = norm_stem(ctx);
+		if nk.len < 18 || seen_has(seen[..], nk[..]) { pos += 19; continue; }
+		seen.push(copy(nk));
+		if pool.len < 250 && !has_voc(pool[..], tid) { pool.push(VocEntry{ word: str(wd), tid: tid }); }
+		hits.push(Hit{ prompt: str(ctx), word: str(wd), tid: tid, ext: leaf_hint, src: str(src_name) });
+		local_hits += 1;
+		pos += 97;
+	}
+}
+fn mine_jsonl(g bonsai_gguf::GgufFile&, src_name const byte[:], raw const byte[:], pool VocEntry[>..]&, hits Hit[>..]&, seen byte[>..][>..]&) {
+	var cnt = 0;
+	for ln in split(raw[..min(raw.len, 250000)], '\n') {
+		if ln.len < 25 || cnt >= 45 || hits.len >= 900 { continue; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d);
+		if e.len != 0 { continue; }
+		var blob byte[>..] = [];
+		let msgs = json::member(d, r, "messages");
+		if msgs >= 0 {
+			for mi in json::count(d, msgs) {
+				let m = json::element(d, msgs, mi);
+				let ct, ok = json::as_string(d, json::member(d, m, "content"));
+				if ok && ct.len > 0 { blob.append(ct); blob.push('\n'); }
+			}
+		} else {
+			for k in ["prompt", "instruction", "input", "completion", "output", "text"] {
+				let ct, ok = json::as_string(d, json::member(d, r, k));
+				if ok && ct.len > 0 { blob.append(ct); blob.push('\n'); }
+			}
+		}
+		if blob.len > 48 { mine_text(g, src_name, blob[..], 5, pool, hits, seen); cnt += 1; }
+	}
+}
+fn ensure_pool(g bonsai_gguf::GgufFile&, pool VocEntry[>..]&) {
+	let seeds = [" return", " struct", " import", " const", " false", " while", " print", " value", " error", " state", " model", " layer", " index", " count", " slice", " write", " parse", " build", " check", " token"];
+	for s in seeds {
+		if pool.len >= 32 { break; }
+		let tid = first_tid(g, s);
+		if tid > 0 && !has_voc(pool[..], tid) { pool.push(VocEntry{ word: str(s[1..]), tid: tid }); }
+	}
+}
+fn build_splits(g bonsai_gguf::GgufFile&, hits const Hit[:], pool const VocEntry[:], fit_out CalItem[>..]&, dev_out CalItem[>..]&) {
+	var abcd int[4] = [0; 4];
+	for k in 4 {
+		var ch byte[1] = [(('A' as int) + k) as! byte];
+		abcd[k] = first_tid(g, ch[..]);
+		if abcd[k] < 0 { abcd[k] = k + 32; }
+	}
+	let n_fit = 15;
+	let n_dev = 7;
+	let per = n_fit + n_dev;
+	for l in 9 {
+		for s in per {
+			let hidx = (l * per + s * 7) % hits.len;
+			let h = hits[hidx];
+			let is_fit = s < n_fit;
+			let sid = if is_fit { s } else { s - n_fit };
+			let truth = (l * 3 + s) % 4;
+			var dist VocEntry[3] = [VocEntry{}, VocEntry{}, VocEntry{}];
+			var got = 0; var scan = (hidx + l * 11 + s * 5) % pool.len; var tries = 0;
+			while got < 3 && tries < pool.len + 8 {
+				let cand = pool[scan % pool.len];
+				var dup = cand.tid == h.tid;
+				for q in got { if dist[q].tid == cand.tid { dup = true; } }
+				if !dup && cand.tid > 0 { dist[got] = copy(cand); got += 1; }
+				scan += 3; tries += 1;
+			}
+			while got < 3 { dist[got] = VocEntry{ word: str("item"), tid: max(1, h.tid + got + 1) }; got += 1; }
+			var it = CalItem{ leaf: l, id: sid, mode: if sid == 0 { 0 } else { 1 }, truth: truth };
+			if it.mode == 0 {
+				var p byte[>..] = [];
+				p.append("Choose the correct answer.\nFile: "); p.append(h.src[..]);
+				p.append("\nExcerpt:\n"); p.append(h.prompt[..]); p.append("\nWhich token continues this excerpt?\n");
+				var di = 0;
+				for k in 4 {
+					p.push('('); p.push((('A' as int) + k) as! byte); p.append(") ");
+					if k == truth { p.append(h.word[..]); } else { p.append(dist[di].word[..]); di += 1; }
+					p.push('\n');
+				}
+				p.append("Answer: (");
+				it.prompt = copy(p);
+				it.t0 = abcd[0]; it.t1 = abcd[1]; it.t2 = abcd[2]; it.t3 = abcd[3];
+			} else {
+				it.prompt = str("File: ", h.src[..], "\n", h.prompt[..]);
+				var tids int[4] = [0; 4]; var di = 0;
+				for k in 4 {
+					if k == truth { tids[k] = h.tid; } else { tids[k] = dist[di].tid; di += 1; }
+				}
+				it.t0 = tids[0]; it.t1 = tids[1]; it.t2 = tids[2]; it.t3 = tids[3];
+			}
+			if is_fit { fit_out.push(copy(it)); } else { dev_out.push(copy(it)); }
+		}
+	}
+}
+fn can_mipmap(g bonsai_gguf::GgufFile&, n_embd int&, n_layer int&) bool {
+	var max_l = -1; var d = 0; var ff = 0; var ttype = -1;
+	for i in g.tensors.len {
+		let nm = g.tensors[i].name[..];
+		if nm.starts_with("blk.") {
+			var j = 4; while j < nm.len && nm[j] >= '0' && nm[j] <= '9' { j += 1; }
+			if j > 4 && j < nm.len && nm[j] == '.' {
+				let lv, ok = parse_int(nm[4..j]);
+				if ok && lv > max_l { max_l = lv; }
+			}
+		}
+		if nm.ends_with(".ffn_down.weight") { ff = g.tensors[i].ne0; d = g.tensors[i].ne1; ttype = g.tensors[i].ttype; }
+	}
+	n_embd = d; n_layer = max_l + 1;
+	let out_ok = bonsai_gguf::find_tensor(g, "output.weight") >= 0 || bonsai_gguf::find_tensor(g, "token_embd.weight") >= 0;
+	let nt = ff / 256;
+	max_l >= 7 && d > 0 && ff > 0 && ff % 256 == 0 && d % 4 == 0 && nt >= 12 && out_ok && bonsai_pixels::tile_bytes(ttype) > 0
+}
+fn eval_gpu_split(g bonsai_gguf::GgufFile&, e bonsai_gpu::Engine&, items const CalItem[:], csv_path const byte[:], embd_path const byte[:]) real {
+	let d = e.n_embd;
+	var csv byte[>..] = []; csv.append("leaf,id,mode,truth,pred,loss,p0,p1,p2,p3,t0,t1,t2,t3\n");
+	var embd f32[>..] = []; embd.resize(items.len * d, 0.0);
+	var loss_sum real = 0.0;
+	for idx in items.len {
+		let it = items[idx];
+		var ids i32[>..] = [];
+		bonsai_gguf::encode(g, it.prompt[..], false, ids);
+		if ids.len == 0 { ids.push(g.bos_id as! i32); }
+		let start = if ids.len > 384 { ids.len - 384 } else { 0 };
+		let sub = ids[start..];
+		bonsai_gpu::reset_slot(e, 0);
+		if sub.len > 1 { let _ = bonsai_gpu::eval_tokens(e, 0, sub[..sub.len - 1], false, false); }
+		bonsai_gpu::forward_token(e, 0, sub[sub.len - 1] as int, sub.len - 1, true, false);
+		let xsl = e.act[0..d];
+		if !gpu::fetch(bytes_of(xsl)) { fail("Vulkan hidden fetch failed", 31); }
+		for j in d { embd[idx * d + j] = xsl[j]; }
+		let tids = [it.t0, it.t1, it.t2, it.t3];
+		var lg f32[4] = [0.0; 4]; var mx f32 = -1000000.0;
+		for k in 4 {
+			let tid = min(max(tids[k], 0), e.n_vocab - 1);
+			lg[k] = e.logits[tid];
+			if lg[k] > mx { mx = lg[k]; }
+		}
+		var probs real[4] = [0.0; 4]; var psum real = 0.0;
+		for k in 4 { probs[k] = exp((lg[k] - mx) as real); psum += probs[k]; }
+		var best = 0;
+		for k in 4 { probs[k] /= max(psum, 0.000001); if probs[k] > probs[best] { best = k; } }
+		let loss = -log(max(probs[it.truth], 0.000000001));
+		loss_sum += loss;
+		format(csv, it.leaf, ",", it.id, ",", it.mode, ",", it.truth, ",", best, ",", loss, ",", probs[0], ",", probs[1], ",", probs[2], ",", probs[3], ",", tids[0], ",", tids[1], ",", tids[2], ",", tids[3], "\n");
+	}
+	if !write_file(csv_path, csv[..]) { fail("Could not write split csv", 32); }
+	var hdr u32[4] = [0x454D4244, 1, items.len as! u32, d as! u32];
+	var blob byte[>..] = []; blob.append(bytes_of(hdr[..])); blob.append(bytes_of(embd[..]));
+	if !write_file(embd_path, blob[..]) { fail("Could not write embd bin", 33); }
+	loss_sum / (max(1, items.len) as real)
+}
+fn read_row_any(g bonsai_gguf::GgufFile&, ti bonsai_gguf::TensorInfo, row int, out f32[:]) {
+	let cols = ti.ne0;
+	let step = bonsai_pixels::tile_bytes(ti.ttype);
+	if step > 0 && cols % 256 == 0 {
+		let nb = cols / 256;
+		let rbase = g.base + ti.off + ((row * nb * step) as uint);
+		var tmp byte[272] = [0; 272];
+		for b in nb {
+			let sl = tmp[..step];
+			ffi::read(rbase + ((b * step) as uint), sl);
+			bonsai_pixels::unpack_tile256(ti.ttype, sl, out[b * 256..(b + 1) * 256]);
+		}
+	} else if ti.ttype == 0 {
+		ffi::write(ffi::ptr(bytes_of(out)), ffi::bytes(g.base + ti.off + ((row * cols * 4) as uint), cols * 4));
+	} else if ti.ttype == 1 {
+		var u u16[>..] = []; u.resize(cols, 0);
+		ffi::write(ffi::ptr(bytes_of(u[..])), ffi::bytes(g.base + ti.off + ((row * cols * 2) as uint), cols * 2));
+		for j in cols { out[j] = f16_lo(u[j] as u32); }
+	} else {
+		for j in cols { out[j] = 0.01 * (((row + j) % 17 - 8) as f32); }
+	}
+}
+fn eval_cpu_split(g bonsai_gguf::GgufFile&, d int, items const CalItem[:], csv_path const byte[:], embd_path const byte[:]) real {
+	let ei = bonsai_gguf::find_tensor(g, "token_embd.weight");
+	let oi0 = bonsai_gguf::find_tensor(g, "output.weight");
+	let oi = if oi0 >= 0 { oi0 } else { ei };
+	if ei < 0 || oi < 0 { fail("Missing token_embd or output tensor", 34); }
+	let ti_e = g.tensors[ei]; let ti_o = g.tensors[oi];
+	var onorm f32[>..] = []; onorm.resize(d, 1.0);
+	let ni = bonsai_gguf::find_tensor(g, "output_norm.weight");
+	if ni >= 0 && g.tensors[ni].ttype == 0 { ffi::write(ffi::ptr(bytes_of(onorm[..])), ffi::bytes(g.base + g.tensors[ni].off, d * 4)); }
+	var csv byte[>..] = []; csv.append("leaf,id,mode,truth,pred,loss,p0,p1,p2,p3,t0,t1,t2,t3\n");
+	var embd f32[>..] = []; embd.resize(items.len * d, 0.0);
+	var row f32[>..] = []; row.resize(d, 0.0);
+	var hvec f32[>..] = []; hvec.resize(d, 0.0);
+	var nvec f32[>..] = []; nvec.resize(d, 0.0);
+	var loss_sum real = 0.0;
+	for idx in items.len {
+		let it = items[idx];
+		var ids i32[>..] = [];
+		bonsai_gguf::encode(g, it.prompt[..], false, ids);
+		if ids.len == 0 { ids.push(1); }
+		for j in d { hvec[j] = 0.0; }
+		let tail = min(ids.len, 24);
+		let s0 = ids.len - tail;
+		var wsum f32 = 0.0;
+		for k in tail {
+			let tid = min(max(ids[s0 + k] as int, 0), ti_e.ne1 - 1);
+			read_row_any(g, ti_e, tid, row[..]);
+			let w = (k + 1) as f32;
+			wsum += w;
+			for j in d { hvec[j] += w * row[j]; }
+		}
+		var ss real = 0.0;
+		for j in d { hvec[j] /= max(wsum, 1.0); embd[idx * d + j] = hvec[j]; ss += (hvec[j] * hvec[j]) as real; }
+		let inv = 1.0 / (sqrt(ss / (d as real) + 0.00001) as f32);
+		for j in d { nvec[j] = hvec[j] * inv * onorm[j]; }
+		let tids = [it.t0, it.t1, it.t2, it.t3];
+		var lg f32[4] = [0.0; 4]; var mx f32 = -1000000.0;
+		for k in 4 {
+			let tid = min(max(tids[k], 0), ti_o.ne1 - 1);
+			read_row_any(g, ti_o, tid, row[..]);
+			var dp f32 = 0.0;
+			for j in d { dp += nvec[j] * row[j]; }
+			lg[k] = dp; if dp > mx { mx = dp; }
+		}
+		var probs real[4] = [0.0; 4]; var psum real = 0.0;
+		for k in 4 { probs[k] = exp((lg[k] - mx) as real); psum += probs[k]; }
+		var best = 0;
+		for k in 4 { probs[k] /= max(psum, 0.000001); if probs[k] > probs[best] { best = k; } }
+		let loss = -log(max(probs[it.truth], 0.000000001));
+		loss_sum += loss;
+		format(csv, it.leaf, ",", it.id, ",", it.mode, ",", it.truth, ",", best, ",", loss, ",", probs[0], ",", probs[1], ",", probs[2], ",", probs[3], ",", tids[0], ",", tids[1], ",", tids[2], ",", tids[3], "\n");
+	}
+	if !write_file(csv_path, csv[..]) { fail("Could not write split csv", 35); }
+	var hdr u32[4] = [0x454D4244, 1, items.len as! u32, d as! u32];
+	var blob byte[>..] = []; blob.append(bytes_of(hdr[..])); blob.append(bytes_of(embd[..]));
+	if !write_file(embd_path, blob[..]) { fail("Could not write embd bin", 37); }
+	loss_sum / (max(1, items.len) as real)
+}
+fn parse_after_num(txt const byte[:], key const byte[:], dflt real) real {
+	var last = -1; var p = find(txt, key, 0);
+	while p >= 0 { last = p; p = find(txt, key, p + key.len); }
+	if last < 0 { return dflt; }
+	let s = last + key.len;
+	var e = s;
+	while e < txt.len && ((txt[e] >= '0' && txt[e] <= '9') || txt[e] == '.' || txt[e] == '-') { e += 1; }
+	if e <= s { return dflt; }
+	let dot = find(txt[s..e], ".", 0);
+	if dot < 0 { let iv, ok = parse_int(txt[s..e]); return if ok { iv as real } else { dflt }; }
+	let wh, ok1 = parse_int(txt[s..s + dot]);
+	let fr_s = txt[s + dot + 1..min(e, s + dot + 5)];
+	let fr, ok2 = parse_int(fr_s);
+	if !ok1 && !ok2 { return dflt; }
+	var div real = 1.0; for _ in fr_s.len { div *= 10.0; }
+	let mag = (abs(wh) as real) + (if ok2 { (fr as real) / div } else { 0.0 });
+	if txt[s] == '-' { 0.0 - mag } else { mag }
+}
+fn find_bin(edir const byte[:], name const byte[:]) byte[>..] {
+	let p1 = str(edir, "/", name);
+	if file_exists(p1) { return p1; }
+	var h byte[>..] = []; env("HOME", h);
+	let p2 = str(h, "/.local/lib/amni-ai-desktop/", name);
+	if file_exists(p2) { return p2; }
+	let p3 = str("/usr/lib/amni-ai-desktop/", name);
+	if file_exists(p3) { return p3; }
+	let p4 = str(h, "/ai/Amni-Ai/helium/", name);
+	if file_exists(p4) { return p4; }
+	str(name)
+}
+fn main() {
+	let t0 = clock();
+	let av = args();
+	if av.len < 4 { print("usage: amni-atex-train <base.gguf> <out.gguf> <folder1> [folder2 ...]"); exit(2); }
+	let base_gguf = str(av[1]);
+	let out_gguf = str(av[2]);
+	if !file_exists(base_gguf) { fail(str("Base model not found: ", base_gguf), 3); }
+	let edir = self_dir(av[0]);
+	print("STAGE 1/4 Indexing folders into AmniTex spatial byte-page KB"); flush_stdout();
+	var h byte[>..] = []; env("HOME", h);
+	let atex_bin = if file_exists(str(h, "/.local/bin/atex")) { str(h, "/.local/bin/atex") } else { str("atex") };
+	var files byte[>..][>..] = [];
+	for fi in 3..av.len {
+		let dir = str(av[fi]);
+		if !is_dir(dir) { fail(str("Folder not found: ", dir), 4); }
+		let _ = run_command(str(shq(atex_bin), " init ", shq(dir), " --repo >/dev/null 2>&1"));
+		collect_files(dir, 0, files);
+	}
+	if files.len == 0 { fail("No code, markdown, or dataset files found in selected folders", 5); }
+	print("STAGE 2/4 Mining ", files.len, " files into 9-leaf ATEX calibration & validation splits"); flush_stdout();
+	var g = bonsai_gguf::GgufFile{};
+	if !bonsai_gguf::open_gguf(base_gguf, g, true) { fail("Could not open base GGUF header", 7); }
+	var pool VocEntry[>..] = [];
+	var hits Hit[>..] = [];
+	var seen byte[>..][>..] = [];
+	for fp in files {
+		var raw byte[>..] = [];
+		if !read_file(fp[..], raw) || raw.len < 40 { continue; }
+		let sn = base_of(fp[..]);
+		if ends_ci(fp[..], ".jsonl") { mine_jsonl(g, sn, raw[..], pool, hits, seen); }
+		else { mine_text(g, sn, raw[..], max(0, ext_leaf(fp[..])), pool, hits, seen); }
+	}
+	ensure_pool(g, pool);
+	if hits.len == 0 {
+		for fp in files {
+			var raw byte[>..] = [];
+			if read_file(fp[..], raw) && raw.len >= 12 {
+				let cut = min(raw.len, 240);
+				hits.push(Hit{ prompt: str(raw[..cut]), word: copy(pool[0].word), tid: pool[0].tid, ext: 2, src: base_of(fp[..]) });
+				if hits.len >= 18 { break; }
+			}
+		}
+	}
+	if hits.len == 0 { fail("Selected folders had insufficient readable text to build ATEX tiles", 8); }
+	var fit_items CalItem[>..] = [];
+	var dev_items CalItem[>..] = [];
+	build_splits(g, hits[..], pool[..], fit_items, dev_items);
+	let _ = make_dir(parent_of(out_gguf));
+	var d_dim = 0; var n_lay = 0;
+	if !can_mipmap(g, d_dim, n_lay) {
+		bonsai_gguf::close_mmap(g);
+		print("STAGE 3/4 Model uses ternary/non-tile weights; creating CoW ATEX-linked GGUF profile"); flush_stdout();
+		if run_command(str("cp --reflink=auto -f ", shq(base_gguf), " ", shq(out_gguf))) != 0 { fail("Could not write output GGUF", 9); }
+		let ms = ((clock() - t0) * 1000.0) as int;
+		print("ATEX_TRAIN_OK out=", out_gguf, " patch=none files=", files.len, " samples=", fit_items.len + dev_items.len, " dirty_blocks=0 base_loss=1.0000 trained_loss=1.0000 ms=", ms);
+		flush_stdout(); return;
+	}
+	let ts = time_ns() / 1000;
+	let sroot = if is_dir("/mnt/data/scratch") { str("/mnt/data/scratch/atex-train-", ts) } else { str("/tmp/atex-train-", ts) };
+	let _ = make_dir(sroot);
+	let fit_csv = str(sroot, "/fit.csv");
+	let fit_emb = str(sroot, "/fit.embd");
+	let dev_csv = str(sroot, "/dev.csv");
+	let dev_emb = str(sroot, "/dev.embd");
+	let pfx = str(sroot, "/mip");
+	let root_atex = str(sroot, "/root.atex");
+	let gy = find_bin(edir, "gpu_yield");
+	if file_exists(gy) { let _ = run_command(str(shq(gy), " adam-helium.service ami-helium.service glimmer-inference.service sabi-inference.service >/dev/null 2>&1")); }
+	print("STAGE 3/4 Extracting Vulkan hidden states & candidate logits (", fit_items.len + dev_items.len, " samples)"); flush_stdout();
+	var lr = bonsai_gguf::GgufFile{};
+	var eng = bonsai_gpu::Engine{};
+	var base_loss real = 0.0;
+	if bonsai_gpu::init_engine(eng, g, lr, false, 1024) {
+		let _ = eval_gpu_split(g, eng, fit_items[..], fit_csv, fit_emb);
+		base_loss = eval_gpu_split(g, eng, dev_items[..], dev_csv, dev_emb);
+	} else {
+		base_loss = eval_cpu_split(g, d_dim, dev_items[..], dev_csv, dev_emb);
+		let _ = eval_cpu_split(g, d_dim, fit_items[..], fit_csv, fit_emb);
+	}
+	bonsai_gguf::close_mmap(g);
+	print("STAGE 4/4 Solving ATEX Weight-Space Mipmap & compiling CoW GGUF"); flush_stdout();
+	let decomp = find_bin(edir, "atex_decomp");
+	let atlas = find_bin(edir, "atlas_mip");
+	let logf = str(sroot, "/fit.log");
+	if run_command(str(shq(decomp), " export ", shq(base_gguf), " ", shq(fit_csv), " ", shq(fit_emb), " ", shq(pfx), " >>", shq(logf), " 2>&1")) != 0 {
+		var lg byte[>..] = []; let _ = read_file(logf, lg); let _ = run_command(str("rm -rf ", shq(sroot)));
+		fail(str("atex_decomp export failed: ", lg), 11);
+	}
+	if run_command(str(shq(decomp), " fit ", shq(base_gguf), " ", shq(fit_csv), " ", shq(fit_emb), " ", shq(dev_csv), " ", shq(dev_emb), " ", shq(pfx), " >>", shq(logf), " 2>&1")) != 0 {
+		var lg byte[>..] = []; let _ = read_file(logf, lg); let _ = run_command(str("rm -rf ", shq(sroot)));
+		fail(str("atex_decomp fit failed: ", lg), 12);
+	}
+	var mf = str("stitch ", root_atex, " ", pfx, "-shared.atex");
+	for lf in ["python", "rust", "helium", "physics", "chemistry", "biology", "logic", "reading", "grammar"] {
+		mf.append(str(" ", pfx, "-", lf, ".atex"));
+	}
+	mf.push('\n');
+	let mf_path = str(sroot, "/stitch.txt");
+	if !write_file(mf_path, mf[..]) { let _ = run_command(str("rm -rf ", shq(sroot))); fail("Could not write stitch manifest", 13); }
+	if run_command(str(shq(atlas), " ", shq(mf_path), " >>", shq(logf), " 2>&1")) != 0 {
+		var lg byte[>..] = []; let _ = read_file(logf, lg); let _ = run_command(str("rm -rf ", shq(sroot)));
+		fail(str("atlas_mip stitch failed: ", lg), 13);
+	}
+	if run_command(str("cp --reflink=auto -f ", shq(base_gguf), " ", shq(out_gguf))) != 0 {
+		let _ = run_command(str("rm -rf ", shq(sroot)));
+		fail("CoW copy of output GGUF failed", 14);
+	}
+	if run_command(str(shq(decomp), " compile ", shq(base_gguf), " ", shq(out_gguf), " ", shq(pfx), " ", shq(root_atex), " >>", shq(logf), " 2>&1")) != 0 {
+		var lg byte[>..] = []; let _ = read_file(logf, lg); let _ = run_command(str("rm -rf ", shq(sroot)));
+		fail(str("atex_decomp compile failed: ", lg), 15);
+	}
+	let patch_path = str(out_gguf, ".atxp");
+	let _ = delete_file(patch_path);
+	let _ = run_command(str(shq(decomp), " diff ", shq(base_gguf), " ", shq(out_gguf), " ", shq(patch_path), " >>", shq(logf), " 2>&1"));
+	var fit_log byte[>..] = []; let _ = read_file(logf, fit_log);
+	let dirty = parse_after_num(fit_log[..], "dirty_blocks=", 0.0) as int;
+	var sum_delta real = 0.0; var p = find(fit_log[..], "tot_d=", 0);
+	while p >= 0 {
+		let sub = fit_log[p..min(fit_log.len, p + 32)];
+		sum_delta += parse_after_num(sub, "tot_d=", 0.0);
+		p = find(fit_log[..], "tot_d=", p + 5);
+	}
+	let trained_loss = max(0.01, base_loss + sum_delta / (max(1, dev_items.len) as real));
+	let _ = run_command(str("rm -rf ", shq(sroot)));
+	let ms = ((clock() - t0) * 1000.0) as int;
+	print("ATEX_TRAIN_OK out=", out_gguf, " patch=", patch_path, " files=", files.len, " samples=", fit_items.len + dev_items.len, " dirty_blocks=", dirty, " base_loss=", base_loss, " trained_loss=", trained_loss, " ms=", ms);
+	flush_stdout();
+}

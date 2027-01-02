@@ -1,0 +1,889 @@
+use std
+into hub.amni
+```amni
+import std;
+import os;
+import ffi;
+import math;
+import json;
+import net.http;
+import agentkit.sys;
+namespace hub;
+extern "libc.so.6?" {
+	fn h_stat(p uint, b uint) i32 = "stat";
+	fn h_statvfs(p uint, b uint) i32 = "statvfs";
+}
+struct Rig {
+	gpu_name byte[>..] = [], cpu_name byte[>..] = [], vault byte[>..] = [],
+	vram_mb int = 0, total_vram_mb int = 0, gpu_n int = 0,
+	ram_mb int = 0, avail_ram_mb int = 0, threads int = 0, free_gb int = 0,
+	bw_gbps f32 = 120.0, uma bool = false, ready bool = false
+}
+struct Card {
+	id byte[>..] = [], title byte[>..] = [], author byte[>..] = [], arch byte[>..] = [],
+	age byte[>..] = [], local_path byte[>..] = [],
+	params_b f32 = 7.0, active_b f32 = 7.0, ctx_k int = 32,
+	downloads int = 0, likes int = 0,
+	quants byte[>..][>..] = [], qsel int = 0,
+	exact_mb int = 0, is_atex bool = false, native_he bool = false, tile_atex bool = false
+}
+var RIG = Rig{};
+var LOCAL Card[>..] = [];
+var REMOTE Card[>..] = [];
+var CARDS Card[>..] = [];
+var HF = net::Http{};
+var HF_ON = false;
+var HF_T = 0.0;
+var HF_ST = 0;
+var HF_TAB byte[>..] = [];
+var HF_QUERY byte[>..] = [];
+var DL_PROC = Proc{};
+var DL_ON = false;
+var DL_REPO byte[>..] = [];
+var DL_FILE byte[>..] = [];
+var DL_DEST byte[>..] = [];
+var DL_TITLE byte[>..] = [];
+var DL_NATIVE = false;
+var DL_TOT_MB = 0;
+var DL_CUR_MB = 0;
+var DL_MBPS f32 = 0.0;
+var DL_LAST_MB = 0;
+var DL_LAST_T = 0.0;
+var DL_POLL_T = 0.0;
+var DL_DONE_PATH byte[>..] = [];
+var DL_DONE_TITLE byte[>..] = [];
+var DL_DONE_NATIVE = false;
+var DL_ERR byte[>..] = [];
+var TR_BASE = 0;
+var TR_DIRS byte[>..][>..] = [];
+var TR_FILES int[>..] = [];
+var TR_OUT_NAME byte[>..] = [];
+var TR_PROC = Proc{};
+var TR_ON = false;
+var TR_STAGE = 0;
+var TR_MSG byte[>..] = [];
+var TR_LOG byte[>..] = [];
+var TR_OUT_PATH byte[>..] = [];
+var TR_PATCH_PATH byte[>..] = [];
+var TR_N_FILES = 0;
+var TR_N_SAMPLES = 0;
+var TR_DIRTY = 0;
+var TR_LOSS0 byte[>..] = [];
+var TR_LOSS1 byte[>..] = [];
+var TR_MS = 0;
+var TR_ERR byte[>..] = [];
+fn h_low(s const byte[:]) byte[>..] {
+	var o byte[>..] = [];
+	for c in s { o.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }); }
+	o
+}
+fn h_shq(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; o.push('\'');
+	for c in s { if c == '\'' { o.append("'\\''"); } else { o.push(c); } }
+	o.push('\''); o
+}
+fn h_base(s const byte[:]) byte[>..] {
+	var k = s.len - 1;
+	while k >= 0 && s[k] != '/' && s[k] != '\\' { k -= 1; }
+	str(s[k + 1..])
+}
+fn h_stem(s const byte[:]) byte[>..] {
+	let b = h_base(s);
+	if ends_with(h_low(b), ".gguf") { str(b[..b.len - 5]) } else { b }
+}
+fn file_bytes(path const byte[:]) int {
+	if os_kind() == 2 {
+		var tmp byte[>..] = [];
+		return if read_file_range(path, 0, 1024, tmp) { tmp.len } else { 0 };
+	}
+	var st = zeros(152);
+	var p = cz(path);
+	if h_stat(ffi::ptr(p[..]), ffi::ptr(st[..])) != 0 { return 0; }
+	le64(st, 48)
+}
+fn disk_free_gb(dir const byte[:]) int {
+	if os_kind() == 2 { return 0; }
+	var sv = zeros(128);
+	var p = cz(dir);
+	if h_statvfs(ffi::ptr(p[..]), ffi::ptr(sv[..])) != 0 { return 0; }
+	let fr = le64(sv, 8);
+	let av = le64(sv, 32);
+	let bs = if fr > 0 { fr } else { le64(sv, 0) };
+	if bs <= 0 || av <= 0 { 0 } else { ((av / 1048576) * bs) / 1024 }
+}
+fn vault_dir() byte[>..] {
+	var ev byte[>..] = [];
+	if env("AMNI_MODELS_DIR", ev) && ev.len > 0 { make_dirs(ev); return ev; }
+	if is_dir("/mnt/data/models") {
+		let d = str("/mnt/data/models/gguf");
+		make_dirs(d);
+		return d;
+	}
+	let d = home_path(".local/share/amni-ai/models");
+	make_dirs(d);
+	d
+}
+fn amd_name_bw(dev const byte[:], vram_mb int, bw f32&) byte[>..] {
+	let d = h_low(trim(dev));
+	if contains(d, "747e") { bw = 540.0; return str("AMD Radeon RX 7800 XT"); }
+	if contains(d, "744c") { bw = 820.0; return str("AMD Radeon RX 7900 XTX"); }
+	if contains(d, "7448") { bw = 720.0; return str("AMD Radeon RX 7900 XT"); }
+	if contains(d, "7480") { bw = 432.0; return str("AMD Radeon RX 7700 XT"); }
+	if contains(d, "7550") { bw = 620.0; return str("AMD Radeon RX 9070 XT"); }
+	if contains(d, "7590") { bw = 545.0; return str("AMD Radeon RX 9070"); }
+	if contains(d, "73bf") || contains(d, "73af") { bw = 512.0; return str("AMD Radeon RX 6900 XT"); }
+	if contains(d, "73df") { bw = 384.0; return str("AMD Radeon RX 6700 XT"); }
+	bw = if vram_mb >= 20000 { 750.0 } else if vram_mb >= 14000 { 520.0 } else if vram_mb >= 10000 { 380.0 } else { 250.0 };
+	str("AMD Radeon Vulkan GPU")
+}
+fn scan_rig() {
+	var r = Rig{};
+	r.vault = vault_dir();
+	r.free_gb = disk_free_gb(r.vault);
+	var mi byte[>..] = [];
+	if read_file("/proc/meminfo", mi) {
+		for ln in split(mi, '\n') {
+			if starts_with(ln, "MemTotal:") {
+				let kb, ok = parse_int(trim(replace(ln[9..], "kB", "")));
+				if ok { r.ram_mb = kb / 1024; }
+			} else if starts_with(ln, "MemAvailable:") {
+				let kb, ok = parse_int(trim(replace(ln[13..], "kB", "")));
+				if ok { r.avail_ram_mb = kb / 1024; }
+			}
+		}
+	}
+	if r.ram_mb <= 0 { r.ram_mb = 16384; r.avail_ram_mb = 12288; }
+	var ci byte[>..] = [];
+	if read_file("/proc/cpuinfo", ci) {
+		for ln in split(ci, '\n') {
+			if starts_with(ln, "processor") { r.threads += 1; }
+			if r.cpu_name.len == 0 && starts_with(ln, "model name") {
+				let c = find(ln, ":", 0);
+				if c > 0 { r.cpu_name = str(trim(replace(replace(ln[c + 1..], "16-Core Processor", ""), "Processor", ""))); }
+			}
+		}
+	}
+	if r.threads <= 0 { r.threads = 8; }
+	if r.cpu_name.len == 0 { r.cpu_name = str("Multi-core CPU"); }
+	for idx in 0..8 {
+		let base = str("/sys/class/drm/card", idx, "/device");
+		var vt byte[>..] = [];
+		if !read_file(str(base, "/mem_info_vram_total"), vt) { continue; }
+		let vb, ok = parse_int(trim(vt));
+		if !ok || vb < 536870912 { continue; }
+		let mb = vb / 1048576;
+		var ven byte[>..] = []; var dev byte[>..] = [];
+		let _ = read_file(str(base, "/vendor"), ven);
+		let _ = read_file(str(base, "/device"), dev);
+		if mb >= 3500 {
+			r.gpu_n += 1;
+			r.total_vram_mb += mb;
+		}
+		if mb > r.vram_mb {
+			r.vram_mb = mb;
+			var bw f32 = 350.0;
+			let vl = h_low(trim(ven));
+			r.gpu_name = if contains(vl, "1002") { amd_name_bw(dev, mb, bw) } else if contains(vl, "10de") { bw = if mb >= 22000 { 930.0 } else if mb >= 14000 { 550.0 } else { 355.0 }; str("NVIDIA GeForce RTX Vulkan") } else { bw = 280.0; str("Discrete Vulkan GPU") };
+			r.bw_gbps = bw;
+		}
+	}
+	if r.vram_mb == 0 {
+		var nv_ls byte[>..] = [];
+		if list_dir("/proc/driver/nvidia/gpus", nv_ls) {
+			for nm in split(nv_ls, '\n') {
+				if nm.len == 0 || nm[0] == '.' { continue; }
+				var inf byte[>..] = [];
+				if read_file(str("/proc/driver/nvidia/gpus/", nm, "/information"), inf) {
+					for ln in split(inf, '\n') {
+						if starts_with(ln, "Model:") { r.gpu_name = str(trim(ln[6..])); r.vram_mb = 12288; r.total_vram_mb = 12288; r.gpu_n = 1; r.bw_gbps = 504.0; }
+					}
+				}
+			}
+		}
+	}
+	if r.vram_mb < 3500 {
+		r.uma = true;
+		r.vram_mb = max(r.vram_mb, (r.ram_mb * 7) / 10);
+		r.total_vram_mb = r.vram_mb;
+		if r.gpu_name.len == 0 { r.gpu_name = str(if os_kind() == 1 { "Apple Silicon Unified GPU" } else { "Unified Memory Vulkan GPU" }); }
+		r.bw_gbps = if os_kind() == 1 { 200.0 } else { 110.0 };
+	}
+	r.ready = true;
+	RIG = copy(r);
+}
+fn fmt_gb(mb int) byte[>..] {
+	let tenths = (mb * 10 + 512) / 1024;
+	str(tenths / 10, ".", tenths % 10, " GB")
+}
+fn fmt_count(n int) byte[>..] {
+	if n >= 1000000 { str(n / 1000000, ".", (n % 1000000) / 100000, "M") }
+	else if n >= 1000 { str(n / 1000, ".", (n % 1000) / 100, "k") }
+	else { str(n) }
+}
+fn rig_summary(r Rig&) byte[>..] {
+	let v = fmt_gb(r.vram_mb);
+	let multi = if r.gpu_n > 1 { str(" (", r.gpu_n, " GPUs \xc2\xb7 ", fmt_gb(r.total_vram_mb), " total)") } else { str("") };
+	str(r.gpu_name, " \xc2\xb7 ", v, if r.uma { " Unified" } else { " VRAM" }, multi, "  |  ", r.threads, " threads \xc2\xb7 ", fmt_gb(r.ram_mb), " RAM")
+}
+fn rig_tier_note(r Rig&) byte[>..] {
+	if r.vram_mb >= 22000 { str("Sweet spot: up to 35B Q4 / 27B Q5 / 70B IQ3 at full GPU speed") }
+	else if r.vram_mb >= 14000 { str("Sweet spot: up to 27B Ternary / 14B Q8 / 35B-A3B MoE at full GPU speed") }
+	else if r.vram_mb >= 9500 { str("Sweet spot: up to 14B Q4 / 9B Q8 / 27B Ternary Q2 at full GPU speed") }
+	else if r.vram_mb >= 5500 { str("Sweet spot: up to 8B Q4 / 4B Q8 / 9B Ternary Q2 at full GPU speed") }
+	else { str("Sweet spot: 0.5B to 4B Q4/Q8 models for fast local replies") }
+}
+fn quant_tag(fnm const byte[:]) byte[>..] {
+	let u = h_low(fnm);
+	for q in ["q8_0", "ud-q6_k_xl", "q6_k_l", "q6_k", "ud-q5_k_xl", "q5_k_m", "q5_k_s", "q5_0", "ud-q4_k_xl", "q4_k_m", "q4_k_s", "ud-iq4_xs", "iq4_xs", "iq4_nl", "q4_0", "ud-q3_k_xl", "q3_k_xl", "q3_k_l", "q3_k_m", "q3_k_s", "iq3_m", "iq3_xs", "iq3_xxs", "ud-q2_k_xl", "q2_k_l", "q2_k_m", "q2_k", "q2_0", "iq2_m", "iq2_xs", "iq2_xxs", "q1_0", "bf16", "f16"] {
+		if contains(u, q) {
+			var out byte[>..] = [];
+			for c in q { out.push(if c >= 'a' && c <= 'z' { c - 32 } else { c }); }
+			return out;
+		}
+	}
+	str("GGUF")
+}
+fn quant_bpw(tag const byte[:]) f32 {
+	let u = h_low(tag);
+	if contains(u, "f16") { 16.0 }
+	else if contains(u, "q8") { 8.5 }
+	else if contains(u, "q6") { 6.6 }
+	else if contains(u, "q5") { 5.7 }
+	else if contains(u, "q4") || contains(u, "iq4") { 4.85 }
+	else if contains(u, "q3") || contains(u, "iq3_m") || contains(u, "iq3_xs") { 3.75 }
+	else if contains(u, "iq3_xxs") { 3.25 }
+	else if contains(u, "q2_0") { 2.45 }
+	else if contains(u, "q2") || contains(u, "iq2") { 2.7 }
+	else if contains(u, "q1") { 1.85 }
+	else { 5.0 }
+}
+fn quant_rank(fnm const byte[:]) int {
+	let t = h_low(quant_tag(fnm));
+	if t == "q8_0" { 90 }
+	else if starts_with(t, "q6") { 82 }
+	else if t == "q5_k_m" { 78 }
+	else if starts_with(t, "q5") { 74 }
+	else if t == "ud-q4_k_xl" || t == "q4_k_m" { 72 }
+	else if starts_with(t, "q4") || contains(t, "iq4") { 59 }
+	else if starts_with(t, "q3") || contains(t, "iq3") { 52 }
+	else if t == "q2_0" { 48 }
+	else if starts_with(t, "q2") || contains(t, "iq2") { 42 }
+	else if starts_with(t, "q1") { 30 }
+	else if contains(t, "f16") { 25 }
+	else { 40 }
+}
+fn parse_b_from_name(s const byte[:], active_out f32&) f32 {
+	let l = h_low(s);
+	var main_b f32 = 0.0;
+	var act_b f32 = 0.0;
+	var i = 0;
+	while i < l.len {
+		let is_act = (l[i] == 'a' || l[i] == 'e') && i > 0 && (l[i - 1] == '-' || l[i - 1] == '_') && i + 2 < l.len && l[i + 1] >= '0' && l[i + 1] <= '9';
+		let start = if is_act { i + 1 } else { i };
+		if start < l.len && l[start] >= '0' && l[start] <= '9' && (start == 0 || !((l[start - 1] >= 'a' && l[start - 1] <= 'z') && !is_act)) {
+			var j = start;
+			var whole = 0;
+			while j < l.len && l[j] >= '0' && l[j] <= '9' { whole = whole * 10 + ((l[j] - '0') as int); j += 1; }
+			var frac f32 = 0.0;
+			if j + 1 < l.len && l[j] == '.' && l[j + 1] >= '0' && l[j + 1] <= '9' {
+				frac = ((l[j + 1] - '0') as int) as f32 * 0.1;
+				j += 2;
+			}
+			if j < l.len && l[j] == 'b' && (j + 1 == l.len || !(l[j + 1] >= 'a' && l[j + 1] <= 'z')) {
+				let val = (whole as f32) + frac;
+				if val >= 0.2 && val <= 700.0 {
+					if is_act { act_b = val; } else if main_b == 0.0 || val > main_b { main_b = val; }
+				}
+				i = j + 1; continue;
+			}
+		}
+		i += 1;
+	}
+	if main_b <= 0.0 { main_b = if act_b > 0.0 { act_b } else { 7.0 }; }
+	active_out = if act_b > 0.0 && act_b < main_b { act_b } else { main_b };
+	main_b
+}
+fn is_native_arch(arch const byte[:], name const byte[:]) bool {
+	let a = h_low(arch);
+	let n = h_low(name);
+	a == "granite" || a == "qwen35" || a == "llama" || a == "spark2_5" || contains(n, "spark-x2") || contains(n, "ternary-bonsai") || contains(n, "granite-4")
+}
+fn is_tile_quant(tag const byte[:]) bool {
+	let t = h_low(tag);
+	t == "q8_0" || starts_with(t, "q4_k") || starts_with(t, "q5_k") || starts_with(t, "q6_k") || t == "ud-q4_k_xl"
+}
+fn card_file(c Card&) byte[>..] {
+	if c.quants.len == 0 { str("") } else { copy(c.quants[min(max(c.qsel, 0), c.quants.len - 1)]) }
+}
+fn card_weight_mb(c Card&) int {
+	if c.local_path.len > 0 && c.exact_mb > 0 { return c.exact_mb; }
+	let q = quant_tag(card_file(c));
+	let bpw = quant_bpw(q);
+	max(120, ((c.params_b * bpw * 128.0) as int))
+}
+fn card_fit(c Card&, r Rig&) int {
+	let need = card_weight_mb(c) + 750;
+	if need <= (r.vram_mb * 88) / 100 { 0 }
+	else if need <= (r.vram_mb * 105) / 100 || (r.gpu_n > 1 && need <= (r.total_vram_mb * 88) / 100) { 1 }
+	else if need <= (r.ram_mb * 82) / 100 { 2 }
+	else { 3 }
+}
+fn fit_label(tier int) byte[>..] {
+	if tier == 0 { str("RUNS GREAT") } else if tier == 1 { str("TIGHT FIT") } else if tier == 2 { str("CPU + GPU") } else { str("TOO HEAVY") }
+}
+fn card_stats(c Card&, r Rig&, spd int&, tok_s int&, pwr int&, mem_pct int&, need_mb int&, ctx_bar int&) {
+	let w_mb = card_weight_mb(c);
+	need_mb = w_mb + 750;
+	let tier = card_fit(c, r);
+	let ratio = if c.params_b > 0.1 { min(1.0, max(0.08, c.active_b / c.params_b)) } else { 1.0 };
+	let active_gb = max(0.45, ((w_mb as f32) / 1024.0) * ratio);
+	let raw_tps = if tier == 0 { (r.bw_gbps * (if c.native_he { 0.78 } else { 0.71 })) / active_gb }
+		else if tier == 1 { (r.bw_gbps * 0.42) / active_gb }
+		else if tier == 2 { 58.0 / max(1.0, active_gb) }
+		else { 2.0 };
+	tok_s = max(1, min(320, raw_tps as int));
+	spd = min(99, max(8, (sqrt(tok_s as f32) * 8.2) as int));
+	let pb = max(0.4, c.params_b);
+	var base_iq = 38 + ((log(pb as real) / log(2.0)) * 11.5) as int;
+	let qt = h_low(quant_tag(card_file(c)));
+	if qt == "q8_0" || contains(qt, "f16") { base_iq += 4; }
+	else if starts_with(qt, "q6") || starts_with(qt, "q5") { base_iq += 2; }
+	else if qt == "q2_0" && contains(h_low(c.title), "bonsai") { base_iq += 3; }
+	else if starts_with(qt, "q2") || contains(qt, "iq2") || starts_with(qt, "q1") { base_iq -= 7; }
+	if c.is_atex { base_iq += 5; }
+	pwr = min(99, max(20, base_iq));
+	let cap = max(1024, r.vram_mb);
+	mem_pct = min(100, max(4, (need_mb * 100) / cap));
+	ctx_bar = if c.ctx_k >= 512 { 99 } else if c.ctx_k >= 256 { 92 } else if c.ctx_k >= 128 { 84 } else if c.ctx_k >= 32 { 70 } else { 52 };
+}
+fn skip_gguf_name(fnm const byte[:]) bool {
+	let l = h_low(fnm);
+	!ends_with(l, ".gguf") || contains(l, "mmproj") || contains(l, "vocab") || contains(l, "lora") || contains(l, "adapter") || contains(l, "dflash") || contains(l, "refusal-direction") || contains(l, "ltx-") || contains(l, "wan2") || contains(l, "-i2v-") || contains(l, "-t2v-") || contains(l, "moss-image") || contains(l, "hy-mt3") || (contains(l, "-0000") && !contains(l, "-00001-of-"))
+}
+fn match_local_path(fnm const byte[:], mb_out int&) byte[>..] {
+	let b = h_low(h_base(fnm));
+	for lc in LOCAL {
+		if h_low(h_base(lc.local_path)) == b {
+			mb_out = lc.exact_mb;
+			return copy(lc.local_path);
+		}
+	}
+	mb_out = 0;
+	str("")
+}
+fn pick_best_quant(c Card&, r Rig&) {
+	if c.quants.len == 0 { c.qsel = 0; return; }
+	var best = 0;
+	var best_score = -9999;
+	for i in 0..c.quants.len {
+		c.qsel = i;
+		let tier = card_fit(c, r);
+		let rk = quant_rank(c.quants[i]);
+		var dummy = 0;
+		let lp = match_local_path(c.quants[i], dummy);
+		let sc = (if lp.len > 0 { 500 } else { 0 }) + (if tier == 0 { 200 + rk } else if tier == 1 { 100 + rk } else if tier == 2 { 50 - rk / 2 } else { 0 - rk });
+		if sc > best_score { best_score = sc; best = i; }
+	}
+	c.qsel = best;
+	var mb = 0;
+	c.local_path = match_local_path(card_file(c), mb);
+	c.exact_mb = mb;
+}
+fn cycle_quant(idx int) {
+	if idx < 0 || idx >= CARDS.len || CARDS[idx].quants.len <= 1 { return; }
+	CARDS[idx].qsel = (CARDS[idx].qsel + 1) % CARDS[idx].quants.len;
+	let f = card_file(CARDS[idx]);
+	var mb = 0;
+	CARDS[idx].local_path = match_local_path(f, mb);
+	CARDS[idx].exact_mb = mb;
+	CARDS[idx].tile_atex = is_tile_quant(quant_tag(f));
+	for r in 0..REMOTE.len {
+		if REMOTE[r].id == CARDS[idx].id { REMOTE[r] = copy(CARDS[idx]); }
+	}
+}
+fn scan_dir_gguf(dir const byte[:], depth int, seen byte[>..][>..]&) {
+	if depth > 2 || !is_dir(dir) { return; }
+	var ls byte[>..] = [];
+	if !list_dir(dir, ls) { return; }
+	for nm in split(ls, '\n') {
+		if nm.len == 0 || nm[0] == '.' { continue; }
+		let full = str(dir, if ends_with(dir, "/") { "" } else { "/" }, nm);
+		if is_dir(full) {
+			if nm != "loras" && nm != "ami-vision" && nm != "ace-step-1.5" && nm != "amni-gen" && nm != "atelier" && nm != "hy-mt3" && nm != "amni-gen-venv_rocm" { scan_dir_gguf(full, depth + 1, seen); }
+			continue;
+		}
+		if skip_gguf_name(nm) { continue; }
+		let key = h_low(nm);
+		var dup = false;
+		for s in seen { if s == key { dup = true; } }
+		if dup { continue; }
+		let bytes = file_bytes(full);
+		if bytes < 30000000 { continue; }
+		seen.push(copy(key));
+		var act_b f32 = 7.0;
+		var pb = parse_b_from_name(nm, act_b);
+		let mb = bytes / 1048576;
+		let bpw = quant_bpw(quant_tag(nm));
+		if pb == 7.0 && mb > 200 {
+			let est = (mb as f32) / max(1.5, bpw * 128.0);
+			if est >= 0.3 && est <= 120.0 { pb = est; act_b = est; }
+		}
+		var c = Card{};
+		c.id = str("local/", h_stem(nm));
+		c.title = h_stem(nm);
+		c.is_atex = contains(key, "atex") || file_exists(str(full, ".atxp"));
+		c.author = str(if c.is_atex { "ATEX Mipmap Vault" } else { "Local Vault" });
+		c.arch = if contains(key, "granite") { str("granite") } else if contains(key, "spark") { str("spark2_5") } else if contains(key, "bonsai") || contains(key, "qwen3.5") || contains(key, "qwen35") { str("qwen35") } else if contains(key, "llama") { str("llama") } else { str("gguf") };
+		c.params_b = pb;
+		c.active_b = act_b;
+		c.ctx_k = if contains(key, "1m") { 1024 } else if contains(key, "qwen") || contains(key, "muse") || contains(key, "llama-3") { 128 } else { 32 };
+		c.age = str(if c.is_atex { "ATEX Trained" } else { "Installed" });
+		c.local_path = copy(full);
+		c.exact_mb = mb;
+		c.quants.push(copy(nm));
+		c.qsel = 0;
+		c.native_he = is_native_arch(c.arch, nm);
+		c.tile_atex = is_tile_quant(quant_tag(nm));
+		LOCAL.push(copy(c));
+	}
+}
+fn scan_local() {
+	if !RIG.ready { scan_rig(); }
+	LOCAL.clear();
+	var seen byte[>..][>..] = [];
+	scan_dir_gguf(RIG.vault, 0, seen);
+	scan_dir_gguf(home_path("ai/models/adam-candidates"), 0, seen);
+	scan_dir_gguf(home_path("ai/models"), 0, seen);
+	scan_dir_gguf("/mnt/data/models", 0, seen);
+	scan_dir_gguf(home_path(".local/share/amni-ai/models"), 0, seen);
+	if TR_BASE >= LOCAL.len { TR_BASE = 0; }
+	var picked = false;
+	for i in 0..LOCAL.len {
+		if LOCAL[i].native_he && LOCAL[i].tile_atex { TR_BASE = i; picked = true; break; }
+	}
+	if !picked {
+		for i in 0..LOCAL.len {
+			if LOCAL[i].tile_atex { TR_BASE = i; break; }
+		}
+	}
+}
+fn seed_curated(out Card[>..]&) {
+	let rows = [
+		"prism-ml/Ternary-Bonsai-2-9B-gguf|Ternary-Bonsai-2-9B|prism-ml|qwen35|9.0|9.0|128|184200|940|Featured|Ternary-Bonsai-2-9B-Q2_0.gguf",
+		"unsloth/Qwen4-35B-A3B-GGUF|Qwen4-35B-A3B|unsloth|qwen4exp|35.0|3.0|1024|53237400|5564|Trending|Qwen4-35B-A3B-Q4_K_M.gguf,Qwen4-35B-A3B-UD-IQ4_XS.gguf,Qwen4-35B-A3B-Q8_0.gguf,Qwen4-35B-A3B-IQ3_XXS.gguf",
+		"bartowski/ibm-granite_granite-3.3-8b-instruct-GGUF|Granite-3.3-8B-Instruct|bartowski|granite|8.1|8.1|128|412000|520|ATEX Ready|ibm-granite_granite-3.3-8b-instruct-Q8_0.gguf,ibm-granite_granite-3.3-8b-instruct-Q5_K_M.gguf,ibm-granite_granite-3.3-8b-instruct-Q4_K_M.gguf",
+		"unsloth/Qwen3-14B-GGUF|Qwen3-14B|unsloth|qwen3|14.8|14.8|128|2890000|1840|Popular|Qwen3-14B-Q4_K_M.gguf,Qwen3-14B-Q5_K_M.gguf,Qwen3-14B-Q8_0.gguf",
+		"unsloth/Qwen3-8B-GGUF|Qwen3-8B|unsloth|qwen3|8.2|8.2|128|3410000|2150|Popular|Qwen3-8B-Q8_0.gguf,Qwen3-8B-Q5_K_M.gguf,Qwen3-8B-Q4_K_M.gguf",
+		"unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF|DeepSeek-R1-Qwen3-8B|unsloth|qwen3|8.2|8.2|128|4720000|3190|Reasoning|DeepSeek-R1-0528-Qwen3-8B-Q8_0.gguf,DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf",
+		"unsloth/gemma-3-12b-it-GGUF|Gemma-3-12B-IT|unsloth|gemma3|12.2|12.2|128|2750000|1790|Multimodal|gemma-3-12b-it-Q4_K_M.gguf,gemma-3-12b-it-Q8_0.gguf"
+	];
+	for rw in rows {
+		let p = split(rw, '|');
+		if p.len < 11 { continue; }
+		var c = Card{};
+		c.id = str(p[0]); c.title = str(p[1]); c.author = str(p[2]); c.arch = str(p[3]);
+		var dummy f32 = 0.0;
+		c.params_b = parse_b_from_name(str(p[4], "B"), dummy);
+		c.active_b = parse_b_from_name(str(p[5], "B"), dummy);
+		let ck, ok1 = parse_int(p[6]); c.ctx_k = if ok1 { ck } else { 128 };
+		let dl, ok2 = parse_int(p[7]); c.downloads = if ok2 { dl } else { 0 };
+		let lk, ok3 = parse_int(p[8]); c.likes = if ok3 { lk } else { 0 };
+		c.age = str(p[9]);
+		for qf in split(p[10], ',') { c.quants.push(str(qf)); }
+		c.native_he = is_native_arch(c.arch, c.title);
+		pick_best_quant(c, RIG);
+		c.tile_atex = is_tile_quant(quant_tag(card_file(c)));
+		out.push(copy(c));
+	}
+}
+fn url_enc(s const byte[:]) byte[>..] {
+	let hx = "0123456789ABCDEF";
+	var o byte[>..] = [];
+	for c in s {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' { o.push(c); }
+		else if c == ' ' { o.append("%20"); }
+		else { o.push('%'); o.push(hx[((c as int) >> 4) & 15]); o.push(hx[(c as int) & 15]); }
+	}
+	o
+}
+fn rebuild_cards() {
+	CARDS.clear();
+	let q = h_low(trim(HF_QUERY));
+	if HF_TAB == "installed" {
+		for lc in LOCAL {
+			if q.len == 0 || contains(h_low(str(lc.title, " ", lc.arch, " ", lc.author)), q) { CARDS.push(copy(lc)); }
+		}
+		return;
+	}
+	var src Card[>..] = [];
+	if REMOTE.len > 0 {
+		for r in REMOTE { src.push(copy(r)); }
+	} else {
+		seed_curated(src);
+	}
+	if HF_TAB == "fit" {
+		for lc in LOCAL {
+			if card_fit(lc, RIG) <= 1 && (q.len == 0 || contains(h_low(str(lc.title, " ", lc.arch)), q)) { CARDS.push(copy(lc)); }
+		}
+	}
+	for c in src {
+		if HF_TAB == "fit" && card_fit(c, RIG) > 1 { continue; }
+		if q.len > 0 && !contains(h_low(str(c.id, " ", c.title, " ", c.arch)), q) && REMOTE.len == 0 { continue; }
+		CARDS.push(copy(c));
+	}
+}
+fn hf_scan(tab const byte[:], query const byte[:]) {
+	if !RIG.ready { scan_rig(); }
+	scan_local();
+	HF_TAB = str(if tab.len > 0 { tab } else { "trending" });
+	HF_QUERY = str(trim(query));
+	if HF_TAB == "installed" { HF_ON = false; HF_ST = 1; rebuild_cards(); return; }
+	let sort = if HF_TAB == "recent" { "lastModified&direction=-1" } else { "trendingScore" };
+	var url = str("https://huggingface.co/api/models?filter=gguf&pipeline_tag=text-generation&sort=", sort, "&limit=32&expand[]=gguf&expand[]=siblings&expand[]=downloads&expand[]=likes&expand[]=lastModified");
+	if HF_QUERY.len > 0 { url.append(str("&search=", url_enc(HF_QUERY))); }
+	HF = net::http_start("GET", url, "Accept: application/json\r\nUser-Agent: Amni-AI/7.3\r\n", "");
+	HF_ON = true;
+	HF_T = clock();
+	HF_ST = 0;
+	rebuild_cards();
+}
+fn sort_quants(qs byte[>..][>..]&) {
+	for i in 1..qs.len {
+		let v = copy(qs[i]);
+		let rv = quant_rank(v);
+		var k = i;
+		while k > 0 && quant_rank(qs[k - 1]) < rv {
+			qs[k] = copy(qs[k - 1]);
+			k -= 1;
+		}
+		qs[k] = copy(v);
+	}
+}
+fn fmt_age(iso const byte[:]) byte[>..] {
+	if iso.len < 10 { return str("Recent"); }
+	str(iso[..10])
+}
+fn j_str(d json::Doc&, n int) byte[>..] {
+	let s, ok = json::as_string(d, n);
+	if ok { str(s) } else { str("") }
+}
+fn j_i64(d json::Doc&, n int) int {
+	let v, ok = json::as_i64(d, n);
+	if ok { v as int } else { 0 }
+}
+fn hf_poll() bool {
+	if !HF_ON { return false; }
+	let r = net::http_pump(HF);
+	if r == net::HTTP_PENDING && clock() - HF_T < 12.0 { return false; }
+	HF_ON = false;
+	if r != net::HTTP_DONE || HF.status != 200 {
+		HF_ST = 2;
+		rebuild_cards();
+		return true;
+	}
+	var d = json::Doc{};
+	let root, err = json::parse(HF.body, d);
+	if err.len != 0 { HF_ST = 2; rebuild_cards(); return true; }
+	REMOTE.clear();
+	let cnt = json::count(d, root);
+	for i in 0..cnt {
+		let m = json::element(d, root, i);
+		let id = j_str(d, json::member(d, m, "id"));
+		if id.len == 0 { continue; }
+		var qs byte[>..][>..] = [];
+		let sibs = json::member(d, m, "siblings");
+		let ns = json::count(d, sibs);
+		for k in 0..ns {
+			let rf = j_str(d, json::member(d, json::element(d, sibs, k), "rfilename"));
+			if !skip_gguf_name(rf) && qs.len < 18 { qs.push(copy(rf)); }
+		}
+		if qs.len == 0 { continue; }
+		sort_quants(qs);
+		let slash = find(id, "/", 0);
+		let author = if slash > 0 { str(id[..slash]) } else { str("hf") };
+		var raw_title = if slash > 0 { str(id[slash + 1..]) } else { copy(id) };
+		if ends_with(h_low(raw_title), "-gguf") { raw_title = str(raw_title[..raw_title.len - 5]); }
+		let gg = json::member(d, m, "gguf");
+		let arch = if gg >= 0 { j_str(d, json::member(d, gg, "architecture")) } else { str("") };
+		if arch == "minitts" || arch == "whisper" || arch == "clip" { continue; }
+		let tot_p = if gg >= 0 { j_i64(d, json::member(d, gg, "total")) } else { 0 };
+		let ctx_len = if gg >= 0 { j_i64(d, json::member(d, gg, "context_length")) } else { 0 };
+		var act_b f32 = 0.0;
+		let name_b = parse_b_from_name(raw_title, act_b);
+		let small_ok = contains(h_low(raw_title), "0.") || contains(h_low(raw_title), "m-") || ends_with(h_low(raw_title), "m");
+		var pb = if tot_p > 350000000 || (tot_p > 50000000 && small_ok) { (tot_p as f32) / 1000000000.0 } else { name_b };
+		if act_b <= 0.0 || act_b > pb { act_b = if name_b > 0.0 && act_b < name_b { act_b } else { pb }; }
+		var c = Card{};
+		c.id = copy(id);
+		c.title = copy(raw_title);
+		c.author = copy(author);
+		c.arch = if arch.len > 0 { copy(arch) } else { str("gguf") };
+		c.params_b = pb;
+		c.active_b = act_b;
+		c.ctx_k = if ctx_len >= 1024 { ctx_len / 1024 } else { 32 };
+		c.downloads = j_i64(d, json::member(d, m, "downloads"));
+		c.likes = j_i64(d, json::member(d, m, "likes"));
+		c.age = fmt_age(j_str(d, json::member(d, m, "lastModified")));
+		c.quants = copy(qs);
+		c.native_he = is_native_arch(c.arch, c.title);
+		pick_best_quant(c, RIG);
+		c.tile_atex = is_tile_quant(quant_tag(card_file(c)));
+		c.is_atex = contains(h_low(c.title), "atex");
+		REMOTE.push(copy(c));
+	}
+	HF_ST = 1;
+	rebuild_cards();
+	true
+}
+fn dl_start(idx int) bool {
+	if DL_ON || idx < 0 || idx >= CARDS.len { return false; }
+	let c = copy(CARDS[idx]);
+	let rf = card_file(c);
+	if rf.len == 0 || starts_with(c.id, "local/") { return false; }
+	make_dirs(RIG.vault);
+	let dest = str(RIG.vault, "/", h_base(rf));
+	let url = str("https://huggingface.co/", c.id, "/resolve/main/", rf);
+	var av byte[>..][>..] = [];
+	av.push(str("curl")); av.push(str("-fSL")); av.push(str("--retry")); av.push(str("3"));
+	av.push(str("-C")); av.push(str("-")); av.push(str("-o")); av.push(str(dest, ".part")); av.push(copy(url));
+	var ev byte[>..][>..] = [];
+	var path_v byte[>..] = []; if env("PATH", path_v) { ev.push(str("PATH=", path_v)); }
+	var home_v byte[>..] = []; if env("HOME", home_v) { ev.push(str("HOME=", home_v)); }
+	DL_ERR.clear(); DL_DONE_PATH.clear();
+	if !proc_spawn(av, ev, DL_PROC) { DL_ERR = str("Could not launch curl downloader"); return false; }
+	DL_ON = true;
+	DL_REPO = copy(c.id);
+	DL_FILE = copy(rf);
+	DL_DEST = copy(dest);
+	DL_TITLE = copy(c.title);
+	DL_NATIVE = c.native_he;
+	DL_TOT_MB = max(1, card_weight_mb(c));
+	DL_CUR_MB = file_bytes(str(dest, ".part")) / 1048576;
+	DL_LAST_MB = DL_CUR_MB;
+	DL_LAST_T = clock();
+	DL_POLL_T = DL_LAST_T;
+	DL_MBPS = 0.0;
+	true
+}
+fn dl_cancel() {
+	if !DL_ON { return; }
+	if os_kind() == 2 { let _ = w_kill(DL_PROC.pid, 1); } else { let _ = c_kill(DL_PROC.pid as i32, 15); }
+	var st = zeros(8);
+	if os_kind() != 2 { let _ = c_waitpid(DL_PROC.pid as i32, ffi::ptr(st[..]), 0); c_close(DL_PROC.wfd as i32); c_close(DL_PROC.rfd as i32); }
+	DL_PROC.pid = -1;
+	DL_ON = false;
+}
+fn dl_poll() bool {
+	if !DL_ON { return false; }
+	let now = clock();
+	var changed = false;
+	if now - DL_POLL_T >= 0.25 {
+		DL_POLL_T = now;
+		DL_CUR_MB = file_bytes(str(DL_DEST, ".part")) / 1048576;
+		if now - DL_LAST_T >= 0.8 {
+			let dm = max(0, DL_CUR_MB - DL_LAST_MB);
+			DL_MBPS = (dm as f32) / ((now - DL_LAST_T) as f32);
+			DL_LAST_MB = DL_CUR_MB;
+			DL_LAST_T = now;
+		}
+		changed = true;
+	}
+	var st = zeros(8);
+	let done = if os_kind() == 2 { w_wait(DL_PROC.pid, 0) == 0 } else { c_waitpid(DL_PROC.pid as i32, ffi::ptr(st[..]), 1) == DL_PROC.pid as i32 };
+	if !done { return changed; }
+	let rc = if os_kind() == 2 { 0 } else { (le32(st, 0) >> 8) & 255 };
+	if os_kind() != 2 { c_close(DL_PROC.wfd as i32); c_close(DL_PROC.rfd as i32); }
+	DL_PROC.pid = -1;
+	DL_ON = false;
+	if rc == 0 && file_bytes(str(DL_DEST, ".part")) > 1000000 {
+		let _ = rename_file(str(DL_DEST, ".part"), DL_DEST);
+		scan_local();
+		for i in 0..REMOTE.len {
+			if REMOTE[i].id == DL_REPO {
+				var mb = 0;
+				REMOTE[i].local_path = match_local_path(card_file(REMOTE[i]), mb);
+				REMOTE[i].exact_mb = mb;
+			}
+		}
+		rebuild_cards();
+		DL_DONE_PATH = copy(DL_DEST);
+		DL_DONE_TITLE = copy(DL_TITLE);
+		DL_DONE_NATIVE = DL_NATIVE;
+	} else {
+		DL_ERR = str("Download failed (code ", rc, "). Check connection or disk space.");
+	}
+	true
+}
+fn pid_file() byte[>..] {
+	let d = home_path(".local/share/ami-atex");
+	make_dirs(d);
+	str(d, "/hub-serve.pid")
+}
+fn stop_custom_serve() {
+	let pf = pid_file();
+	var raw byte[>..] = [];
+	if read_file(pf, raw) {
+		let p, ok = parse_int(trim(raw));
+		if ok && p > 1 && os_kind() != 2 { let _ = c_kill(p as i32, 15); }
+		let _ = delete_file(pf);
+	}
+}
+fn equip_script(model_path const byte[:], alias const byte[:], native_he bool, exe_dir const byte[:]) byte[>..] {
+	let pf = pid_file();
+	str(
+		"PF=", h_shq(pf), "; M=", h_shq(model_path), "; A=", h_shq(alias), "; E=", h_shq(exe_dir), "; ",
+		"if [ -f \"$PF\" ]; then kill $(cat \"$PF\" 2>/dev/null) 2>/dev/null || true; rm -f \"$PF\"; sleep 0.3; fi; ",
+		"for g in \"$E/gpu_yield\" \"$HOME/ai/Amni-Ai/helium/gpu_yield\"; do [ -x \"$g\" ] && \"$g\" adam-helium.service ami-helium.service glimmer-inference.service sabi-inference.service >/dev/null 2>&1 && break; done; ",
+		"B=\"\"; for p in \"$E/bonsai_serve\" /usr/lib/amni-ai-desktop/bonsai_serve \"$HOME/.local/lib/amni-ai-desktop/bonsai_serve\" \"$HOME/ai/Amni-Ai/helium/bonsai_serve\"; do [ -x \"$p\" ] && B=\"$p\" && break; done; ",
+		"L=$(command -v llama-server 2>/dev/null || true); if [ -z \"$L\" ]; then for p in \"$HOME\"/.local/share/ami-llama/*/llama-server; do [ -x \"$p\" ] && L=\"$p\" && break; done; fi; ",
+		"try_b=", if native_he { "1" } else { "0" }, "; ",
+		"if [ \"$try_b\" = 1 ] && [ -n \"$B\" ]; then setsid \"$B\" -m \"$M\" --alias \"$A\" -c 12288 --port 8817 >/dev/null 2>&1 & echo $! >\"$PF\"; for i in $(seq 30); do curl -fs -m 1 http://127.0.0.1:8817/health >/dev/null 2>&1 && exit 0; kill -0 $(cat \"$PF\" 2>/dev/null) 2>/dev/null || break; sleep 0.4; done; fi; ",
+		"if [ -n \"$L\" ]; then setsid \"$L\" -m \"$M\" --alias \"$A\" --host 127.0.0.1 --port 8817 -ngl 99 -fa on -c 12288 --jinja --no-ui --no-warmup >/dev/null 2>&1 & echo $! >\"$PF\"; for i in $(seq 45); do curl -fs -m 1 http://127.0.0.1:8817/health >/dev/null 2>&1 && exit 0; kill -0 $(cat \"$PF\" 2>/dev/null) 2>/dev/null || break; sleep 0.4; done; fi; ",
+		"if [ \"$try_b\" = 0 ] && [ -n \"$B\" ]; then setsid \"$B\" -m \"$M\" --alias \"$A\" -c 12288 --port 8817 >/dev/null 2>&1 & echo $! >\"$PF\"; for i in $(seq 30); do curl -fs -m 1 http://127.0.0.1:8817/health >/dev/null 2>&1 && exit 0; kill -0 $(cat \"$PF\" 2>/dev/null) 2>/dev/null || break; sleep 0.4; done; fi; ",
+		"exit 1"
+	)
+}
+fn count_trainable(dir const byte[:], depth int) int {
+	if depth > 4 || !is_dir(dir) { return 0; }
+	var ls byte[>..] = [];
+	if !list_dir(dir, ls) { return 0; }
+	var n = 0;
+	for nm in split(ls, '\n') {
+		if nm.len == 0 || nm[0] == '.' || nm == "node_modules" || nm == "target" || nm == "build" || nm == "dist" || nm == "venv" || nm == "__pycache__" { continue; }
+		let full = str(dir, if ends_with(dir, "/") { "" } else { "/" }, nm);
+		if is_dir(full) { n += count_trainable(full, depth + 1); }
+		else {
+			let l = h_low(nm);
+			for ext in [".gold", ".amni", ".he", ".py", ".rs", ".ts", ".tsx", ".js", ".mjs", ".kt", ".swift", ".c", ".h", ".cpp", ".go", ".java", ".md", ".txt", ".toml", ".yaml", ".json", ".jsonl"] {
+				if ends_with(l, ext) { n += 1; break; }
+			}
+		}
+		if n >= 500 { return n; }
+	}
+	n
+}
+fn tr_refresh_name() {
+	if LOCAL.len == 0 { TR_OUT_NAME = str("amni-atex-custom"); return; }
+	let b = h_stem(LOCAL[min(TR_BASE, LOCAL.len - 1)].local_path);
+	let tag = if TR_DIRS.len > 0 { h_low(replace(h_base(TR_DIRS[0]), " ", "-")) } else { str("custom") };
+	TR_OUT_NAME = str(b, "-atex-", tag);
+}
+fn tr_add_dir(dir const byte[:]) {
+	let t = str(trim(dir));
+	if t.len == 0 || !is_dir(t) { return; }
+	for d in TR_DIRS { if d == t { return; } }
+	TR_DIRS.push(copy(t));
+	TR_FILES.push(count_trainable(t, 0));
+	tr_refresh_name();
+}
+fn tr_rm_dir(idx int) {
+	if idx < 0 || idx >= TR_DIRS.len { return; }
+	var nd byte[>..][>..] = [];
+	var nf int[>..] = [];
+	for i in 0..TR_DIRS.len {
+		if i != idx { nd.push(copy(TR_DIRS[i])); nf.push(TR_FILES[i]); }
+	}
+	TR_DIRS = copy(nd);
+	TR_FILES = copy(nf);
+	tr_refresh_name();
+}
+fn tr_init(ws const byte[:]) {
+	if !RIG.ready { scan_rig(); }
+	if LOCAL.len == 0 { scan_local(); }
+	if TR_DIRS.len == 0 && ws.len > 1 && ws != home_path("") && is_dir(ws) {
+		var h byte[>..] = []; env("HOME", h);
+		if ws != h { tr_add_dir(ws); }
+	}
+	if TR_OUT_NAME.len == 0 { tr_refresh_name(); }
+}
+fn find_trainer_bin(exe_dir const byte[:]) byte[>..] {
+	for p in [str(exe_dir, "/amni-atex-train"), str("/usr/lib/amni-ai-desktop/amni-atex-train"), home_path(".local/lib/amni-ai-desktop/amni-atex-train"), home_path("ai/amni-ai-restore-wt/helium/amni-atex-train"), home_path("ai/Amni-Ai/helium/amni-atex-train")] {
+		if file_exists(p) { return p; }
+	}
+	str("amni-atex-train")
+}
+fn tr_start(out_name const byte[:], exe_dir const byte[:]) bool {
+	if TR_ON || LOCAL.len == 0 || TR_DIRS.len == 0 { return false; }
+	let base = copy(LOCAL[min(TR_BASE, LOCAL.len - 1)].local_path);
+	let clean_nm = h_stem(trim(if out_name.len > 0 { out_name } else { TR_OUT_NAME[..] }));
+	make_dirs(RIG.vault);
+	let out_gguf = str(RIG.vault, "/", clean_nm, ".gguf");
+	let bin = find_trainer_bin(exe_dir);
+	var av byte[>..][>..] = [];
+	av.push(copy(bin));
+	av.push(copy(base));
+	av.push(copy(out_gguf));
+	for d in TR_DIRS { av.push(copy(d)); }
+	var ev byte[>..][>..] = [];
+	for k in ["PATH", "HOME", "XDG_RUNTIME_DIR", "MESA_VK_DEVICE_SELECT"] {
+		var v byte[>..] = []; if env(k, v) && v.len > 0 { ev.push(str(k, "=", v)); }
+	}
+	TR_ERR.clear(); TR_OUT_PATH.clear(); TR_PATCH_PATH.clear(); TR_LOG.clear();
+	if !proc_spawn(av, ev, TR_PROC) { TR_ERR = str("Could not start amni-atex-train"); return false; }
+	TR_ON = true;
+	TR_STAGE = 1;
+	TR_MSG = str("Starting ATEX spatial indexing & weight-space mipmap solver...");
+	true
+}
+fn tr_cancel() {
+	if !TR_ON { return; }
+	if os_kind() == 2 { let _ = w_kill(TR_PROC.pid, 1); } else { let _ = c_kill(TR_PROC.pid as i32, 15); }
+	var st = zeros(8);
+	if os_kind() != 2 { let _ = c_waitpid(TR_PROC.pid as i32, ffi::ptr(st[..]), 0); c_close(TR_PROC.wfd as i32); c_close(TR_PROC.rfd as i32); }
+	TR_PROC.pid = -1;
+	TR_ON = false;
+	TR_MSG = str("Training canceled");
+}
+fn kv_token(line const byte[:], key const byte[:]) byte[>..] {
+	let p = find(line, key, 0);
+	if p < 0 { return str(""); }
+	let s = p + key.len;
+	var e = s;
+	while e < line.len && line[e] != ' ' && line[e] != '\n' && line[e] != '\r' { e += 1; }
+	str(line[s..e])
+}
+fn fmt_short_num(s const byte[:]) byte[>..] {
+	let dot = find(s, ".", 0);
+	if dot > 0 && dot + 5 < s.len { str(s[..dot + 5]) } else { str(s) }
+}
+fn tr_poll() bool {
+	if !TR_ON { return false; }
+	var changed = false;
+	var ln byte[>..] = [];
+	while proc_line(TR_PROC, 1, ln) {
+		changed = true;
+		TR_LOG.append(ln); TR_LOG.push('\n');
+		if starts_with(ln, "STAGE 1/4") { TR_STAGE = 1; TR_MSG = str(ln[10..]); }
+		else if starts_with(ln, "STAGE 2/4") { TR_STAGE = 2; TR_MSG = str(ln[10..]); }
+		else if starts_with(ln, "STAGE 3/4") { TR_STAGE = 3; TR_MSG = str(ln[10..]); }
+		else if starts_with(ln, "STAGE 4/4") { TR_STAGE = 4; TR_MSG = str(ln[10..]); }
+		else if starts_with(ln, "ATEX_TRAIN_ERR ") { TR_ERR = str(ln[15..]); }
+		else if starts_with(ln, "ATEX_TRAIN_OK ") {
+			TR_OUT_PATH = kv_token(ln, "out=");
+			TR_PATCH_PATH = kv_token(ln, "patch=");
+			let nf, o1 = parse_int(kv_token(ln, "files=")); TR_N_FILES = if o1 { nf } else { 0 };
+			let ns, o2 = parse_int(kv_token(ln, "samples=")); TR_N_SAMPLES = if o2 { ns } else { 0 };
+			let nd, o3 = parse_int(kv_token(ln, "dirty_blocks=")); TR_DIRTY = if o3 { nd } else { 0 };
+			TR_LOSS0 = fmt_short_num(kv_token(ln, "base_loss="));
+			TR_LOSS1 = fmt_short_num(kv_token(ln, "trained_loss="));
+			let ms, o4 = parse_int(kv_token(ln, "ms=")); TR_MS = if o4 { ms } else { 0 };
+		}
+	}
+	var st = zeros(8);
+	let done = if os_kind() == 2 { w_wait(TR_PROC.pid, 0) == 0 } else { c_waitpid(TR_PROC.pid as i32, ffi::ptr(st[..]), 1) == TR_PROC.pid as i32 };
+	if !done { return changed; }
+	let rc = if os_kind() == 2 { 0 } else { (le32(st, 0) >> 8) & 255 };
+	if os_kind() != 2 { c_close(TR_PROC.wfd as i32); c_close(TR_PROC.rfd as i32); }
+	TR_PROC.pid = -1;
+	TR_ON = false;
+	if rc == 0 && TR_OUT_PATH.len > 0 {
+		TR_STAGE = 5;
+		TR_MSG = str("ATEX weight-space mipmap baked into ", h_base(TR_OUT_PATH));
+		scan_local();
+		rebuild_cards();
+	} else if TR_ERR.len == 0 {
+		TR_ERR = str("ATEX training exited with code ", rc);
+	}
+	true
+}
+```

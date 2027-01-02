@@ -1,0 +1,1098 @@
+use std
+into atex_decomp.amni
+```amni
+import os;
+import math;
+import ffi;
+import bonsai_gguf;
+import bonsai_pixels;
+extern "libc.so.6" {
+	fn c_open(path uint, flags i32, mode i32) i32 = "open";
+	fn c_close(fd i32) i32 = "close";
+	fn c_pread(fd i32, ptr uint, len uint, pos uint) int = "pread";
+	fn c_pwrite(fd i32, ptr uint, len uint, pos uint) int = "pwrite";
+	fn c_write(fd i32, ptr uint, len uint) int = "write";
+	fn c_fsync(fd i32) i32 = "fsync";
+	fn c_fstat(fd i32, dst uint) i32 = "fstat";
+	fn c_strtod(s uint, end uint) real = "strtod";
+}
+struct ModelMeta { n_layer int=0, n_embd int=0, n_ff int=0, l_start int=0, n_map int=7, k_leaf int=2, n_shared int=0, out_idx int= -1, has_post bool=false, has_lscale bool=false, res_scale f32=1.0, logit_scale f32=1.0 }
+struct Sample { leaf int=0, id int=0, mode int=0, truth int=0, pred int=0, loss real=0.0, p0 f32=0.25, p1 f32=0.25, p2 f32=0.25, p3 f32=0.25, t0 int=0, t1 int=0, t2 int=0, t3 int=0 }
+struct OrderData { n_map int=7, l_start int=0, n_embd int=0, n_ff int=0, k_leaf int=2, n_shared int=0, n_tiles int=0, tile_perm int[>..]=[], neuron_perm int[>..]=[], attn_nkv int[>..]=[], attn_perm int[>..]=[] }
+fn need(ok bool, code int) { if !ok { print("decomp error ",code); exit(code); } }
+fn p_int(s const byte[:]) int { let v,ok=parse_int(s); need(ok,3); v }
+fn p_real(s const byte[:]) real { var z byte[>..]=[]; z.append(s); z.push(0); c_strtod(ffi::ptr(z[..]),0) }
+fn write_all_fd(fd i32, data const byte[:]) {
+	var off=0;
+	while off<data.len {
+		let step=min(data.len-off,134217728);
+		let n=c_write(fd,ffi::ptr(data[off..off+step]),step as uint);
+		need(n>0,15+1); off+=n;
+	}
+}
+fn leaf_name_ex(l int, muse_nm bool) const byte[:] {
+	if muse_nm {
+		if l==0 { "he_indent" } else if l==1 { "he_types" } else if l==2 { "he_amni" } else if l==3 { "cad_schema" } else if l==4 { "cad_geom" } else if l==5 { "cad_shop" } else if l==5+1 { "py_rust" } else if l==7 { "science" } else { "english" }
+	} else {
+		if l==0 { "python" } else if l==1 { "rust" } else if l==2 { "helium" } else if l==3 { "physics" } else if l==4 { "chemistry" } else if l==5 { "biology" } else if l==5+1 { "logic" } else if l==7 { "reading" } else { "grammar" }
+	}
+}
+fn leaf_name(l int) const byte[:] { leaf_name_ex(l,false) }
+fn silu(x f32) f32 { x/(1.0+(exp((-x) as real) as f32)) }
+fn parse_blk_layer(name const byte[:]) int {
+	if !name.starts_with("blk.") { return -1; }
+	var j=4;
+	while j<name.len && name[j]>='0' && name[j]<='9' { j+=1; }
+	if j==4 || j>=name.len || name[j]!='.' { return -1; }
+	p_int(name[4..j])
+}
+fn inspect_model(g bonsai_gguf::GgufFile&) ModelMeta {
+	var m=ModelMeta{};
+	var max_l= -1;
+	for i in g.tensors.len {
+		let nm=g.tensors[i].name[..];
+		let bl=parse_blk_layer(nm);
+		if bl>max_l { max_l=bl; }
+		if nm.ends_with(".ffn_down.weight") { m.n_ff=g.tensors[i].ne0; m.n_embd=g.tensors[i].ne1; }
+		if nm=="output.weight" { m.out_idx=i; }
+		if nm.ends_with(".post_ffw_norm.weight") { m.has_post=true; }
+		if nm.ends_with(".layer_output_scale.weight") { m.has_lscale=true; }
+	}
+	need(max_l>=7 && m.n_embd>0 && m.n_ff>0 && m.n_ff%256==0 && m.n_embd%4==0,4);
+	m.n_layer=max_l+1;
+	m.l_start=m.n_layer-m.n_map;
+	if m.out_idx<0 { m.out_idx=bonsai_gguf::find_tensor(g,"token_embd.weight"); }
+	need(m.out_idx>=0,5);
+	let nt=m.n_ff/256;
+	m.k_leaf=(nt-2)/9;
+	if m.k_leaf>3 { m.k_leaf=3; }
+	if m.k_leaf<1 { m.k_leaf=1; }
+	m.n_shared=nt-9*m.k_leaf;
+	need(m.n_shared>0,7);
+	m.res_scale=if g.res_scale>0.0 { g.res_scale } else { 1.0 };
+	m.logit_scale=if g.logit_scale>0.0 { g.logit_scale } else { 1.0 };
+	m
+}
+fn read_csv(path const byte[:]) Sample[>..] {
+	var raw byte[>..]=[]; need(read_file(path,raw),8);
+	var out Sample[>..]=[];
+	for line in split(raw[..],'\n') {
+		if line.len==0 || line.starts_with("leaf,") { continue; }
+		let f=split(line,','); need(f.len>=14,9);
+		out.push(Sample{leaf:p_int(f[0]),id:p_int(f[1]),mode:p_int(f[2]),truth:p_int(f[3]),pred:p_int(f[4]),loss:p_real(f[5]),p0:p_real(f[6]) as f32,p1:p_real(f[7]) as f32,p2:p_real(f[8]) as f32,p3:p_real(f[9]) as f32,t0:p_int(f[10]),t1:p_int(f[11]),t2:p_int(f[12]),t3:p_int(f[13])});
+	}
+	out
+}
+fn read_embd(path const byte[:], n_out int&, dim_out int&) f32[>..] {
+	var raw byte[>..]=[]; need(read_file(path,raw) && raw.len>=16,10);
+	var hdr u32[4]=[0;4]; ffi::write(ffi::ptr(bytes_of(hdr[..])),raw[..16]);
+	need(hdr[0]==0x454D4244 && hdr[1]==1,11);
+	n_out=hdr[2] as int; dim_out=hdr[3] as int;
+	need(raw.len==16+n_out*dim_out*4,12);
+	var out f32[>..]=[]; out.resize(n_out*dim_out,0.0);
+	ffi::write(ffi::ptr(bytes_of(out[..])),raw[16..]);
+	out
+}
+fn read_norm_vec(g bonsai_gguf::GgufFile&, name const byte[:], n int) f32[>..] {
+	var out f32[>..]=[]; out.resize(n,1.0);
+	let idx=bonsai_gguf::find_tensor(g,name);
+	if idx<0 { return out; }
+	let ti=g.tensors[idx];
+	if ti.ttype!=0 || (ti.nbytes as int)!=n*4 { return out; }
+	ffi::write(ffi::ptr(bytes_of(out[..])),ffi::bytes(g.base+ti.off,n*4));
+	out
+}
+fn read_row_f32(g bonsai_gguf::GgufFile&, ti bonsai_gguf::TensorInfo, row int, out f32[:]) {
+	let cols=ti.ne0; let nb=cols/256; let step=bonsai_pixels::tile_bytes(ti.ttype);
+	need(step>0 && row>=0 && row<ti.ne1 && out.len==cols,13);
+	let rbase=g.base+ti.off+((row*nb*step) as uint);
+	var tmp byte[272]=[0;272];
+	for b in nb {
+		let sl=tmp[..step];
+		ffi::read(rbase+((b*step) as uint),sl);
+		bonsai_pixels::unpack_tile256(ti.ttype,sl,out[b*256..(b+1)*256]);
+	}
+}
+fn read_down_col_f32(g bonsai_gguf::GgufFile&, ti bonsai_gguf::TensorInfo, col int, out f32[:]) {
+	let nb_row=ti.ne0/256; let step=bonsai_pixels::tile_bytes(ti.ttype);
+	let blk_x=col/256; let local=col%256;
+	need(step>0 && col>=0 && col<ti.ne0 && out.len==ti.ne1,14);
+	var tmp byte[272]=[0;272]; var vals f32[256]=[0.0;256];
+	for r in ti.ne1 {
+		let sl=tmp[..step];
+		let off=ti.off+(((r*nb_row+blk_x)*step) as uint);
+		ffi::read(g.base+off,sl);
+		bonsai_pixels::unpack_tile256(ti.ttype,sl,vals[..]);
+		out[r]=vals[local];
+	}
+}
+fn save_atex(path const byte[:], w_px int, h_px int, vals const u16[:]) {
+	var hdr u32[5]=[0x41544558,65537,w_px as! u32,h_px as! u32,(w_px*h_px*4) as! u32];
+	var blob byte[>..]=[]; blob.append(bytes_of(hdr[..])); blob.append(bytes_of(vals));
+	need(write_file(path,blob[..]),15);
+}
+fn load_atex(path const byte[:], w_px int&, h_px int&) u16[>..] {
+	var raw byte[>..]=[]; need(read_file(path,raw) && raw.len>=28,17);
+	var hdr u32[5]=[0;5]; ffi::write(ffi::ptr(bytes_of(hdr[..])),raw[..20]);
+	need(hdr[0]==0x41544558 && hdr[1]==65537,18);
+	w_px=hdr[2] as int; h_px=hdr[3] as int;
+	need((hdr[4] as int)==w_px*h_px*4 && raw.len==20+w_px*h_px*8,19);
+	var vals u16[>..]=[]; vals.resize(w_px*h_px*4,0);
+	ffi::write(ffi::ptr(bytes_of(vals[..])),raw[20..]);
+	vals
+}
+fn save_order(path const byte[:], od OrderData&) {
+	var hdr u32[8]=[0x4F524452,1,od.n_map as! u32,od.l_start as! u32,od.n_embd as! u32,od.n_ff as! u32,od.k_leaf as! u32,od.n_shared as! u32];
+	var blob byte[>..]=[]; blob.append(bytes_of(hdr[..]));
+	blob.append(bytes_of(od.tile_perm[..]));
+	blob.append(bytes_of(od.neuron_perm[..]));
+	blob.append(bytes_of(od.attn_nkv[..]));
+	blob.append(bytes_of(od.attn_perm[..]));
+	need(write_file(path,blob[..]),20);
+}
+fn load_order(path const byte[:]) OrderData {
+	var raw byte[>..]=[]; need(read_file(path,raw) && raw.len>=32,21);
+	var hdr u32[8]=[0;8]; ffi::write(ffi::ptr(bytes_of(hdr[..])),raw[..32]);
+	need(hdr[0]==0x4F524452 && hdr[1]==1,22);
+	var od=OrderData{n_map:hdr[2] as int,l_start:hdr[3] as int,n_embd:hdr[4] as int,n_ff:hdr[5] as int,k_leaf:hdr[7-1] as int,n_shared:hdr[7] as int,n_tiles:0,tile_perm:[],neuron_perm:[],attn_nkv:[],attn_perm:[]};
+	od.n_tiles=od.n_ff/256;
+	let tp_n=od.n_map*od.n_tiles;
+	let np_n=od.n_map*9*256;
+	var off=32;
+	od.tile_perm.resize(tp_n,0); ffi::write(ffi::ptr(bytes_of(od.tile_perm[..])),raw[off..off+tp_n*8]); off+=tp_n*8;
+	od.neuron_perm.resize(np_n,0); ffi::write(ffi::ptr(bytes_of(od.neuron_perm[..])),raw[off..off+np_n*8]); off+=np_n*8;
+	od.attn_nkv.resize(od.n_map,0); ffi::write(ffi::ptr(bytes_of(od.attn_nkv[..])),raw[off..off+od.n_map*8]); off+=od.n_map*8;
+	var an=0; for k in od.n_map { an+=od.attn_nkv[k]; }
+	od.attn_perm.resize(an,0); if an>0 { ffi::write(ffi::ptr(bytes_of(od.attn_perm[..])),raw[off..off+an*8]); }
+	od
+}
+fn rms_vec(x const f32[:], scale const f32[:], out f32[:]) {
+	var ss real=0.0;
+	for v in x { ss+=(v*v) as real; }
+	let inv=1.0/(sqrt(ss/(x.len as real)+0.000001) as f32);
+	for i in x.len { out[i]=x[i]*inv*scale[i]; }
+}
+fn normalize_vec(x const f32[:], out f32[:]) f32 {
+	var ss real=0.0;
+	for v in x { ss+=(v*v) as real; }
+	let nrm=sqrt(ss+0.000000000001) as f32;
+	for i in x.len { out[i]=x[i]/nrm; }
+	nrm
+}
+fn dot_f32(a const f32[:], b const f32[:]) f32 {
+	var s f32=0.0;
+	for i in a.len { s+=a[i]*b[i]; }
+	s
+}
+fn has_id(ids const int[:], v int) bool {
+	for x in ids { if x==v { return true; } }
+	false
+}
+fn pnorm_safe(v f32) f32 { if fabs(v as real)>0.1 { v } else if v<0.0 { -0.1 } else { 0.1 } }
+fn band_tile_pos(od OrderData&, band int, layer_rel int, sub int) int {
+	if band==0 { layer_rel*od.n_shared+sub } else { od.n_map*od.n_shared+((band-1)*od.n_map+layer_rel)*od.k_leaf+sub }
+}
+fn tile_energy_impact(g bonsai_gguf::GgufFile&, ti_gate bonsai_gguf::TensorInfo, ti_up bonsai_gguf::TensorInfo, ti_down bonsai_gguf::TensorInfo, tile int, d int, n_imp f32[:]) real {
+	let sg=bonsai_pixels::tile_bytes(ti_gate.ttype); let su=bonsai_pixels::tile_bytes(ti_up.ttype); let sd=bonsai_pixels::tile_bytes(ti_down.ttype);
+	let nb_in=d/256; let nb_ff=ti_down.ne0/256;
+	var buf byte[272]=[0;272]; var vals f32[256]=[0.0;256];
+	var ge f32[256]=[0.0;256]; var ue f32[256]=[0.0;256]; var de f32[256]=[0.0;256];
+	for n in 256 {
+		let row=tile*256+n;
+		var gss f32=0.0; var uss f32=0.0;
+		for b in nb_in {
+			let sgsl=buf[..sg]; ffi::read(g.base+ti_gate.off+(((row*nb_in+b)*sg) as uint),sgsl); bonsai_pixels::unpack_tile256(ti_gate.ttype,sgsl,vals[..]);
+			for k in 256 { gss+=vals[k]*vals[k]; }
+			let susl=buf[..su]; ffi::read(g.base+ti_up.off+(((row*nb_in+b)*su) as uint),susl); bonsai_pixels::unpack_tile256(ti_up.ttype,susl,vals[..]);
+			for k in 256 { uss+=vals[k]*vals[k]; }
+		}
+		ge[n]=sqrt(gss as real) as f32; ue[n]=sqrt(uss as real) as f32;
+	}
+	for r in d {
+		let sdsl=buf[..sd]; ffi::read(g.base+ti_down.off+(((r*nb_ff+tile)*sd) as uint),sdsl); bonsai_pixels::unpack_tile256(ti_down.ttype,sdsl,vals[..]);
+		for n in 256 { de[n]+=vals[n]*vals[n]; }
+	}
+	var tot real=0.0;
+	for n in 256 {
+		let imp=(sqrt(de[n] as real)*(ge[n]+ue[n]) as real);
+		n_imp[n]=imp as f32; tot+=imp;
+	}
+	tot
+}
+fn sort_tile_neurons(n_imp const f32[:], perm int[:]) {
+	for i in 256 { perm[i]=i; }
+	for i in 1..256 {
+		let key=perm[i]; let kv=n_imp[key]; var j=i-1;
+		while j>=0 && n_imp[perm[j]]>kv { perm[j+1]=perm[j]; j-=1; }
+		perm[j+1]=key;
+	}
+}
+fn write_tile_to_atex(g bonsai_gguf::GgufFile&, ti_gate bonsai_gguf::TensorInfo, ti_up bonsai_gguf::TensorInfo, ti_down bonsai_gguf::TensorInfo, tile int, d int, nperm const int[:], use_perm bool, dst u16[:], row_off int) {
+	var row_buf f32[>..]=[]; row_buf.resize(d,0.0);
+	for ni in 256 {
+		let src_n=if use_perm { nperm[ni] } else { ni };
+		let ridx=tile*256+src_n;
+		read_row_f32(g,ti_gate,ridx,row_buf[..]);
+		let g_off=(row_off+ni)*d;
+		for c in d { dst[g_off+c]=std_f32_to_f16(row_buf[c]) as! u16; }
+		read_row_f32(g,ti_up,ridx,row_buf[..]);
+		let u_off=(row_off+256+ni)*d;
+		for c in d { dst[u_off+c]=std_f32_to_f16(row_buf[c]) as! u16; }
+	}
+	let nb_ff=ti_down.ne0/256; let sd=bonsai_pixels::tile_bytes(ti_down.ttype);
+	var buf byte[272]=[0;272]; var vals f32[256]=[0.0;256];
+	for c in d {
+		let sdsl=buf[..sd]; ffi::read(g.base+ti_down.off+(((c*nb_ff+tile)*sd) as uint),sdsl); bonsai_pixels::unpack_tile256(ti_down.ttype,sdsl,vals[..]);
+		for ni in 256 {
+			let src_n=if use_perm { nperm[ni] } else { ni };
+			dst[(row_off+512+ni)*d+c]=std_f32_to_f16(vals[src_n]) as! u16;
+		}
+	}
+}
+fn detect_post_norm(g bonsai_gguf::GgufFile&, m ModelMeta&, fit_s const Sample[:], embd const f32[:], d int) bool {
+	let ti_o=g.tensors[m.out_idx];
+	let onorm=read_norm_vec(g,"output_norm.weight",d);
+	var wr f32[>..]=[]; wr.resize(4*d,0.0); var rn f32[>..]=[]; rn.resize(d,0.0);
+	var s_raw real=0.0; var s_nrm real=0.0; var cnt=0;
+	let n_chk=min(fit_s.len,25);
+	let step=max(1,fit_s.len/max(1,n_chk));
+	for q in n_chk {
+		let i=min(fit_s.len-1,q*step);
+		let sm=fit_s[i];
+		let h=embd[i*d..(i+1)*d];
+		rms_vec(h,onorm[..],rn[..]);
+		let tids=[sm.t0,sm.t1,sm.t2,sm.t3];
+		let ps=[sm.p0,sm.p1,sm.p2,sm.p3];
+		var lr f32[4]=[0.0;4]; var ln f32[4]=[0.0;4];
+		for k in 4 {
+			read_row_f32(g,ti_o,tids[k],wr[k*d..(k+1)*d]);
+			lr[k]=dot_f32(wr[k*d..(k+1)*d],h)*m.logit_scale;
+			ln[k]=dot_f32(wr[k*d..(k+1)*d],rn[..])*m.logit_scale;
+		}
+		var mr f32=0.0; var mn f32=0.0; var mp f32=0.0;
+		for k in 4 { mr+=lr[k]; mn+=ln[k]; mp+=log(max(ps[k] as real,0.000001)) as f32; }
+		mr*=0.25; mn*=0.25; mp*=0.25;
+		for k in 4 {
+			let lp=(log(max(ps[k] as real,0.000001)) as f32)-mp;
+			s_raw+=((lr[k]-mr)*lp) as real;
+			s_nrm+=((ln[k]-mn)*lp) as real;
+		}
+		cnt+=1;
+	}
+	print("norm_probe raw_corr=",s_raw," rms_corr=",s_nrm," cnt=",cnt);
+	cnt>0 && s_raw>s_nrm
+}
+fn solve_linear(n int, a real[:], b real[:], x real[:]) bool {
+	for i in n {
+		var piv=i;
+		for r in (i+1)..n { if fabs(a[r*n+i])>fabs(a[piv*n+i]) { piv=r; } }
+		if fabs(a[piv*n+i])<0.000000000001 { return false; }
+		if piv!=i {
+			for c in i..n { let t=a[i*n+c]; a[i*n+c]=a[piv*n+c]; a[piv*n+c]=t; }
+			let tb=b[i]; b[i]=b[piv]; b[piv]=tb;
+		}
+		let dv=a[i*n+i];
+		for r in (i+1)..n {
+			let f=a[r*n+i]/dv;
+			for c in i..n { a[r*n+c]-=f*a[i*n+c]; }
+			b[r]-=f*b[i];
+		}
+	}
+	var i=n-1;
+	while i>=0 {
+		var s=b[i];
+		for c in (i+1)..n { s-=a[i*n+c]*x[c]; }
+		x[i]=s/a[i*n+i]; i-=1;
+	}
+	true
+}
+fn cmd_export(model_path const byte[:], fit_csv const byte[:], fit_embd const byte[:], prefix const byte[:]) {
+	let t0=clock();
+	var g=bonsai_gguf::GgufFile{}; need(bonsai_gguf::open_gguf(model_path,g,false),30);
+	let m=inspect_model(g);
+	let fit_s=read_csv(fit_csv);
+	var n_fit=0; var dim=0; let embd=read_embd(fit_embd,n_fit,dim);
+	need(dim==m.n_embd && n_fit==fit_s.len,31);
+	let d=m.n_embd; let w_px=d/4; let nt=m.n_ff/256;
+	var od=OrderData{n_map:m.n_map,l_start:m.l_start,n_embd:d,n_ff:m.n_ff,k_leaf:m.k_leaf,n_shared:m.n_shared,n_tiles:nt,tile_perm:[],neuron_perm:[],attn_nkv:[],attn_perm:[]};
+	od.tile_perm.resize(m.n_map*nt,0);
+	od.neuron_perm.resize(m.n_map*9*256,0);
+	od.attn_nkv.resize(m.n_map,0);
+	var dom_mu f32[>..]=[]; dom_mu.resize(3*d,0.0); var dom_cnt int[3]=[0;3];
+	var leaf_mu f32[>..]=[]; leaf_mu.resize(9*d,0.0); var leaf_cnt int[9]=[0;9];
+	var zvec f32[>..]=[]; zvec.resize(d,0.0);
+	for i in n_fit {
+		let _=normalize_vec(embd[i*d..(i+1)*d],zvec[..]);
+		let c=fit_s[i].leaf; let dm=c/3;
+		dom_cnt[dm]+=1; leaf_cnt[c]+=1;
+		for j in d { dom_mu[dm*d+j]+=zvec[j]; leaf_mu[c*d+j]+=zvec[j]; }
+	}
+	for dm in 3 { let inv=1.0/(max(1,dom_cnt[dm]) as f32); for j in d { dom_mu[dm*d+j]*=inv; } }
+	for c in 9 { let inv=1.0/(max(1,leaf_cnt[c]) as f32); for j in d { leaf_mu[c*d+j]*=inv; } }
+	let muse_nm=prefix.ends_with("m15");
+	var h_shared=m.n_map*m.n_shared*768; var h_leaf=m.n_map*m.k_leaf*768;
+	var sh_p byte[>..]=[]; sh_p.append(str(prefix,"-shared.atex")); sh_p.push(0);
+	let sh_fd=c_open(ffi::ptr(sh_p[..]),577,384); need(sh_fd>=0,37);
+	var sh_hdr u32[5]=[0x41544558,65537,w_px as! u32,h_shared as! u32,(w_px*h_shared*4) as! u32];
+	write_all_fd(sh_fd,bytes_of(sh_hdr[..]));
+	var lf_fd i32[9]=[-1;9];
+	var lf_hdr u32[5]=[0x41544558,65537,w_px as! u32,h_leaf as! u32,(w_px*h_leaf*4) as! u32];
+	for c in 9 {
+		var lp_f byte[>..]=[]; lp_f.append(str(prefix,"-neutral-",leaf_name_ex(c,muse_nm),".atex")); lp_f.push(0);
+		lf_fd[c]=c_open(ffi::ptr(lp_f[..]),577,384); need(lf_fd[c]>=0,38);
+		write_all_fd(lf_fd[c],bytes_of(lf_hdr[..]));
+	}
+	var shared_layer u16[>..]=[]; shared_layer.resize(m.n_shared*768*d,0);
+	var leaf_layer u16[>..]=[]; leaf_layer.resize(9*m.k_leaf*768*d,0);
+	var n_imp f32[256]=[0.0;256];
+	var best_nimp f32[256]=[0.0;256];
+	var attn_rows int[>..]=[];
+	for lr in m.n_map {
+		let il=m.l_start+lr;
+		let lp=str("blk.",il,".");
+		let gate_i=bonsai_gguf::find_tensor(g,str(lp,"ffn_gate.weight"));
+		let up_i=bonsai_gguf::find_tensor(g,str(lp,"ffn_up.weight"));
+		let down_i=bonsai_gguf::find_tensor(g,str(lp,"ffn_down.weight"));
+		let ao_i=bonsai_gguf::find_tensor(g,str(lp,"attn_output.weight"));
+		need(gate_i>=0 && up_i>=0 && down_i>=0 && ao_i>=0,32);
+		let ti_g=g.tensors[gate_i]; let ti_u=g.tensors[up_i]; let ti_d=g.tensors[down_i]; let ti_ao=g.tensors[ao_i];
+		let ak_i=bonsai_gguf::find_tensor(g,str(lp,"attn_k.weight"));
+		let nkv=if ak_i>=0 { if ti_ao.ne0/g.tensors[ak_i].ne1==4 { 2 } else { 8 } } else { 4 };
+		od.attn_nkv[lr]=nkv;
+		var a_en real[8]=[0.0;8];
+		let o_cols=ti_ao.ne0; let o_grp=o_cols/nkv;
+		for grp in nkv {
+			var acc real=0.0;
+			let c_sample=min(o_grp,64);
+			var col_v f32[>..]=[]; col_v.resize(d,0.0);
+			for s in c_sample {
+				let c=grp*o_grp+s*(o_grp/c_sample);
+				read_down_col_f32(g,ti_ao,c,col_v[..]);
+				let proj=dot_f32(col_v[..],dom_mu[0..d]);
+				acc+=(proj*proj) as real;
+			}
+			a_en[grp]=acc;
+		}
+		var aperm int[8]=[0;8]; for h in nkv { aperm[h]=h; }
+		for h in 1..nkv {
+			let key=aperm[h]; let kv=a_en[key]; var j=h-1;
+			while j>=0 && a_en[aperm[j]]<kv { aperm[j+1]=aperm[j]; j-=1; }
+			aperm[j+1]=key;
+		}
+		for h in nkv { od.attn_perm.push(aperm[h]); }
+		let _=attn_rows;
+		var imp real[>..]=[]; imp.resize(nt,0.0); var sel real[>..]=[]; sel.resize(nt*9,0.0);
+		var used bool[>..]=[]; used.resize(nt,false);
+		var per_tile_nimp f32[>..]=[]; per_tile_nimp.resize(nt*256,0.0);
+		for t in nt {
+			imp[t]=tile_energy_impact(g,ti_g,ti_u,ti_d,t,d,n_imp[..]);
+			for n in 256 { per_tile_nimp[t*256+n]=n_imp[n]; }
+			var dot_l real[9]=[0.0;9];
+			var rbuf f32[>..]=[]; rbuf.resize(d,0.0);
+			for sn in 4 {
+				read_row_f32(g,ti_g,t*256+sn*64,rbuf[..]);
+				for c in 9 { let dv=dot_f32(rbuf[..],leaf_mu[c*d..(c+1)*d]); dot_l[c]+=(dv*dv) as real; }
+			}
+			var mu_e real=0.0; for c in 9 { mu_e+=dot_l[c]; } mu_e/=9.0;
+			for c in 9 { sel[t*9+c]=dot_l[c]-mu_e; }
+		}
+		let l_stride=m.k_leaf*768*d;
+		for c in 9 {
+			var q_tile= -1;
+			for t in nt { if !used[t] && (q_tile<0 || imp[t]<imp[q_tile]) { q_tile=t; } }
+			need(q_tile>=0,33); used[q_tile]=true;
+			let np_off=(lr*9+c)*256;
+			for n in 256 { best_nimp[n]=per_tile_nimp[q_tile*256+n]; }
+			sort_tile_neurons(best_nimp[..],od.neuron_perm[np_off..np_off+256]);
+			od.tile_perm[lr*nt+m.n_shared+c*m.k_leaf]=q_tile;
+			write_tile_to_atex(g,ti_g,ti_u,ti_d,q_tile,d,od.neuron_perm[np_off..np_off+256],true,leaf_layer[c*l_stride..(c+1)*l_stride],0);
+		}
+		for s in 1..m.k_leaf {
+			for c in 9 {
+				var bt= -1;
+				for t in nt { if !used[t] && (bt<0 || sel[t*9+c]>sel[bt*9+c]) { bt=t; } }
+				need(bt>=0,34); used[bt]=true;
+				od.tile_perm[lr*nt+m.n_shared+c*m.k_leaf+s]=bt;
+				write_tile_to_atex(g,ti_g,ti_u,ti_d,bt,d,od.neuron_perm[0..256],false,leaf_layer[c*l_stride..(c+1)*l_stride],s*768);
+			}
+		}
+		var si=0;
+		for t in nt {
+			if used[t] { continue; }
+			od.tile_perm[lr*nt+si]=t;
+			write_tile_to_atex(g,ti_g,ti_u,ti_d,t,d,od.neuron_perm[0..256],false,shared_layer[..],si*768);
+			si+=1;
+		}
+		need(si==m.n_shared,35);
+		write_all_fd(sh_fd,bytes_of(shared_layer[..]));
+		for c in 9 { write_all_fd(lf_fd[c],bytes_of(leaf_layer[c*l_stride..(c+1)*l_stride])); }
+	}
+	save_order(str(prefix,".order"),od);
+	need(c_close(sh_fd)==0,39);
+	for c in 9 { need(c_close(lf_fd[c])==0,39); }
+	print("export_ok layers=",m.n_map," d=",d," shared_tiles=",m.n_shared," k_leaf=",m.k_leaf," ms=",(clock()-t0)*1000.0);
+}
+fn fit_ridge_pair(nf int, d int, hz_f const f32[:], k_gram const real[:], y_g const real[:], y_u const real[:], w_wt const real[:], mean_nrm f32, lam real, wg_out f32[:], wu_out f32[:]) {
+	var ag real[>..]=[]; ag.resize(nf*nf,0.0); var au real[>..]=[]; au.resize(nf*nf,0.0);
+	var bg real[>..]=[]; bg.resize(nf,0.0); var bu real[>..]=[]; bu.resize(nf,0.0);
+	var xg real[>..]=[]; xg.resize(nf,0.0); var xu real[>..]=[]; xu.resize(nf,0.0);
+	for i in nf {
+		let wi=w_wt[i];
+		bg[i]=wi*y_g[i]; bu[i]=wi*y_u[i];
+		for q in nf {
+			let v=wi*k_gram[i*nf+q]+(if i==q { lam } else { 0.0 });
+			ag[i*nf+q]=v; au[i*nf+q]=v;
+		}
+	}
+	let okg=solve_linear(nf,ag[..],bg[..],xg[..]);
+	let oku=solve_linear(nf,au[..],bu[..],xu[..]);
+	need(okg && oku,43);
+	let inv_n=1.0/max(0.001,mean_nrm);
+	for j in d {
+		var sg real=0.0; var su real=0.0;
+		for i in nf { let hv=hz_f[i*d+j] as real; sg+=xg[i]*hv; su+=xu[i]*hv; }
+		wg_out[j]=f16_lo(std_f32_to_f16((sg as f32)*inv_n));
+		wu_out[j]=f16_lo(std_f32_to_f16((su as f32)*inv_n));
+	}
+}
+fn measure_ffn_rms(g bonsai_gguf::GgufFile&, last_l int, zf const f32[:], nf int, d int, n_ff int) f32 {
+	let lp=str("blk.",last_l,".");
+	let gi=bonsai_gguf::find_tensor(g,str(lp,"ffn_gate.weight"));
+	let ui=bonsai_gguf::find_tensor(g,str(lp,"ffn_up.weight"));
+	let di=bonsai_gguf::find_tensor(g,str(lp,"ffn_down.weight"));
+	if gi<0 || ui<0 || di<0 { return 1.0; }
+	let ti_g=g.tensors[gi]; let ti_u=g.tensors[ui]; let ti_d=g.tensors[di];
+	let ns=min(8,nf);
+	var zs f32[>..]=[]; zs.resize(ns*d,0.0);
+	for q in ns {
+		let si=q*(nf/ns);
+		for j in d { zs[q*d+j]=zf[si*d+j]; }
+	}
+	var act f32[>..]=[]; act.resize(ns*n_ff,0.0);
+	var rg f32[>..]=[]; rg.resize(d,0.0); var ru f32[>..]=[]; ru.resize(d,0.0);
+	for r in n_ff {
+		read_row_f32(g,ti_g,r,rg[..]);
+		read_row_f32(g,ti_u,r,ru[..]);
+		for q in ns {
+			let zq=zs[q*d..(q+1)*d];
+			act[q*n_ff+r]=silu(dot_f32(rg[..],zq))*dot_f32(ru[..],zq);
+		}
+	}
+	var rd f32[>..]=[]; rd.resize(n_ff,0.0);
+	var yss real[8]=[0.0;8];
+	for c in d {
+		read_row_f32(g,ti_d,c,rd[..]);
+		for q in ns {
+			let v=dot_f32(rd[..],act[q*n_ff..(q+1)*n_ff]);
+			yss[q]+=(v*v) as real;
+		}
+	}
+	var sum_rms real=0.0;
+	for q in ns { sum_rms+=sqrt(yss[q]/(d as real)); }
+	max(0.05,(sum_rms/(ns as real)) as f32)
+}
+fn estimate_post_rms(g bonsai_gguf::GgufFile&, m ModelMeta&, d int) f32 {
+	var sum real=1.0;
+	for l in m.n_layer {
+		let ap=read_norm_vec(g,str("blk.",l,".post_attention_norm.weight"),d);
+		let fp=read_norm_vec(g,str("blk.",l,".post_ffw_norm.weight"),d);
+		var sa real=0.0; var sf real=0.0;
+		for j in d { sa+=(ap[j]*ap[j]) as real; sf+=(fp[j]*fp[j]) as real; }
+		sum+=sa/(d as real)+sf/(d as real);
+	}
+	max(0.5,sqrt(sum) as f32)
+}
+fn cmd_fit(model_path const byte[:], fit_csv const byte[:], fit_embd const byte[:], dev_csv const byte[:], dev_embd const byte[:], prefix const byte[:], amp_arg f32) {
+	let t0=clock();
+	let muse_nm=prefix.ends_with("m15");
+	var g=bonsai_gguf::GgufFile{}; need(bonsai_gguf::open_gguf(model_path,g,false),40);
+	let m=inspect_model(g); let d=m.n_embd; let w_px=d/4;
+	let od=load_order(str(prefix,".order"));
+	let fit_s=read_csv(fit_csv); let dev_s=read_csv(dev_csv);
+	var nf=0; var nd=0; var df=0; var dd=0;
+	let ef=read_embd(fit_embd,nf,df); let ed=read_embd(dev_embd,nd,dd);
+	need(df==d && dd==d && nf==fit_s.len && nd==dev_s.len,41);
+	let is_post=detect_post_norm(g,m,fit_s[..],ef[..],d);
+	let onorm=read_norm_vec(g,"output_norm.weight",d);
+	let last_l=m.n_layer-1;
+	let ffn_norm=read_norm_vec(g,str("blk.",last_l,".ffn_norm.weight"),d);
+	let pnorm=read_norm_vec(g,str("blk.",last_l,".post_ffw_norm.weight"),d);
+	var lscale f32=1.0;
+	if m.has_lscale { let ls=read_norm_vec(g,str("blk.",last_l,".layer_output_scale.weight"),1); lscale=ls[0]; }
+	let ti_o=g.tensors[m.out_idx];
+	var zf f32[>..]=[]; zf.resize(nf*d,0.0); var zd f32[>..]=[]; zd.resize(nd*d,0.0);
+	var tmp f32[>..]=[]; tmp.resize(d,0.0);
+	for i in nf {
+		let h=ef[i*d..(i+1)*d];
+		if is_post {
+			for j in d { tmp[j]=if fabs(onorm[j] as real)>0.001 { h[j]/onorm[j] } else { h[j] }; }
+			rms_vec(tmp[..],ffn_norm[..],zf[i*d..(i+1)*d]);
+		} else { rms_vec(h,ffn_norm[..],zf[i*d..(i+1)*d]); }
+	}
+	for i in nd {
+		let h=ed[i*d..(i+1)*d];
+		if is_post {
+			for j in d { tmp[j]=if fabs(onorm[j] as real)>0.001 { h[j]/onorm[j] } else { h[j] }; }
+			rms_vec(tmp[..],ffn_norm[..],zd[i*d..(i+1)*d]);
+		} else { rms_vec(h,ffn_norm[..],zd[i*d..(i+1)*d]); }
+	}
+	var hz_f f32[>..]=[]; hz_f.resize(nf*d,0.0); var nrm_f f32[>..]=[]; nrm_f.resize(nf,0.0);
+	for i in nf { nrm_f[i]=max(0.001,normalize_vec(zf[i*d..(i+1)*d],hz_f[i*d..(i+1)*d])); }
+	var k_gram real[>..]=[]; k_gram.resize(nf*nf,0.0);
+	for i in nf {
+		for q in i..nf {
+			let kv=dot_f32(hz_f[i*d..(i+1)*d],hz_f[q*d..(q+1)*d]) as real;
+			k_gram[i*nf+q]=kv; k_gram[q*nf+i]=kv;
+		}
+	}
+	var rms_hf f32[>..]=[]; rms_hf.resize(nf,0.0); var rms_hd f32[>..]=[]; rms_hd.resize(nd,0.0);
+	var rms_h f32=0.0;
+	if is_post {
+		rms_h=estimate_post_rms(g,m,d);
+		for i in nf { rms_hf[i]=rms_h; }
+		for i in nd { rms_hd[i]=rms_h; }
+	} else {
+		for i in nf {
+			var ss real=0.0; let h=ef[i*d..(i+1)*d];
+			for j in d { ss+=(h[j]*h[j]) as real; }
+			rms_hf[i]=max(0.05,sqrt(ss/(d as real)) as f32); rms_h+=rms_hf[i];
+		}
+		rms_h/=(nf as f32);
+		for i in nd {
+			var ss real=0.0; let h=ed[i*d..(i+1)*d];
+			for j in d { ss+=(h[j]*h[j]) as real; }
+			rms_hd[i]=max(0.05,sqrt(ss/(d as real)) as f32);
+		}
+	}
+	let rms_ffn=if m.has_post { measure_ffn_rms(g,last_l,zf[..],nf,d,m.n_ff) } else { 1.0 as f32 };
+	let amp=if amp_arg>0.0 { amp_arg } else { rms_h*rms_ffn };
+	let multi_post=m.has_post && m.logit_scale<0.5;
+	let inv_ls: f32=if multi_post { 1.0/max(0.05,m.logit_scale) } else { 1.0 };
+	let n_edit=if multi_post { min(m.n_map,4) } else { 1 };
+	var edit_fnorm f32[>..]=[]; edit_fnorm.resize(n_edit*d,1.0);
+	var edit_pnorm f32[>..]=[]; edit_pnorm.resize(n_edit*d,1.0);
+	var edit_rffn f32[4]=[1.0;4];
+	if n_edit==1 {
+		for j in d { edit_fnorm[j]=ffn_norm[j]; edit_pnorm[j]=pnorm[j]; }
+		edit_rffn[0]=rms_ffn;
+	} else {
+		var zf_e f32[>..]=[]; zf_e.resize(nf*d,0.0);
+		for e in n_edit {
+			let il=m.l_start+(m.n_map-n_edit+e);
+			let fn_e=read_norm_vec(g,str("blk.",il,".ffn_norm.weight"),d);
+			let pn_e=read_norm_vec(g,str("blk.",il,".post_ffw_norm.weight"),d);
+			for j in d { edit_fnorm[e*d+j]=fn_e[j]; edit_pnorm[e*d+j]=pn_e[j]; }
+			if e==n_edit-1 { edit_rffn[e]=rms_ffn; } else {
+				for i in nf { rms_vec(ef[i*d..(i+1)*d],fn_e[..],zf_e[i*d..(i+1)*d]); }
+				edit_rffn[e]=measure_ffn_rms(g,il,zf_e[..],nf,d,m.n_ff);
+			}
+		}
+	}
+	var abcd_ids int[4]=[0;4];
+	for i in nf { if fit_s[i].mode==0 { abcd_ids[0]=fit_s[i].t0; abcd_ids[1]=fit_s[i].t1; abcd_ids[2]=fit_s[i].t2; abcd_ids[3]=fit_s[i].t3; break; } }
+	var w_abcd f32[>..]=[]; w_abcd.resize(4*d,0.0);
+	for k in 4 {
+		read_row_f32(g,ti_o,abcd_ids[k],tmp[..]);
+		for j in d { w_abcd[k*d+j]=tmp[j]*onorm[j]*m.logit_scale; }
+	}
+	var root_pb f32[4]=[0.0;4]; var dom_pb f32[12]=[0.0;12]; var leaf_pb f32[36]=[0.0;36];
+	var rc=0; var dc int[3]=[0;3]; var lc int[9]=[0;9]; var mc_m1 int[9]=[0;9];
+	for i in nf {
+		let s=fit_s[i];
+		if s.mode==1 { mc_m1[s.leaf]+=1; continue; }
+		let c=s.leaf; let dm=c/3;
+		let ps=[s.p0,s.p1,s.p2,s.p3];
+		rc+=1; dc[dm]+=1; lc[c]+=1;
+		for k in 4 { root_pb[k]+=ps[k]; dom_pb[dm*4+k]+=ps[k]; leaf_pb[c*4+k]+=ps[k]; }
+	}
+	var max_m=0; for c in 9 { if mc_m1[c]>max_m { max_m=mc_m1[c]; } }
+	let max_slots=7+max_m;
+	var root_bias f32[4]=[0.0;4];
+	for k in 4 { let avg=max(0.05,root_pb[k]/(max(1,rc) as f32)); root_bias[k]= -(log(avg as real/0.25) as f32); }
+	var rbm f32=0.0; for k in 4 { rbm+=root_bias[k]; } rbm*=0.25; for k in 4 { root_bias[k]-=rbm; }
+	var w_cand_dev f32[>..]=[]; w_cand_dev.resize(nd*4*d,0.0);
+	var dev_logits_base f32[>..]=[]; dev_logits_base.resize(nd*4,0.0);
+	var cur_dev_logits f32[>..]=[]; cur_dev_logits.resize(nd*4,0.0);
+	for i in nd {
+		let s=dev_s[i]; let tids=[s.t0,s.t1,s.t2,s.t3];
+		let ps=[s.p0,s.p1,s.p2,s.p3];
+		for k in 4 {
+			if s.mode==0 { for j in d { w_cand_dev[(i*4+k)*d+j]=w_abcd[k*d+j]; } }
+			else {
+				read_row_f32(g,ti_o,tids[k],tmp[..]);
+				for j in d { w_cand_dev[(i*4+k)*d+j]=tmp[j]*onorm[j]*m.logit_scale; }
+			}
+			let lv=log(max(ps[k] as real,0.000001)) as f32;
+			dev_logits_base[i*4+k]=lv; cur_dev_logits[i*4+k]=lv;
+		}
+	}
+	var gram real[16]=[0.0;16]; var rhs real[4]=[0.0;4]; var sol real[4]=[0.0;4];
+	for r in 4 { for c in 4 { var ss real=0.0; for j in d { ss+=(w_abcd[r*d+j]*w_abcd[c*d+j]) as real; } gram[r*4+c]=ss+(if r==c { 0.01 } else { 0.0 }); } }
+	let inv_res=1.0/max(0.01,m.res_scale*lscale);
+	let last_lr=m.n_map-1;
+	var wref_ss real=0.0; for j in d { wref_ss+=(w_abcd[j]*w_abcd[j]) as real; }
+	let inv_wref=1.0/max(0.001,sqrt(wref_ss) as f32);
+	var ffn_scale f32=0.0;
+	for j in d { ffn_scale+=ffn_norm[j]*ffn_norm[j]; }
+	ffn_scale=sqrt(ffn_scale as real/(d as real)) as f32;
+	var y_g real[>..]=[]; y_g.resize(nf,0.0); var y_u real[>..]=[]; y_u.resize(nf,0.0); var w_wt real[>..]=[]; w_wt.resize(nf,0.0);
+	var leaf_wg f32[>..]=[]; leaf_wg.resize(9*max_slots*d,0.0);
+	var leaf_wu f32[>..]=[]; leaf_wu.resize(9*max_slots*d,0.0);
+	var leaf_wd f32[>..]=[]; leaf_wd.resize(9*max_slots*d,0.0);
+	var slot_cnt int[9]=[0;9]; var gate_cnt int[9]=[0;9];
+	var tot_changed=0;
+	for c in 9 {
+		let dm=c/3;
+		var w_px_in=0; var h_leaf=0;
+		var ltex=load_atex(str(prefix,"-neutral-",leaf_name_ex(c,muse_nm),".atex"),w_px_in,h_leaf);
+		need(w_px_in==w_px && h_leaf==m.n_map*m.k_leaf*768,42);
+		var fit_idx int[>..]=[]; var dev_idx int[>..]=[]; var mode1_idx int[>..]=[]; var mc_pos int[>..]=[];
+		for i in nf {
+			if fit_s[i].leaf==c { fit_idx.push(i); if fit_s[i].mode==1 { mode1_idx.push(i); } else { mc_pos.push(i); } }
+		}
+		for i in nd { if dev_s[i].leaf==c { dev_idx.push(i); } }
+		let nd_c=dev_idx.len; let m_cnt=mode1_idx.len; let mc_cnt=mc_pos.len;
+		var db_mip f32[4]=[0.0;4];
+		for k in 4 {
+			let davg=if dc[dm]>0 { max(0.05,dom_pb[dm*4+k]/(dc[dm] as f32)) } else { 0.25 };
+			let lavg=if lc[c]>0 { max(0.05,leaf_pb[c*4+k]/(lc[c] as f32)) } else { davg };
+			db_mip[k]=0.7*root_bias[k]-0.2*(log(davg as real/0.25) as f32)-0.1*(log(lavg as real/0.25) as f32);
+		}
+		var dbm f32=0.0; for k in 4 { dbm+=db_mip[k]; } dbm*=0.25; for k in 4 { db_mip[k]-=dbm; }
+		var g_copy real[16]=[0.0;16]; for q in 16 { g_copy[q]=gram[q]; }
+		for k in 4 { rhs[k]=db_mip[k] as real; }
+		let _=solve_linear(4,g_copy[..],rhs[..],sol[..]);
+		var pdir f32[>..]=[]; pdir.resize(d,0.0);
+		for j in d {
+			var sv real=0.0;
+			for k in 4 { sv+=sol[k]*(w_abcd[k*d+j] as real); }
+			pdir[j]=(sv as f32)*inv_res/(if m.has_post { pnorm_safe(pnorm[j]) } else { 1.0 });
+		}
+		var w_gate f32[>..]=[]; var w_up f32[>..]=[]; var w_down f32[>..]=[];
+		w_gate.resize((2+m_cnt)*d,0.0); w_up.resize((2+m_cnt)*d,0.0); w_down.resize((2+m_cnt)*d,0.0);
+		var mean_nrm_mc f32=0.0;
+		for i in mc_cnt { mean_nrm_mc+=nrm_f[mc_pos[i]]; }
+		if mc_cnt>0 { mean_nrm_mc/=(mc_cnt as f32); } else {
+			for i in fit_idx.len { mean_nrm_mc+=nrm_f[fit_idx[i]]; }
+			mean_nrm_mc/=max(1,fit_idx.len) as f32;
+		}
+		for i in nf {
+			let pos=if mc_cnt>0 { fit_s[i].leaf==c && fit_s[i].mode==0 } else { fit_s[i].leaf==c };
+			y_g[i]=if pos { 3.2 } else { -4.5 };
+			y_u[i]=if pos { 2.0 } else { 0.0 };
+			w_wt[i]=if pos { 8.0 } else { 1.0 };
+		}
+		fit_ridge_pair(nf,d,hz_f[..],k_gram[..],y_g[..],y_u[..],w_wt[..],mean_nrm_mc,2.0,w_gate[0..d],w_up[0..d]);
+		for j in d { w_down[j]=pdir[j]; }
+		if m_cnt>0 {
+			var mean_nrm_code f32=0.0;
+			for r in m_cnt { mean_nrm_code+=nrm_f[mode1_idx[r]]; }
+			mean_nrm_code/=(m_cnt as f32);
+			for i in nf {
+				let pos=fit_s[i].leaf==c && fit_s[i].mode==1;
+				let sib=fit_s[i].mode==1 && !pos;
+				y_g[i]=if pos { 3.8 } else { -4.5 };
+				y_u[i]=if pos { 2.5 } else { 0.0 };
+				w_wt[i]=if pos { 18.0 } else if sib { 3.0 } else { 1.0 };
+			}
+			fit_ridge_pair(nf,d,hz_f[..],k_gram[..],y_g[..],y_u[..],w_wt[..],mean_nrm_code,2.0,w_gate[d..2*d],w_up[d..2*d]);
+			var pos_tids int[>..]=[]; var neg_tids int[>..]=[];
+			var mu_pos f32[>..]=[]; mu_pos.resize(d,0.0);
+			for r in m_cnt {
+				let si=mode1_idx[r]; let sm=fit_s[si]; let tids=[sm.t0,sm.t1,sm.t2,sm.t3];
+				for j in d { mu_pos[j]+=hz_f[si*d+j]; }
+				let pt=tids[sm.truth];
+				if !has_id(pos_tids[..],pt) { pos_tids.push(pt); }
+			}
+			for j in d { mu_pos[j]/=(m_cnt as f32); }
+			for r in m_cnt {
+				let sm=fit_s[mode1_idx[r]]; let tids=[sm.t0,sm.t1,sm.t2,sm.t3];
+				for k in 4 {
+					let nt_id=tids[k];
+					if k!=sm.truth && !has_id(pos_tids[..],nt_id) && !has_id(neg_tids[..],nt_id) { neg_tids.push(nt_id); }
+				}
+			}
+			var v_pos f32[>..]=[]; v_pos.resize(d,0.0); var v_neg f32[>..]=[]; v_neg.resize(d,0.0);
+			var wrow f32[>..]=[]; wrow.resize(d,0.0); var wn f32[>..]=[]; wn.resize(d,0.0);
+			for pt in pos_tids {
+				read_row_f32(g,ti_o,pt,wrow[..]);
+				for j in d { wrow[j]*=onorm[j]*m.logit_scale; }
+				let _=normalize_vec(wrow[..],wn[..]);
+				for j in d { v_pos[j]+=wn[j]; }
+			}
+			for nt_id in neg_tids {
+				read_row_f32(g,ti_o,nt_id,wrow[..]);
+				for j in d { wrow[j]*=onorm[j]*m.logit_scale; }
+				let _=normalize_vec(wrow[..],wn[..]);
+				for j in d { v_neg[j]+=wn[j]; }
+			}
+			var v_voc f32[>..]=[]; v_voc.resize(d,0.0);
+			let ip_cnt=1.0/(max(1,pos_tids.len) as f32); let in_cnt=1.0/(max(1,neg_tids.len) as f32);
+			for j in d { v_voc[j]=v_pos[j]*ip_cnt-v_neg[j]*in_cnt; }
+			let _=normalize_vec(v_voc[..],v_voc[..]);
+			for j in d { w_down[d+j]=v_voc[j]*inv_res*inv_ls/(if m.has_post { pnorm_safe(pnorm[j]) } else { 1.0 }); }
+			var g_mat f32[>..]=[]; g_mat.resize(m_cnt*d,0.0);
+			var a_mat real[>..]=[]; a_mat.resize(m_cnt*m_cnt,0.0);
+			var udiff f32[>..]=[]; udiff.resize(d,0.0);
+			let inv_nc=1.0/max(0.001,mean_nrm_code);
+			for r in m_cnt {
+				let si=mode1_idx[r]; let sm=fit_s[si]; let tids=[sm.t0,sm.t1,sm.t2,sm.t3];
+				let ps=[sm.p0,sm.p1,sm.p2,sm.p3];
+				for j in d { udiff[j]=hz_f[si*d+j]-mu_pos[j]; }
+				let _=normalize_vec(udiff[..],udiff[..]);
+				for j in d {
+					w_gate[(2+r)*d+j]=f16_lo(std_f32_to_f16(0.85*w_gate[d+j]+2.2*inv_nc*udiff[j]));
+					w_up[(2+r)*d+j]=w_up[d+j];
+				}
+				for k in 4 {
+					let coef=(if k==sm.truth { 1.0 } else { 0.0 })-ps[k];
+					read_row_f32(g,ti_o,tids[k],wrow[..]);
+					for j in d { g_mat[r*d+j]+=coef*wrow[j]*onorm[j]*m.logit_scale; }
+				}
+				for j in d { g_mat[r*d+j]*=inv_wref*inv_res*inv_ls/(if m.has_post { pnorm_safe(pnorm[j]) } else { 1.0 }); }
+			}
+			for r in m_cnt {
+				for cc in m_cnt {
+					let s_c=mode1_idx[cc];
+					let g_dp=dot_f32(w_gate[(2+r)*d..(3+r)*d],zf[s_c*d..(s_c+1)*d]);
+					let u_dp=dot_f32(w_up[(2+r)*d..(3+r)*d],zf[s_c*d..(s_c+1)*d]);
+					let act=silu(g_dp)*u_dp;
+					a_mat[r*m_cnt+cc]=(act as real)+(if r==cc { 2.5 } else { 0.0 });
+				}
+			}
+			var rhs_m real[>..]=[]; rhs_m.resize(m_cnt,0.0); var sol_m real[>..]=[]; sol_m.resize(m_cnt,0.0);
+			var am_copy real[>..]=[]; am_copy.resize(m_cnt*m_cnt,0.0);
+			for j in d {
+				for r in m_cnt {
+					rhs_m[r]=g_mat[r*d+j] as real;
+					for cc in m_cnt { am_copy[r*m_cnt+cc]=a_mat[r*m_cnt+cc]; }
+				}
+				if solve_linear(m_cnt,am_copy[..],rhs_m[..],sol_m[..]) {
+					for r in m_cnt { w_down[(2+r)*d+j]=sol_m[r] as f32; }
+				}
+			}
+		}
+		var dev_dh_p f32[>..]=[]; dev_dh_p.resize(nd*d,0.0);
+		var dev_dh_v f32[>..]=[]; dev_dh_v.resize(nd*d,0.0);
+		var dev_dh_a f32[>..]=[]; dev_dh_a.resize(nd*d,0.0);
+		for di in nd {
+			let a0=silu(dot_f32(w_gate[0..d],zd[di*d..(di+1)*d]))*dot_f32(w_up[0..d],zd[di*d..(di+1)*d]);
+			for j in d { dev_dh_p[di*d+j]=a0*w_down[j]; }
+			if m_cnt>0 {
+				let a1=silu(dot_f32(w_gate[d..2*d],zd[di*d..(di+1)*d]))*dot_f32(w_up[d..2*d],zd[di*d..(di+1)*d]);
+				for j in d { dev_dh_v[di*d+j]=a1*w_down[d+j]; }
+				for r in m_cnt {
+					let ar=silu(dot_f32(w_gate[(2+r)*d..(3+r)*d],zd[di*d..(di+1)*d]))*dot_f32(w_up[(2+r)*d..(3+r)*d],zd[di*d..(di+1)*d]);
+					for j in d { dev_dh_a[di*d+j]+=ar*w_down[(2+r)*d+j]; }
+				}
+			}
+		}
+		var base_tot real=0.0; var leaf_base real=0.0;
+		for di in nd {
+			let sm=dev_s[di];
+			var mx f32= -1000000.0; for k in 4 { if cur_dev_logits[di*4+k]>mx { mx=cur_dev_logits[di*4+k]; } }
+			var se real=0.0; for k in 4 { se+=exp((cur_dev_logits[di*4+k]-mx) as real); }
+			let lv=(mx-cur_dev_logits[di*4+sm.truth]) as real+log(se);
+			base_tot+=lv; if sm.leaf==c { leaf_base+=lv; }
+		}
+		var dp_sc f32[>..]=[]; dp_sc.resize(nd*4,0.0);
+		var dv_sc f32[>..]=[]; dv_sc.resize(nd*4,0.0);
+		var da_sc f32[>..]=[]; da_sc.resize(nd*4,0.0);
+		for di in nd {
+			let rs=(m.res_scale*lscale*amp)/max(0.05,rms_hd[di]*rms_ffn);
+			for k in 4 {
+				let wc=w_cand_dev[(di*4+k)*d..(di*4+k+1)*d];
+				var sp f32=0.0; var sv f32=0.0; var sa f32=0.0;
+				for j in d {
+					let pf=if m.has_post { pnorm[j] } else { 1.0 };
+					sp+=wc[j]*dev_dh_p[di*d+j]*pf;
+					if m_cnt>0 { sv+=wc[j]*dev_dh_v[di*d+j]*pf; sa+=wc[j]*dev_dh_a[di*d+j]*pf; }
+				}
+				dp_sc[di*4+k]=sp*rs; dv_sc[di*4+k]=sv*rs; da_sc[di*4+k]=sa*rs;
+			}
+		}
+		let p_scales=[0.0 as f32,0.08 as f32,0.18 as f32,0.32 as f32,0.5 as f32];
+		let v_scales=[0.0 as f32,0.12 as f32,0.25 as f32,0.5 as f32,0.9 as f32,1.5 as f32,2.5 as f32];
+		let a_scales=[0.0 as f32,0.15 as f32,0.35 as f32,0.75 as f32,1.4 as f32];
+		var best_ep f32=0.0; var best_ev f32=0.0; var best_ea f32=0.0; var best_tot=base_tot; var best_leaf=leaf_base;
+		let np=if lc[c]>0 { 5 } else { 1 };
+		let nv=if m_cnt>0 { 7 } else { 1 };
+		let na=if m_cnt>0 { 5 } else { 1 };
+		for ip in np {
+			for iv in nv {
+				for ia in na {
+					let ep=p_scales[ip]; let ev=v_scales[iv]; let ea=a_scales[ia];
+					var tot_l real=0.0; var leaf_l real=0.0;
+					for di in nd {
+						let sm=dev_s[di];
+						var lg f32[4]=[0.0;4]; var mx f32= -1000000.0;
+						for k in 4 {
+							lg[k]=cur_dev_logits[di*4+k]+ep*dp_sc[di*4+k]+ev*dv_sc[di*4+k]+ea*da_sc[di*4+k];
+							if lg[k]>mx { mx=lg[k]; }
+						}
+						var se real=0.0; for k in 4 { se+=exp((lg[k]-mx) as real); }
+						let lv=(mx-lg[sm.truth]) as real+log(se);
+						tot_l+=lv; if sm.leaf==c { leaf_l+=lv; }
+					}
+					if tot_l<best_tot-0.002 { best_tot=tot_l; best_leaf=leaf_l; best_ep=ep; best_ev=ev; best_ea=ea; }
+				}
+			}
+		}
+		var sc=0;
+		let row_base=(last_lr*m.k_leaf)*768;
+		if best_ep>0.0 || best_ev>0.0 || best_ea>0.0 {
+			tot_changed+=1;
+			for di in nd {
+				for k in 4 { cur_dev_logits[di*4+k]+=best_ep*dp_sc[di*4+k]+best_ev*dv_sc[di*4+k]+best_ea*da_sc[di*4+k]; }
+			}
+			if best_ep>0.0 {
+				for rep in 2 {
+					let ni=rep;
+					let b_off=(c*max_slots+ni)*d;
+					for j in d {
+						let wg_v=w_gate[j]; let wu_v=w_up[j]; let wd_v=w_down[j]*best_ep*amp*0.5;
+						leaf_wg[b_off+j]=wg_v; leaf_wu[b_off+j]=wu_v; leaf_wd[b_off+j]=wd_v;
+						for e in n_edit {
+							let lr_e=m.n_map-n_edit+e;
+							let rb_e=(lr_e*m.k_leaf)*768;
+							let g_mult=if n_edit==1 { 1.0 as f32 } else { ffn_norm[j]/max(0.05,edit_fnorm[e*d+j]) };
+							let d_mult=if n_edit==1 { 1.0 as f32 } else { ((pnorm_safe(pnorm[j])/pnorm_safe(edit_pnorm[e*d+j]))*(edit_rffn[e]/max(0.001,rms_ffn)))/(n_edit as f32) };
+							ltex[(rb_e+ni)*d+j]=std_f32_to_f16(wg_v*g_mult) as! u16;
+							ltex[(rb_e+256+ni)*d+j]=std_f32_to_f16(wu_v*g_mult) as! u16;
+							ltex[(rb_e+512+ni)*d+j]=std_f32_to_f16(wd_v*d_mult) as! u16;
+						}
+					}
+				}
+				sc=2;
+			}
+			if best_ev>0.0 {
+				for rep in 5 {
+					let ni=2+rep;
+					let b_off=(c*max_slots+ni)*d;
+					for j in d {
+						let wg_v=w_gate[d+j]; let wu_v=w_up[d+j]; let wd_v=w_down[d+j]*best_ev*amp*0.2;
+						leaf_wg[b_off+j]=wg_v; leaf_wu[b_off+j]=wu_v; leaf_wd[b_off+j]=wd_v;
+						for e in n_edit {
+							let lr_e=m.n_map-n_edit+e;
+							let rb_e=(lr_e*m.k_leaf)*768;
+							let g_mult=if n_edit==1 { 1.0 as f32 } else { ffn_norm[j]/max(0.05,edit_fnorm[e*d+j]) };
+							let d_mult=if n_edit==1 { 1.0 as f32 } else { ((pnorm_safe(pnorm[j])/pnorm_safe(edit_pnorm[e*d+j]))*(edit_rffn[e]/max(0.001,rms_ffn)))/(n_edit as f32) };
+							ltex[(rb_e+ni)*d+j]=std_f32_to_f16(wg_v*g_mult) as! u16;
+							ltex[(rb_e+256+ni)*d+j]=std_f32_to_f16(wu_v*g_mult) as! u16;
+							ltex[(rb_e+512+ni)*d+j]=std_f32_to_f16(wd_v*d_mult) as! u16;
+						}
+					}
+				}
+				sc=7;
+			}
+			if best_ea>0.0 {
+				for r in m_cnt {
+					let ni=7+r;
+					let b_off=(c*max_slots+ni)*d;
+					for j in d {
+						let wg_v=w_gate[(2+r)*d+j]; let wu_v=w_up[(2+r)*d+j]; let wd_v=w_down[(2+r)*d+j]*best_ea*amp;
+						leaf_wg[b_off+j]=wg_v; leaf_wu[b_off+j]=wu_v; leaf_wd[b_off+j]=wd_v;
+						for e in n_edit {
+							let lr_e=m.n_map-n_edit+e;
+							let rb_e=(lr_e*m.k_leaf)*768;
+							let g_mult=if n_edit==1 { 1.0 as f32 } else { ffn_norm[j]/max(0.05,edit_fnorm[e*d+j]) };
+							let d_mult=if n_edit==1 { 1.0 as f32 } else { ((pnorm_safe(pnorm[j])/pnorm_safe(edit_pnorm[e*d+j]))*(edit_rffn[e]/max(0.001,rms_ffn)))/(n_edit as f32) };
+							ltex[(rb_e+ni)*d+j]=std_f32_to_f16(wg_v*g_mult) as! u16;
+							ltex[(rb_e+256+ni)*d+j]=std_f32_to_f16(wu_v*g_mult) as! u16;
+							ltex[(rb_e+512+ni)*d+j]=std_f32_to_f16(wd_v*d_mult) as! u16;
+						}
+					}
+				}
+				sc=7+m_cnt;
+			}
+		}
+		slot_cnt[c]=sc;
+		if sc==0 {
+			for j in d { leaf_wg[c*max_slots*d+j]=w_gate[j]; leaf_wu[c*max_slots*d+j]=w_up[j]; }
+			gate_cnt[c]=1;
+		} else { gate_cnt[c]=sc; }
+		save_atex(str(prefix,"-",leaf_name_ex(c,muse_nm),".atex"),w_px,h_leaf,ltex[..]);
+		print("leaf=",leaf_name_ex(c,muse_nm)," mode1=",m_cnt," ep=",best_ep," ev=",best_ev," ea=",best_ea," slots=",sc," base=",leaf_base/(max(1,nd_c) as real)," dev_loss=",best_leaf/(max(1,nd_c) as real)," tot_d=",best_tot-base_tot);
+	}
+	for c in 9 {
+		let dc_id=(c+3)%9;
+		var w_px_in=0; var h_leaf=0;
+		var ltex=load_atex(str(prefix,"-neutral-",leaf_name_ex(c,muse_nm),".atex"),w_px_in,h_leaf);
+		let dsc=slot_cnt[dc_id];
+		let gc=max(1,gate_cnt[c]);
+		for s in dsc {
+			let gs=s%gc;
+			let g_off=(c*max_slots+gs)*d;
+			let d_off=(dc_id*max_slots+s)*d;
+			for j in d {
+				for e in n_edit {
+					let lr_e=m.n_map-n_edit+e;
+					let rb_e=(lr_e*m.k_leaf)*768;
+					let g_mult=if n_edit==1 { 1.0 as f32 } else { ffn_norm[j]/max(0.05,edit_fnorm[e*d+j]) };
+					let d_mult=if n_edit==1 { 1.0 as f32 } else { ((pnorm_safe(pnorm[j])/pnorm_safe(edit_pnorm[e*d+j]))*(edit_rffn[e]/max(0.001,rms_ffn)))/(n_edit as f32) };
+					ltex[(rb_e+s)*d+j]=std_f32_to_f16(leaf_wg[g_off+j]*g_mult) as! u16;
+					ltex[(rb_e+256+s)*d+j]=std_f32_to_f16(leaf_wu[g_off+j]*g_mult) as! u16;
+					ltex[(rb_e+512+s)*d+j]=std_f32_to_f16(leaf_wd[d_off+j]*d_mult) as! u16;
+				}
+			}
+		}
+		save_atex(str(prefix,"-swapped-",leaf_name_ex(c,muse_nm),".atex"),w_px,h_leaf,ltex[..]);
+	}
+	print("fit_ok changed_leaves=",tot_changed," is_post=",is_post," n_edit=",n_edit," amp=",amp," rms_h=",rms_h," rms_ffn=",rms_ffn," ffn_scale=",ffn_scale," ms=",(clock()-t0)*1000.0);
+}
+fn compile_tile(base_fd i32, g bonsai_gguf::GgufFile&, ti_gate bonsai_gguf::TensorInfo, ti_up bonsai_gguf::TensorInfo, ti_down bonsai_gguf::TensorInfo, tile int, d int, nperm const int[:], use_perm bool, src const u16[:], row_off int) int {
+	let nb_in=d/256; let nb_ff=ti_down.ne0/256;
+	let sg=bonsai_pixels::tile_bytes(ti_gate.ttype); let su=bonsai_pixels::tile_bytes(ti_up.ttype); let sd=bonsai_pixels::tile_bytes(ti_down.ttype);
+	var orig byte[272]=[0;272]; var dst byte[272]=[0;272]; var cur byte[272]=[0;272]; var dirty=0;
+	for ni in 256 {
+		let dst_n=if use_perm { nperm[ni] } else { ni };
+		let ridx=tile*256+dst_n;
+		for b in nb_in {
+			let og=ti_gate.off+(((ridx*nb_in+b)*sg) as uint);
+			ffi::read(g.base+og,orig[..sg]);
+			if bonsai_pixels::pack_tile256(ti_gate.ttype,src[(row_off+ni)*d+b*256..(row_off+ni)*d+(b+1)*256],orig[..sg],dst[..sg]) {
+				need(c_pwrite(base_fd,ffi::ptr(dst[..sg]),sg as uint,og)==sg,50); dirty+=1;
+			} else if c_pread(base_fd,ffi::ptr(cur[..sg]),sg as uint,og)==sg && cur[..sg]!=orig[..sg] {
+				need(c_pwrite(base_fd,ffi::ptr(orig[..sg]),sg as uint,og)==sg,50);
+			}
+			let ou=ti_up.off+(((ridx*nb_in+b)*su) as uint);
+			ffi::read(g.base+ou,orig[..su]);
+			if bonsai_pixels::pack_tile256(ti_up.ttype,src[(row_off+256+ni)*d+b*256..(row_off+256+ni)*d+(b+1)*256],orig[..su],dst[..su]) {
+				need(c_pwrite(base_fd,ffi::ptr(dst[..su]),su as uint,ou)==su,51); dirty+=1;
+			} else if c_pread(base_fd,ffi::ptr(cur[..su]),su as uint,ou)==su && cur[..su]!=orig[..su] {
+				need(c_pwrite(base_fd,ffi::ptr(orig[..su]),su as uint,ou)==su,51);
+			}
+		}
+	}
+	var tgt u16[256]=[0;256];
+	for c in d {
+		let od_off=ti_down.off+(((c*nb_ff+tile)*sd) as uint);
+		ffi::read(g.base+od_off,orig[..sd]);
+		var orig_f f32[256]=[0.0;256]; bonsai_pixels::unpack_tile256(ti_down.ttype,orig[..sd],orig_f[..]);
+		for n in 256 { tgt[n]=std_f32_to_f16(orig_f[n]) as! u16; }
+		for ni in 256 {
+			let dst_n=if use_perm { nperm[ni] } else { ni };
+			tgt[dst_n]=src[(row_off+512+ni)*d+c];
+		}
+		if bonsai_pixels::pack_tile256(ti_down.ttype,tgt[..],orig[..sd],dst[..sd]) {
+			need(c_pwrite(base_fd,ffi::ptr(dst[..sd]),sd as uint,od_off)==sd,52); dirty+=1;
+		} else if c_pread(base_fd,ffi::ptr(cur[..sd]),sd as uint,od_off)==sd && cur[..sd]!=orig[..sd] {
+			need(c_pwrite(base_fd,ffi::ptr(orig[..sd]),sd as uint,od_off)==sd,52);
+		}
+	}
+	dirty
+}
+fn cmd_compile(orig_path const byte[:], work_path const byte[:], prefix const byte[:], root_atex const byte[:]) {
+	let t0=clock();
+	var g=bonsai_gguf::GgufFile{}; need(bonsai_gguf::open_gguf(orig_path,g,false),53);
+	let od=load_order(str(prefix,".order"));
+	let d=od.n_embd; let nt=od.n_tiles;
+	var rp byte[>..]=[]; rp.append(root_atex); rp.push(0);
+	let rfd=c_open(ffi::ptr(rp[..]),0,0); need(rfd>=0,54);
+	var rhdr u32[5]=[0;5];
+	need(c_pread(rfd,ffi::ptr(bytes_of(rhdr[..])),20,0)==20,54);
+	need(rhdr[0]==0x41544558 && rhdr[1]==65537 && (rhdr[2] as int)==d/4 && (rhdr[3] as int)==od.n_map*nt*768,54);
+	var tbuf u16[>..]=[]; tbuf.resize(768*d,0);
+	let tbytes=768*d*2;
+	var cp byte[>..]=[]; cp.append(work_path); cp.push(0);
+	let fd=c_open(ffi::ptr(cp[..]),2,384); need(fd>=0,55);
+	var s1 uint[32]=[0;32]; var s2 uint[32]=[0;32];
+	need(c_fstat(g.fd,ffi::ptr(bytes_of(s1[..])))==0 && c_fstat(fd,ffi::ptr(bytes_of(s2[..])))==0,57);
+	need((s1[0]!=s2[0] || s1[1]!=s2[1]) && s1[7-1]==s2[7-1],58);
+	var dirty=0;
+	for lr in od.n_map {
+		let il=od.l_start+lr;
+		let lp=str("blk.",il,".");
+		let ti_g=g.tensors[bonsai_gguf::find_tensor(g,str(lp,"ffn_gate.weight"))];
+		let ti_u=g.tensors[bonsai_gguf::find_tensor(g,str(lp,"ffn_up.weight"))];
+		let ti_d=g.tensors[bonsai_gguf::find_tensor(g,str(lp,"ffn_down.weight"))];
+		for c in 9 {
+			let tile=od.tile_perm[lr*nt+od.n_shared+c*od.k_leaf];
+			let pos=band_tile_pos(od,1+c,lr,0);
+			let toff=20+((pos*tbytes) as uint);
+			need(c_pread(rfd,ffi::ptr(bytes_of(tbuf[..])),tbytes as uint,toff)==tbytes,54);
+			let np_off=(lr*9+c)*256;
+			dirty+=compile_tile(fd,g,ti_g,ti_u,ti_d,tile,d,od.neuron_perm[np_off..np_off+256],true,tbuf[..],0);
+		}
+	}
+	need(c_close(rfd)==0 && c_fsync(fd)==0 && c_close(fd)==0,59);
+	print("compile_ok dirty_blocks=",dirty," ms=",(clock()-t0)*1000.0);
+}
+fn cmd_diff(orig_path const byte[:], edit_path const byte[:], out_path const byte[:]) {
+	let t0=clock();
+	var op byte[>..]=[]; op.append(orig_path); op.push(0);
+	var ep byte[>..]=[]; ep.append(edit_path); ep.push(0);
+	var wp byte[>..]=[]; wp.append(out_path); wp.push(0);
+	let f0=c_open(ffi::ptr(op[..]),0,0); let f1=c_open(ffi::ptr(ep[..]),0,0); let fo=c_open(ffi::ptr(wp[..]),577,384);
+	need(f0>=0 && f1>=0 && fo>=0,70);
+	var s0 uint[32]=[0;32]; var s1 uint[32]=[0;32];
+	need(c_fstat(f0,ffi::ptr(bytes_of(s0[..])))==0 && c_fstat(f1,ffi::ptr(bytes_of(s1[..])))==0 && s0[7-1]==s1[7-1],71);
+	let fsz=s0[7-1];
+	var hdr u64[3]=[0x0000000141545850,fsz,0];
+	write_all_fd(fo,bytes_of(hdr[..]));
+	let csz:uint=33554432;
+	var b0 byte[>..]=[]; b0.resize(csz as int,0); var b1 byte[>..]=[]; b1.resize(csz as int,0);
+	var pos uint=0; var extents uint=0; var pbytes uint=24;
+	while pos<fsz {
+		let step=min(csz,fsz-pos);
+		need(c_pread(f0,ffi::ptr(b0[..]),step,pos)==(step as int) && c_pread(f1,ffi::ptr(b1[..]),step,pos)==(step as int),72);
+		let sn=step as int; var i=0;
+		while i<sn {
+			if b0[i]==b1[i] { i+=1; continue; }
+			let st=i; var ed=i+1; var gap=0;
+			while ed<sn && gap<=32 {
+				if b0[ed]!=b1[ed] { gap=0; } else { gap+=1; }
+				ed+=1;
+			}
+			let end_i=ed-gap;
+			let ln=end_i-st;
+			var eh u64[1]=[pos+(st as uint)]; var el u32[1]=[ln as! u32];
+			write_all_fd(fo,bytes_of(eh[..]));
+			write_all_fd(fo,bytes_of(el[..]));
+			write_all_fd(fo,b1[st..end_i]);
+			extents+=1; pbytes+=(12+ln) as uint; i=end_i;
+		}
+		pos+=step;
+	}
+	hdr[2]=extents;
+	need(c_pwrite(fo,ffi::ptr(bytes_of(hdr[..])),24,0)==24 && c_fsync(fo)==0 && c_close(f0)==0 && c_close(f1)==0 && c_close(fo)==0,73);
+	print("diff_ok extents=",extents," patch_bytes=",pbytes," ms=",(clock()-t0)*1000.0);
+}
+fn cmd_patch(orig_path const byte[:], work_path const byte[:], patch_path const byte[:]) {
+	let t0=clock();
+	var op byte[>..]=[]; op.append(orig_path); op.push(0);
+	var wp byte[>..]=[]; wp.append(work_path); wp.push(0);
+	var pp byte[>..]=[]; pp.append(patch_path); pp.push(0);
+	let f0=c_open(ffi::ptr(op[..]),0,0); let fw=c_open(ffi::ptr(wp[..]),2,384); let fp=c_open(ffi::ptr(pp[..]),0,0);
+	need(f0>=0 && fw>=0 && fp>=0,80);
+	var s0 uint[32]=[0;32]; var sw uint[32]=[0;32];
+	need(c_fstat(f0,ffi::ptr(bytes_of(s0[..])))==0 && c_fstat(fw,ffi::ptr(bytes_of(sw[..])))==0,81);
+	need((s0[0]!=sw[0] || s0[1]!=sw[1]) && s0[7-1]==sw[7-1],82);
+	var hdr u64[3]=[0;3];
+	need(c_pread(fp,ffi::ptr(bytes_of(hdr[..])),24,0)==24 && hdr[0]==0x0000000141545850 && hdr[1]==sw[7-1],83);
+	let extents=hdr[2] as int;
+	var pos uint=24; var buf byte[>..]=[];
+	for _ in extents {
+		var eh u64[1]=[0]; var el u32[1]=[0];
+		need(c_pread(fp,ffi::ptr(bytes_of(eh[..])),8,pos)==8 && c_pread(fp,ffi::ptr(bytes_of(el[..])),4,pos+8)==4,84);
+		pos+=12;
+		let ln=el[0] as int;
+		if buf.len<ln { buf.resize(ln,0); }
+		need(c_pread(fp,ffi::ptr(buf[..ln]),ln as uint,pos)==ln,85);
+		need(c_pwrite(fw,ffi::ptr(buf[..ln]),ln as uint,eh[0])==ln,87);
+		pos+=ln as uint;
+	}
+	need(c_fsync(fw)==0 && c_close(f0)==0 && c_close(fw)==0 && c_close(fp)==0,88);
+	print("patch_ok extents=",extents," ms=",(clock()-t0)*1000.0);
+}
+fn main() {
+	let av=args(); need(av.len>=5,2);
+	let cmd=av[1][..];
+	if cmd=="export" && av.len==5+1 { cmd_export(av[2][..],av[3][..],av[4][..],av[5][..]); return; }
+	if cmd=="fit" && (av.len==8 || av.len==9) { cmd_fit(av[2][..],av[3][..],av[4][..],av[5][..],av[7-1][..],av[7][..],if av.len==9 { p_real(av[8]) as f32 } else { -1.0 }); return; }
+	if cmd=="compile" && av.len==5+1 { cmd_compile(av[2][..],av[3][..],av[4][..],av[5][..]); return; }
+	if cmd=="diff" && av.len==5 { cmd_diff(av[2][..],av[3][..],av[4][..]); return; }
+	if cmd=="patch" && av.len==5 { cmd_patch(av[2][..],av[3][..],av[4][..]); return; }
+	print("usage: atex_decomp export model fit.csv fit.embd prefix | fit model fit.csv fit.embd dev.csv dev.embd prefix [amp] | compile orig work prefix root.atex | diff orig edit out.atxp | patch orig work in.atxp"); exit(2);
+}
+```

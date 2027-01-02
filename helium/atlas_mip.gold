@@ -1,0 +1,207 @@
+use std
+into atlas_mip.amni
+```amni
+import os;
+import ffi;
+import math;
+extern "libc.so.6" {
+	fn c_open(path uint, flags i32, mode i32) i32 = "open";
+	fn c_write(fd i32, ptr uint, len uint) int = "write";
+	fn c_pread(fd i32, ptr uint, len uint, pos uint) int = "pread";
+	fn c_close(fd i32) i32 = "close";
+}
+fn check(ok bool) { if !ok { print("Invalid map, mix, range or output"); exit(2); } }
+fn write_all(fd i32, data const byte[:]) {
+	var off=0;
+	while off<data.len {
+		let step=min(data.len-off,134217728);
+		let n=c_write(fd,ffi::ptr(data[off..off+step]),step as uint);
+		check(n>0); off+=n;
+	}
+}
+fn copy_range(src_fd i32, dst_fd i32, src_off uint, total uint, buf byte[:]) {
+	var rem=total; var pos=src_off;
+	while rem>0 {
+		let step=min(rem,buf.len as uint);
+		let nr=c_pread(src_fd,ffi::ptr(buf),step,pos);
+		check(nr==(step as int));
+		write_all(dst_fd,buf[..nr]);
+		pos+=step; rem-=step;
+	}
+}
+fn number(s const byte[:]) int { let x,valid=parse_int(s); check(valid && x>=0 && x<=2147483647); x }
+fn loadmap(path const byte[:], expected const u32[:], head u32[:]) u16[>..] {
+	var raw byte[>..]=[]; check(read_file(path,raw) && raw.len>=28 && (raw.len-20)%8==0);
+	ffi::write(ffi::ptr(bytes_of(head)),raw[..20]);
+	check(head[0]==0x41544558 && head[1]==65537 && head[2]>0 && head[3]>0);
+	check((head[2] as int)<=((raw.len-20)/8) && (head[3] as int)<=((raw.len-20)/8));
+	check((head[2] as int)*(head[3] as int)==(raw.len-20)/8 && head[4]>0 && (head[4] as int)<=(raw.len-20)/2);
+	if expected.len>0 { check(bytes_of(expected)==raw[..20]); }
+	var page u16[>..]=[]; page.resize(raw.len/2,0); ffi::write(ffi::ptr(bytes_of(page[..])),raw[..]); page
+}
+fn save_map(path const byte[:], w int, h int, active int, data const u16[:]) {
+	var head u32[5]=[0x41544558,65537,w as! u32,h as! u32,active as! u32];
+	var out u16[>..]=[]; out.resize(10+w*h*4,0);
+	ffi::write(ffi::ptr(bytes_of(out[..10])),bytes_of(head[..]));
+	for j in data.len { out[10+j]=data[j]; }
+	check(!file_exists(path) && write_file(path,bytes_of(out[..])));
+	print(path,",",active);
+}
+fn assemble(x const byte[:][:]) {
+	let op=x[0];
+	let cut=op=="graft"; let rounded=op=="control"; let expand=op=="expand"; let apply=op=="apply";
+	let stitch=op=="stitch"; let crop=op=="crop"; let graw=op=="graft_rows";
+	let down=op=="downsample"; let del=op=="delta"; let upadd=op=="upsample_add"; let adel=op=="add_delta";
+	var hdr u32[5]=[0;5]; var tmp u32[5]=[0;5];
+	if adel {
+		check(x.len==5 && !file_exists(x[1]));
+		let base=loadmap(x[2],tmp[..0],hdr[..]);
+		let edited=loadmap(x[3],hdr[..],tmp[..]);
+		let neutral=loadmap(x[4],hdr[..],tmp[..]);
+		let w=hdr[2] as int; let h=hdr[3] as int; let n=hdr[4] as int;
+		var out u16[>..]=[]; out.resize(n,0);
+		for j in n {
+			let v=f16_lo(base[10+j] as u32)+(f16_lo(edited[10+j] as u32)-f16_lo(neutral[10+j] as u32));
+			check(v>= -65504.0 && v<=65504.0);
+			out[j]=std_f32_to_f16(v) as! u16;
+		}
+		save_map(x[1],w,h,n,out[..]); return;
+	}
+	if stitch {
+		check(x.len>=4 && !file_exists(x[1]));
+		var w=0; var tot_h=0;
+		for k in 2..x.len {
+			var rh byte[>..]=[]; check(read_file_range(x[k],0,20,rh) && rh.len==20);
+			ffi::write(ffi::ptr(bytes_of(tmp)),rh[..]);
+			check(tmp[0]==0x41544558 && tmp[1]==65537 && tmp[2]>0 && tmp[3]>0);
+			if k==2 { w=tmp[2] as int; } else { check((tmp[2] as int)==w); }
+			check((tmp[4] as int)==w*(tmp[3] as int)*4);
+			tot_h+=(tmp[3] as int);
+		}
+		var out_hdr u32[5]=[0x41544558,65537,w as! u32,tot_h as! u32,(w*tot_h*4) as! u32];
+		var cp byte[>..]=[]; cp.append(x[1]); cp.push(0);
+		let fd=c_open(ffi::ptr(cp[..]),193,384); check(fd>=0);
+		write_all(fd,bytes_of(out_hdr[..]));
+		var buf byte[>..]=[]; buf.resize(67108864,0);
+		for k in 2..x.len {
+			var rh byte[>..]=[]; check(read_file_range(x[k],0,20,rh) && rh.len==20);
+			ffi::write(ffi::ptr(bytes_of(tmp)),rh[..]);
+			let sz=(tmp[4] as uint)*2;
+			var sp byte[>..]=[]; sp.append(x[k]); sp.push(0);
+			let sfd=c_open(ffi::ptr(sp[..]),0,0); check(sfd>=0);
+			copy_range(sfd,fd,20,sz,buf[..]);
+			check(c_close(sfd)==0);
+		}
+		check(c_close(fd)==0);
+		print(x[1],",",w*tot_h*4); return;
+	}
+	if crop {
+		check(x.len==5 && !file_exists(x[1]));
+		let src=loadmap(x[2],tmp[..0],hdr[..]);
+		let w=hdr[2] as int; let h=hdr[3] as int; let r0=number(x[3]); let rc=number(x[4]);
+		check((hdr[4] as int)==w*h*4 && rc>0 && r0+rc<=h);
+		save_map(x[1],w,rc,w*rc*4,src[10+r0*w*4..10+(r0+rc)*w*4]); return;
+	}
+	if graw {
+		check(x.len==5 && !file_exists(x[1]));
+		var bhdr byte[>..]=[]; check(read_file_range(x[2],0,20,bhdr) && bhdr.len==20);
+		var dhdr byte[>..]=[]; check(read_file_range(x[3],0,20,dhdr) && dhdr.len==20);
+		ffi::write(ffi::ptr(bytes_of(hdr)),bhdr[..]);
+		ffi::write(ffi::ptr(bytes_of(tmp)),dhdr[..]);
+		check(hdr[0]==0x41544558 && hdr[1]==65537 && tmp[0]==0x41544558 && tmp[1]==65537);
+		let w=hdr[2] as int; let bh=hdr[3] as int; let dh=tmp[3] as int; let r0=number(x[4]);
+		check((tmp[2] as int)==w && (hdr[4] as int)==w*bh*4 && (tmp[4] as int)==w*dh*4 && r0+dh<=bh);
+		var bp byte[>..]=[]; bp.append(x[2]); bp.push(0);
+		var dp byte[>..]=[]; dp.append(x[3]); dp.push(0);
+		var op byte[>..]=[]; op.append(x[1]); op.push(0);
+		let bfd=c_open(ffi::ptr(bp[..]),0,0); let dfd=c_open(ffi::ptr(dp[..]),0,0); let ofd=c_open(ffi::ptr(op[..]),193,384);
+		check(bfd>=0 && dfd>=0 && ofd>=0);
+		write_all(ofd,bhdr[..]);
+		var buf byte[>..]=[]; buf.resize(67108864,0);
+		let row_b=(w as uint)*8;
+		if r0>0 { copy_range(bfd,ofd,20,(r0 as uint)*row_b,buf[..]); }
+		copy_range(dfd,ofd,20,(dh as uint)*row_b,buf[..]);
+		let tail=bh-r0-dh;
+		if tail>0 { copy_range(bfd,ofd,20+((r0+dh) as uint)*row_b,(tail as uint)*row_b,buf[..]); }
+		check(c_close(bfd)==0 && c_close(dfd)==0 && c_close(ofd)==0);
+		print(x[1],",",w*bh*4); return;
+	}
+	if down {
+		check(x.len==3 && !file_exists(x[1]));
+		let src=loadmap(x[2],tmp[..0],hdr[..]);
+		let w=hdr[2] as int; let h=hdr[3] as int; let nh=(h+1)/2;
+		check((hdr[4] as int)==w*h*4);
+		var out u16[>..]=[]; out.resize(nh*w*4,0);
+		for r in nh {
+			let r0=r*2; let r1=if r0+1<h { r0+1 } else { r0 };
+			for c in w*4 {
+				let v=(f16_lo(src[10+r0*w*4+c] as u32)+f16_lo(src[10+r1*w*4+c] as u32))*0.5;
+				out[r*w*4+c]=std_f32_to_f16(v) as! u16;
+			}
+		}
+		save_map(x[1],w,nh,w*nh*4,out[..]); return;
+	}
+	if del || upadd {
+		check(x.len==4 && !file_exists(x[1]));
+		let a=loadmap(x[2],tmp[..0],hdr[..]);
+		let b=loadmap(x[3],tmp[..0],tmp[..]);
+		let w=hdr[2] as int; let h=hdr[3] as int;
+		check((tmp[2] as int)==w && (hdr[4] as int)==w*h*4);
+		let ch=if del { tmp[3] as int } else { h };
+		let n=if del { w*h*4 } else { w*(tmp[3] as int)*4 };
+		var out u16[>..]=[]; out.resize(n,0);
+		let hh=if del { h } else { tmp[3] as int };
+		for r in hh {
+			let cr=if del { r/2 } else { r/2 };
+			check(if del { cr<ch } else { r<hh });
+			for c in w*4 {
+				let idx=r*w*4+c;
+				let va=f16_lo((if del { a[10+idx] } else { a[10+cr*w*4+c] }) as u32);
+				let vb=f16_lo((if del { b[10+cr*w*4+c] } else { b[10+idx] }) as u32);
+				out[idx]=std_f32_to_f16(if del { va-vb } else { va+vb }) as! u16;
+			}
+		}
+		save_map(x[1],w,hh,n,out[..]); return;
+	}
+	check((x.len>=6 && x.len%2==0 && (op=="mix" || rounded || (cut && x.len==6))) || (expand && x.len==5) || (apply && x.len==4));
+	check(!file_exists(x[1]));
+	var out=loadmap(x[2],tmp[..0],hdr[..]); let n=hdr[4] as int;
+	if expand {
+		let tile=loadmap(x[3],tmp[..0],tmp[..]); check(tmp[4]==4 && tmp[2]==1 && tmp[3]==1);
+		let pair=number(x[4]); check(pair<=1); let width=(hdr[2] as int)*4;
+		for j in n { out[j+10]=tile[10+pair*2+(j%width)/(width/2)]; }
+	} else if apply {
+		let scale=loadmap(x[3],hdr[..],tmp[..]);
+		for j in n {
+			let v=f16_lo(scale[10+j] as u32); check(v>=75.0 && v<=125.0);
+			let h=std_f32_to_f16(f16_lo(out[10+j] as u32)*(v/100.0)) as! u16;
+			check((h&31744)!=31744); out[10+j]=h;
+		}
+	} else if cut {
+		let sub=loadmap(x[3],hdr[..],tmp[..]); let start=4*number(x[4]); let len=4*number(x[5]); check(start+len<=n && len>0);
+		for j in start..start+len { out[10+j]=sub[10+j]; }
+	} else {
+		var total=number(x[3]); var sums f32[>..]=[]; sums.resize(n,0.0);
+		for j in n { sums[j]=f16_lo(out[10+j] as u32)*(total as f32); }
+		for k in (x.len-4)/2 {
+			let src=loadmap(x[4+k*2],hdr[..],tmp[..]); let w=number(x[5+k*2]); total+=w;
+			for j in n { sums[j]+=f16_lo(src[10+j] as u32)*(w as f32); }
+		}
+		check(total>0);
+		for j in n {
+			let val=sums[j]/(total as f32); check(val>= -65504.0 && val<=65504.0);
+			if rounded { check(val>=75.0 && val<=125.0); }
+			out[10+j]=std_f32_to_f16(if rounded { ((val+0.5) as! int) as f32 } else { val }) as! u16;
+		}
+	}
+	check(write_file(x[1],bytes_of(out[..]))); print(x[1],",",n);
+}
+fn main() {
+	let av=args(); check(av.len==2); var manifest byte[>..]=[]; check(read_file(av[1],manifest));
+	let lines=split(manifest[..],'\n');
+	for line in lines {
+		let parts=split(line);
+		if parts.len>0 { assemble(parts[..]); }
+	}
+}
+```

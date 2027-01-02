@@ -11,6 +11,7 @@ import agentkit.sys;
 import agentkit.llm;
 import agentkit.plan;
 import agentkit.providers;
+import hub;
 extern "libc.so.6" {
 	fn d_readlink(p uint, b uint, n uint) int = "readlink";
 	fn d_setenv(k uint, v uint, o i32) i32 = "setenv";
@@ -57,6 +58,7 @@ var NOTE_OFF = 0; var MSG_N = 0; var PLAN = Plan{}; var PLAN_DIRTY = false; var 
 var PROPS Prop[>..] = []; var CHREF byte[>..] = []; var CHST = 0; var SNAP_ON = false; var SNAP_F byte[>..] = [];
 var JOBS Job[>..] = []; var FIDX byte[>..][>..] = []; var FIDX_WS byte[>..] = [];
 var FT Ent[>..] = []; var FT_DIR byte[>..] = []; var ED_PATH byte[>..] = []; var ED_ORIG byte[>..] = []; var ED_MSG byte[>..] = []; var ED_TABS = false; var ED_CRLF = false; var ED_RAW byte[>..] = [];
+var HUB_ON = false; var HUB_TAB = 0; var HUB_SC f32 = 0.0; var HQE = Ed{}; var HTE = Ed{};
 fn col(v int) ui::Color { ui::rgb((v >> 16) & 255, (v >> 8) & 255, v & 255) }
 fn none() ui::Color { ui::rgba(0, 0, 0, 0) }
 fn ctx_dir() byte[>..] { getenv_or("AMNI_CTX_DIR", home_path(".local/share/ami-atex/ctx")) }
@@ -86,7 +88,7 @@ fn origin_of(u const byte[:]) byte[>..] { let t = trim(u); let s = find(t, "://"
 fn chat_url_of(u const byte[:]) byte[>..] { let o = origin_of(u); if o.len == 0 { str("") } else { str(o, "/v1/chat/completions") } }
 fn active_base() byte[>..] { origin_of(if BACKEND == "ollama" { OLLAMA_URL } else if BACKEND == "api" { API_URL } else { HELIUM_URL }) }
 fn active_model() byte[..] { if BACKEND == "ollama" { OLLAMA_MODEL[..] } else if BACKEND == "api" { API_MODEL[..] } else if BACKEND == "helium" { HELIUM_MODEL[..] } else { "" } }
-fn helium_engine_label() byte[>..] { if contains(HELIUM_URL, ":8807") { str("Spark 4B Vulkan") } else if contains(HELIUM_URL, ":8797") { str("Bonsai 27B") } else { str("Muse 30B") } }
+fn helium_engine_label() byte[>..] { if contains(HELIUM_URL, ":8817") && HELIUM_MODEL.len > 0 { copy(HELIUM_MODEL) } else if contains(HELIUM_URL, ":8807") { str("Spark 4B Vulkan") } else if contains(HELIUM_URL, ":8797") { str("Bonsai 27B") } else { str("Muse 30B") } }
 fn sync_url() { URL = chat_url_of(active_base()); }
 fn refresh_key_flag() { var k byte[>..] = []; KEY_SAVED = sec_get(API_KEY_HANDLE, k) && k.len > 0; }
 fn cfg_val(v const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(v, d); if e.len == 0 { str(jstr(d, r)) } else { str(v) } }
@@ -225,6 +227,8 @@ fn job_done(kind int, tag const byte[:], o const byte[:], rc int) {
 	if kind == 5 { var p byte[>..] = []; for ln in split(o, '\n') { let t = trim(ln); if t.len > 0 { p = str(t); } } if rc == 0 && p.len > 0 && is_dir(p) { set_ws(p); } }
 	if kind == 6 { FIDX.clear(); for ln in split(o, '\n') { let t = if starts_with(ln, "./") { ln[2..] } else { ln[..] }; if t.len > 0 && find(t, " ", 0) < 0 { FIDX.push(str(t)); } } FIDX_WS = str(tag); }
 	if kind == 7 { probe(); mini_check(); if rc != 0 { toast("Adam did not start. Open Settings, then Advanced.", "Settings", "settings:4"); } }
+	if kind == 8 { var p byte[>..] = []; for ln in split(o, '\n') { let t = trim(ln); if t.len > 0 { p = str(t); } } if rc == 0 && p.len > 0 && is_dir(p) { hub::tr_add_dir(p); ed_set(HTE, hub::TR_OUT_NAME); } }
+	if kind == 9 { probe(); if rc == 0 { toast(str("Equipped ", tag, " on Vulkan GPU"), "", ""); } else { toast(str("Could not start ", tag), "Model Hub", "hub:0"); } }
 }
 fn index_files() { if FIDX_WS != WS && !busy(6) { var a = parts(WS); job(6, WS, "cd \"$1\" || exit 1; (git ls-files -co --exclude-standard 2>/dev/null || find . -maxdepth 4 -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null) | head -n 20000", a); } }
 fn set_ws(p const byte[:]) {
@@ -300,6 +304,20 @@ fn poll_helper() {
 fn pick_folder() {
 	if busy(5) { return; } var a = parts(WS);
 	job(5, "", "if command -v kdialog >/dev/null 2>&1; then exec kdialog --title \"Choose a folder\" --getexistingdirectory \"$1\" 2>/dev/null; else exec zenity --file-selection --directory --title=\"Choose a folder\" --filename=\"$1/\" 2>/dev/null; fi", a);
+}
+fn pick_train_folder() {
+	if busy(8) { return; } var a = parts(WS);
+	job(8, "", "if command -v kdialog >/dev/null 2>&1; then exec kdialog --title \"Add ATEX training folder\" --getexistingdirectory \"$1\" 2>/dev/null; else exec zenity --file-selection --directory --title=\"Add ATEX training folder\" --filename=\"$1/\" 2>/dev/null; fi", a);
+}
+fn equip_gguf(path const byte[:], title const byte[:], native_he bool) {
+	let lp = lc(path);
+	if contains(lp, "spark-x2") && contains(lp, "atex") && local_listen("http://127.0.0.1:8807") { hub::stop_custom_serve(); BACKEND = str("helium"); HELIUM_URL = str("http://127.0.0.1:8807/v1/chat/completions"); HELIUM_MODEL.clear(); D_BRAIN = str("large"); apply_backend(); cfg_save(); toast(str("Equipped ", title), "", ""); return; }
+	if contains(lp, "bonsai-2.5-27b") && local_listen("http://127.0.0.1:8797") { hub::stop_custom_serve(); BACKEND = str("helium"); HELIUM_URL = str("http://127.0.0.1:8797/v1/chat/completions"); HELIUM_MODEL.clear(); D_BRAIN = str("large"); apply_backend(); cfg_save(); toast(str("Equipped ", title), "", ""); return; }
+	if contains(lp, "muse-glimmer") && local_listen("http://127.0.0.1:8826") { hub::stop_custom_serve(); BACKEND = str("helium"); HELIUM_URL = str("http://127.0.0.1:8826/v1/chat/completions"); HELIUM_MODEL.clear(); D_BRAIN = str("large"); apply_backend(); cfg_save(); toast(str("Equipped ", title), "", ""); return; }
+	if busy(9) { return; }
+	BACKEND = str("helium"); HELIUM_URL = str("http://127.0.0.1:8817/v1/chat/completions"); HELIUM_MODEL = str(title); D_BRAIN = str("large"); EP_ST = 0; EP_MODEL = str(title); sync_url(); cfg_save();
+	var a byte[>..][>..] = []; job(9, title, hub::equip_script(path, title, native_he, EXE_DIR), a);
+	toast(str("Starting ", title, " on Vulkan GPU..."), "", "");
 }
 fn open_terminal() {
 	var pre byte[>..] = []; for kv in own_env() { pre.append(desk_shq(kv)); pre.push(' '); }
@@ -512,7 +530,7 @@ fn fit(s const byte[:], f ui::Font, w f32) byte[>..] { if ui::text_width(f, s) <
 fn copied(k const byte[:]) bool { CPK == k && NOW - CPT < 1.4 }
 fn clip_put(k const byte[:], t const byte[:]) { if LIVE { let _c = gfx::set_clipboard(t); } CPK = str(k); CPT = NOW; DIRTY = 3; }
 fn toast(t const byte[:], label const byte[:], a const byte[:]) { TOAST = str(t); TOAST_L = str(label); TOAST_A = str(a); TOAST_T = clock(); DIRTY = 3; }
-let ICONS = "|plus:P12 5 12 19;P5 12 19 12|search:O11 11 7;P16.2 16.2 21 21|folder:Z3 6 9 6 11.5 9 21 9 21 19 3 19|file:Z6 3 14 3 19 8 19 21 6 21;P14 3 14 8 19 8|gear:O12 12 2.8;O12 12 6.7;P12 2.4 12 5.3;P12 18.7 12 21.6;P2.4 12 5.3 12;P18.7 12 21.6 12;P16.7 7.3 18.8 5.2;P7.3 7.3 5.2 5.2;P7.3 16.7 5.2 18.8;P16.7 16.7 18.8 18.8|side:R3 4 18 16 2;P9 4 9 20|term:R3 4 18 16 2;P7 9 10 12 7 15;P12.5 15 17 15|diff:P12 4 12 14;P7 9 17 9;P7 19 17 19|steps:P9 6 20 6;P9 12 20 12;P9 18 20 18;D4.5 6 1.4;D4.5 12 1.4;D4.5 18 1.4|up:P12 19 12 5;P6 11 12 5 18 11|stop:F7 7 10 10|copy:R9 9 12 12 2;P5 15 4 15 3 14 3 4 4 3 14 3 15 4 15 5|check:P5 12.5 10 17.5 19 7|x:P6 6 18 18;P18 6 6 18|down:P6 9 12 15 18 9|right:P9 6 15 12 9 18|left:P15 6 9 12 15 18|retry:A12 12 8 -40 230;P20.5 3.5 19 8 14.5 7.2|bolt:Z13 2.5 5 13.5 11 13.5 10 21.5 19 10 13 10|cpu:R6 6 12 12 2;R10 10 4 4 0;P9 2.5 9 6;P15 2.5 15 6;P9 18 9 21.5;P15 18 15 21.5;P2.5 9 6 9;P2.5 15 6 15;P18 9 21.5 9;P18 15 21.5 15|chat:Z4 5 20 5 20 17 11 17 7 21 7 17 4 17|map:Z3 6 9 4 15 6 21 4 21 18 15 20 9 18 3 20;P9 4 9 18;P15 6 15 20|hammer:P13 7 4.5 15.5;P4.5 15.5 7.5 18.5;P7.5 18.5 16 10;P11 5 18 12;P11 5 14.5 3.5;P14.5 3.5 20 9;P20 9 18 12|fast:P5 5 12 12 5 19;P12 5 19 12 12 19|archive:R3 4 18 5 1;P5 9 5 20 19 20 19 9;P10 13 14 13|undo:P8 4 4 8 8 12;P4 8 14 8 18 10 19.5 13.5 18 17 14 19 8 19|globe:O12 12 9;P3 12 21 12;B12 3 7 8 7 16 12 21;B12 3 17 8 17 16 12 21|pencil:Z4 20 5 15.5 16 4.5 19.5 8 8.5 19|eye:B2 12 6 5 18 5 22 12;B2 12 6 19 18 19 22 12;O12 12 3|spark:P12 3 13.8 10.2 21 12 13.8 13.8 12 21 10.2 13.8 3 12 10.2 10.2 12 3|clock:O12 12 9;P12 7 12 12 15.5 14|warn:Z12 3.5 21.5 20 2.5 20;P12 10 12 14;D12 17 1|play:Z7 4 19 12 7 20|link:P10 14 14 10;P8 11 5 14 5 17 7 19 10 19 13 16;P11 8 14 5 17 5 19 7 19 10 16 13|box:R4 4 16 16 3|boxon:R4 4 16 16 3;P8 12.5 11 15.5 16.5 9|expand:P14 4 20 4 20 10;P10 20 4 20 4 14;P20 4 14 10;P4 20 10 14|save:Z4 4 16 4 20 8 20 20 4 20;P8 4 8 9 15 9 15 4;P8 20 8 14 16 14 16 20|brain:O8.5 9 4.5;O15.5 9 4.5;O12 15.5 4.5|";
+let ICONS = "|plus:P12 5 12 19;P5 12 19 12|search:O11 11 7;P16.2 16.2 21 21|folder:Z3 6 9 6 11.5 9 21 9 21 19 3 19|file:Z6 3 14 3 19 8 19 21 6 21;P14 3 14 8 19 8|gear:O12 12 2.8;O12 12 6.7;P12 2.4 12 5.3;P12 18.7 12 21.6;P2.4 12 5.3 5.3 12;P18.7 12 21.6 12;P16.7 7.3 18.8 5.2;P7.3 7.3 5.2 5.2;P7.3 16.7 5.2 18.8;P16.7 16.7 18.8 18.8|side:R3 4 18 16 2;P9 4 9 20|term:R3 4 18 16 2;P7 9 10 12 7 15;P12.5 15 17 15|diff:P12 4 12 14;P7 9 17 9;P7 19 17 19|steps:P9 6 20 6;P9 12 20 12;P9 18 20 18;D4.5 6 1.4;D4.5 12 1.4;D4.5 18 1.4|up:P12 19 12 5;P6 11 12 5 18 11|dl:P12 4 12 15;P7 10 12 15 17 10;P4 19 20 19|stop:F7 7 10 10|copy:R9 9 12 12 2;P5 15 4 15 3 14 3 4 4 3 14 3 15 4 15 5|check:P5 12.5 10 17.5 19 7|x:P6 6 18 18;P18 6 6 18|down:P6 9 12 15 18 9|right:P9 6 15 12 9 18|left:P15 6 9 12 15 18|retry:A12 12 8 -40 230;P20.5 3.5 19 8 14.5 7.2|bolt:Z13 2.5 5 13.5 11 13.5 10 21.5 19 10 13 10|cpu:R6 6 12 12 2;R10 10 4 4 0;P9 2.5 9 6;P15 2.5 15 6;P9 18 9 21.5;P15 18 15 21.5;P2.5 9 6 9;P2.5 15 6 15;P18 9 21.5 9;P18 15 21.5 15|chat:Z4 5 20 5 20 17 11 17 7 21 7 17 4 17|map:Z3 6 9 4 15 6 21 4 21 18 15 20 9 18 3 20;P9 4 9 18;P15 6 15 20|hammer:P13 7 4.5 15.5;P4.5 15.5 7.5 18.5;P7.5 18.5 16 10;P11 5 18 12;P11 5 14.5 3.5;P14.5 3.5 20 9;P20 9 18 12|fast:P5 5 12 12 5 19;P12 5 19 12 12 19|archive:R3 4 18 5 1;P5 9 5 20 19 20 19 9;P10 13 14 13|undo:P8 4 4 8 8 12;P4 8 14 8 18 10 19.5 13.5 18 17 14 19 8 19|globe:O12 12 9;P3 12 21 12;B12 3 7 8 7 16 12 21;B12 3 17 8 17 16 12 21|pencil:Z4 20 5 15.5 16 4.5 19.5 8 8.5 19|eye:B2 12 6 5 18 5 22 12;B2 12 6 19 18 19 22 12;O12 12 3|spark:P12 3 13.8 10.2 21 12 13.8 13.8 12 21 10.2 13.8 3 12 10.2 10.2 12 3|clock:O12 12 9;P12 7 12 12 15.5 14|warn:Z12 3.5 21.5 20 2.5 20;P12 10 12 14;D12 17 1|play:Z7 4 19 12 7 20|link:P10 14 14 10;P8 11 5 14 5 17 7 19 10 19 13 16;P11 8 14 5 17 5 19 7 19 10 16 13|box:R4 4 16 16 3|boxon:R4 4 16 16 3;P8 12.5 11 15.5 16.5 9|expand:P14 4 20 4 20 10;P10 20 4 20 4 14;P20 4 14 10;P4 20 10 14|save:Z4 4 16 4 20 8 20 20 4 20;P8 4 8 9 15 9 15 4;P8 20 8 14 16 14 16 20|brain:O8.5 9 4.5;O15.5 9 4.5;O12 15.5 4.5|";
 fn nums(s const byte[:], o f32[>..]&) { o.clear(); var i = 0; while i < s.len { while i < s.len && s[i] == ' ' { i++; } if i >= s.len { break; } var neg = false; if s[i] == '-' { neg = true; i++; } var v f32 = 0.0; while i < s.len && s[i] >= '0' && s[i] <= '9' { v = v * 10.0 + ((s[i] - '0') as int) as f32; i++; } if i < s.len && s[i] == '.' { i++; var m f32 = 0.1; while i < s.len && s[i] >= '0' && s[i] <= '9' { v += ((s[i] - '0') as int) as f32 * m; m = m * 0.1; i++; } } o.push(if neg { 0.0 - v } else { v }); } }
 var IA = gfx::Texture{ id: 0 }; var IK byte[>..][>..] = []; var IR int[>..] = []; var IX = 0; var IY = 0; var IH = 0;
 fn sdl2(px f32, py f32, ax f32, ay f32, bx f32, by f32) f32 { let dx = bx - ax; let dy = by - ay; let q = dx * dx + dy * dy; let t = if q <= 0.0 { 0.0 } else { min(max(((px - ax) * dx + (py - ay) * dy) / q, 0.0), 1.0) }; let ex = px - ax - dx * t; let ey = py - ay - dy * t; sqrt(ex * ex + ey * ey) }
@@ -550,11 +568,12 @@ fn ibtn(ic const byte[:], x f32, y f32, s f32, t const byte[:], on bool) bool {
 	let z = min(s - 12.0, 17.0); ico(ic, x + (s - z) * 0.5, y + (s - z) * 0.5, z, if on { C_ASOFT } else if hv { C_TEXT } else { C_SOFT }); tip(r, t); hit
 }
 fn btnw(label const byte[:]) f32 { tw(F_SMSB, label) + 28.0 }
-fn btn(x f32, y f32, w f32, h f32, label const byte[:], kind int) bool {
-	let r = rr(x, y, w, h); let hv = hov(r); let hit = tap(r, label);
+fn btn_id(x f32, y f32, w f32, h f32, label const byte[:], id const byte[:], kind int) bool {
+	let r = rr(x, y, w, h); let hv = hov(r); let hit = tap(r, id);
 	box(r, 8.0, if kind == 1 { if hv { C_ASOFT } else { C_ACCENT } } else if hv { C_HOV } else if kind == 2 { -1 } else { C_PANEL2 }, if kind == 0 { C_BORDER2 } else { -1 });
 	tc(x + 7.0, y, w - 14.0, h, label, F_SMSB, if kind == 1 { C_INK } else if hv { C_TEXT } else { C_SOFT }); hit
 }
+fn btn(x f32, y f32, w f32, h f32, label const byte[:], kind int) bool { btn_id(x, y, w, h, label, label, kind) }
 fn scroller(r ui::Rect, total f32, sc f32&, id int) {
 	let mx = max(total - r.h, 0.0); if hov(r) && WHL != 0.0 { sc -= WHL * 77.0; WHL = 0.0; }
 	if mx > 0.0 {
@@ -1037,7 +1056,7 @@ fn mi(t const byte[:], s const byte[:], ic const byte[:], a const byte[:], on bo
 fn menu_items(k int, o Mi[>..]&) {
 	o.clear();
 	if k == 1 { o.push(mi("Build", "Edits files and asks before risky commands", "hammer", "mode:build", D_MODE == "build")); o.push(mi("Plan first", "Drafts a plan for you to approve", "map", "mode:plan", D_MODE == "plan")); o.push(mi("Ask", "Reads and answers without changing anything", "chat", "mode:ask", D_MODE == "ask")); o.push(mi("Auto", "Runs commands without stopping to ask", "fast", "mode:auto", D_MODE == "auto")); }
-	if k == 2 { let h = BACKEND == "helium"; let sp = contains(HELIUM_URL, ":8807"); let bn = contains(HELIUM_URL, ":8797"); let gl = contains(HELIUM_URL, ":8826"); o.push(mi("Adam", "Auto-routes instant lookups + Native Helium Vulkan coding", "spark", "engine:auto", h && D_BRAIN == "auto")); o.push(mi("Spark 4B Vulkan", "Fast local coding & Merc-ATEX (4 GB VRAM)", "cpu", "engine:spark", h && D_BRAIN == "large" && sp)); o.push(mi("Bonsai 27B", "Deep multi-file engineering (9 GB VRAM)", "cpu", "engine:bonsai", h && D_BRAIN == "large" && bn)); o.push(mi("Muse 30B", "Large architecture & reasoning", "cpu", "engine:glimmer", h && D_BRAIN == "large" && gl)); o.push(mi("Adam Mini", "Instant math, units and quick facts", "bolt", "brain:mini", h && D_BRAIN == "mini")); if !h { o.push(mi(model_name(), str("Running on ", backend_name()), "globe", "none", true)); } o.push(mi("Other models", "Ollama or API key", "gear", "settings:4", false)); }
+	if k == 2 { let h = BACKEND == "helium"; let sp = contains(HELIUM_URL, ":8807"); let bn = contains(HELIUM_URL, ":8797"); let gl = contains(HELIUM_URL, ":8826"); let cu = contains(HELIUM_URL, ":8817") && HELIUM_MODEL.len > 0; o.push(mi("Adam", "Auto-routes instant lookups + Native Helium Vulkan coding", "spark", "engine:auto", h && D_BRAIN == "auto")); o.push(mi("Spark 4B Vulkan", "Fast local coding & Merc-ATEX (4 GB VRAM)", "cpu", "engine:spark", h && D_BRAIN == "large" && sp)); o.push(mi("Bonsai 27B", "Deep multi-file engineering (9 GB VRAM)", "cpu", "engine:bonsai", h && D_BRAIN == "large" && bn)); o.push(mi("Muse 30B", "Large architecture & reasoning", "cpu", "engine:glimmer", h && D_BRAIN == "large" && gl)); o.push(mi("Adam Mini", "Instant math, units and quick facts", "bolt", "brain:mini", h && D_BRAIN == "mini")); if cu { o.push(mi(HELIUM_MODEL, "Equipped from Model Hub (Vulkan :8817)", "cpu", "hub:0", h && D_BRAIN == "large")); } if !h { o.push(mi(model_name(), str("Running on ", backend_name()), "globe", "none", true)); } o.push(mi("Model Hub (Hugging Face)", "Auto-scan rig, game stat cards & 1-click install", "dl", "hub:0", false)); o.push(mi("ATEX Train on Folder", "Bake code & doc folders into model weights", "brain", "hub:1", false)); o.push(mi("Other models", "Ollama or API key", "gear", "settings:4", false)); }
 	if k == 3 { for p in RECENT { o.push(mi(base_name(p), tilde(p), "folder", str("ws:", p), p == WS)); } if WS == home() || RECENT.len == 0 { o.push(mi("Home folder", "Chat without a project", "folder", str("ws:", home()), WS == home())); } o.push(mi("Choose another folder", "", "plus", "folder", false)); }
 }
 fn open_menu(k int, r ui::Rect) { MENU = k; MR = r; MSC = 0.0; MSEL = 0; var o Mi[>..] = []; menu_items(k, o); for i in 0..o.len { if o[i].on { MSEL = i; } } DIRTY = 3; }
@@ -1120,8 +1139,8 @@ fn archive(id const byte[:], back bool) {
 }
 fn sidebar(sw f32) {
 	ui::fill_rect(G, rr(0.0, 0.0, sw, HF), 0.0, col(C_BG2)); ui::fill_rect(G, rr(sw - 1.0, 0.0, 1.0, HF), 0.0, col(C_BORDER)); if HAS_LOGO { ui::draw_image(G, rr(16.0, 13.0, 24.0, 24.0), LOGO, ui::rgb(255, 255, 255)); } tx(48.0, 0.0, 50.0, "Amni-AI", F_SEMI, C_TEXT); if ibtn("side", sw - 42.0, 9.0, 32.0, "Hide chats (Ctrl B)", false) { SIDE_ON = false; }
-	let t = split("plus:New chat:Ctrl N:new|search:Search:Ctrl K:palette", '|'); for i in 0..2 { let p = split(t[i], ':'); let r = rr(8.0, 56.0 + i as f32 * 36.0, sw - 17.0, 34.0); let hv = hov(r); if tap(r, p[1]) { act(p[3]); } if hv { box(r, 8.0, C_HOV, -1); } ico(p[0], 17.0, r.y + 8.0, 18.0, if hv { C_TEXT } else { C_SOFT }); tx(45.0, r.y, 34.0, p[1], F_BODY, if hv { C_TEXT } else { C_SOFT }); if hv { tr(r.x + r.w - 10.0, r.y, 34.0, p[2], F_SMALL, C_DIM); } }
-	let top f32 = 138.0; let bot = HF - 54.0; let area = rr(0.0, top, sw - 1.0, bot - top); var tot f32 = 8.0; var g = -1; for s in SS { let d = day_of(s.mt); if d != g { tot += 32.0; g = d; } tot += 34.0; } clip(area); var y = top - SSC; g = -1;
+	let t = split("plus:New chat:Ctrl N:new|search:Search:Ctrl K:palette|dl:Model Hub:Ctrl M:hub_0|brain:ATEX Train:/train:hub_1", '|'); for i in 0..4 { let p = split(t[i], ':'); let r = rr(8.0, 56.0 + i as f32 * 35.0, sw - 17.0, 33.0); let hv = hov(r); if tap(r, p[1]) { act(replace(p[3], "_", ":")); } if hv { box(r, 8.0, C_HOV, -1); } ico(p[0], 17.0, r.y + 8.0, 18.0, if hv { C_TEXT } else { C_SOFT }); tx(45.0, r.y, 33.0, p[1], F_BODY, if hv { C_TEXT } else { C_SOFT }); if hv { tr(r.x + r.w - 10.0, r.y, 33.0, p[2], F_SMALL, C_DIM); } }
+	let top f32 = 204.0; let bot = HF - 54.0; let area = rr(0.0, top, sw - 1.0, bot - top); var tot f32 = 8.0; var g = -1; for s in SS { let d = day_of(s.mt); if d != g { tot += 32.0; g = d; } tot += 34.0; } clip(area); var y = top - SSC; g = -1;
 	for i in 0..SS.len {
 		let d = day_of(SS[i].mt); if d != g { g = d; tx(17.0, y + 6.0, 26.0, if d == 0 { "Today" } else if d == 1 { "Yesterday" } else if d == 2 { "Previous 7 days" } else { "Earlier" }, F_SMALL, C_DIM); y += 32.0; }
 		if y + 34.0 > top && y < bot { let r = rr(8.0, y, sw - 17.0, 33.0); let hv = hov(r); let on = SS[i].id == SID; let run = RUNNING && RSID == SS[i].id; if on || hv { box(r, 8.0, if on { C_PANEL2 } else { C_PANEL }, -1); } var rt f32 = 18.0; if hv && !run { rt = 40.0; let id = copy(SS[i].id); if ibtn("archive", r.x + r.w - 31.0, y + 3.0, 27.0, "Archive", false) { act(str("archive:", id)); } } if run { rt = 40.0; spin(r.x + r.w - 26.0, y + 8.0, 17.0, C_ACCENT); } let tt = copy(SS[i].title); if tap(r, tt) { act(str("open:", SS[i].id)); } tx(17.0, y, 33.0, fit(tt, F_BODY, r.w - rt), F_BODY, if on || hv { C_TEXT } else { C_SOFT }); }
@@ -1193,7 +1212,7 @@ fn panel(x f32, w f32) {
 	if PTAB == 0 { tab_changes(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else if PTAB == 1 { tab_files(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else if PTAB == 2 { tab_term(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else { tab_steps(x + 1.0, 50.0, w - 1.0, HF - 50.0); }
 }
 fn cmds() Mi[>..] {
-	var o Mi[>..] = []; for ln in split("New chat|/new Ctrl N|plus|new;Search chats|/search Ctrl K|search|palette;Choose a project folder|/folder|folder|folder;Build mode|/build|hammer|mode:build;Plan first mode|/plan|map|mode:plan;Ask mode|/ask|chat|mode:ask;Auto mode|/auto|fast|mode:auto;Use Adam, picks for you|/adam|spark|brain:auto;Use Adam Mini|/mini|bolt|brain:mini;Use Adam Glimmer|/glimmer|cpu|brain:large;Show changes|/changes|diff|panel:0;Show files|/files|file|panel:1;Show terminal|/terminal Ctrl J|term|panel:2;Show thinking steps|/steps|steps|panel:3;Copy last answer|/copy|copy|copylast;Stop Adam|/stop Esc|stop|stop;Archive this chat|/archive|archive|archive;Settings|/settings Ctrl ,|gear|settings:0;Edit instructions|/instructions|pencil|settings:2;Keyboard shortcuts|/keys|steps|settings:5;Zoom in|Ctrl +|plus|zoom:+;Zoom out|Ctrl -|search|zoom:-;Open in a system terminal||term|exttui;Remote control in the browser||globe|link:;Holo Studio||globe|link:/xr", ';') { let p = split(ln, '|'); o.push(mi(p[0], p[1], p[2], p[3], false)); } o
+	var o Mi[>..] = []; for ln in split("Model Hub & Hugging Face|/models Ctrl M|dl|hub:0;ATEX Train on folder|/train|brain|hub:1;New chat|/new Ctrl N|plus|new;Search chats|/search Ctrl K|search|palette;Choose a project folder|/folder|folder|folder;Build mode|/build|hammer|mode:build;Plan first mode|/plan|map|mode:plan;Ask mode|/ask|chat|mode:ask;Auto mode|/auto|fast|mode:auto;Use Adam, picks for you|/adam|spark|brain:auto;Use Adam Mini|/mini|bolt|brain:mini;Use Adam Glimmer|/glimmer|cpu|brain:large;Show changes|/changes|diff|panel:0;Show files|/files|file|panel:1;Show terminal|/terminal Ctrl J|term|panel:2;Show thinking steps|/steps|steps|panel:3;Copy last answer|/copy|copy|copylast;Stop Adam|/stop Esc|stop|stop;Archive this chat|/archive|archive|archive;Settings|/settings Ctrl ,|gear|settings:0;Edit instructions|/instructions|pencil|settings:2;Keyboard shortcuts|/keys|steps|settings:5;Zoom in|Ctrl +|plus|zoom:+;Zoom out|Ctrl -|search|zoom:-;Open in a system terminal||term|exttui;Remote control in the browser||globe|link:;Holo Studio||globe|link:/xr", ';') { let p = split(ln, '|'); o.push(mi(p[0], p[1], p[2], p[3], false)); } o
 }
 var ACTS byte[>..][>..] = [];
 fn act(a const byte[:]) { ACTS.push(str(a)); DIRTY = 3; }
@@ -1201,10 +1220,12 @@ fn run_acts() { while ACTS.len > 0 { let q = copy(ACTS); ACTS.clear(); for a in 
 fn run_act(a const byte[:]) {
 	DIRTY = 3; let c = find(a, ":", 0); let op = if c > 0 { str(a[..c]) } else { str(a) }; let v = if c > 0 { str(a[c + 1..]) } else { str("") };
 	if op == "new" { new_chat(); } else if op == "palette" { PAL = !PAL; ed_set(QE, ""); PSEL = 0; PLSC = 0.0; FOC = if PAL { 2 } else { 1 }; } else if op == "folder" { pick_folder(); } else if op == "ws" { set_ws(v); FOC = 1; } else if op == "mode" { D_MODE = copy(v); cfg_save(); FOC = 1; } else if op == "open" { open_session(v); }
-	else if op == "engine" { BACKEND = str("helium"); HELIUM_URL = str(if v == "bonsai" { "http://127.0.0.1:8797/v1/chat/completions" } else if v == "glimmer" { "http://127.0.0.1:8826/v1/chat/completions" } else { "http://127.0.0.1:8807/v1/chat/completions" }); D_BRAIN = str(if v == "auto" { "auto" } else { "large" }); apply_backend(); cfg_save(); FOC = 1; }
-	else if op == "brain" { if BACKEND != "helium" { BACKEND = str("helium"); apply_backend(); } D_BRAIN = copy(v); cfg_save(); if want_large() && EP_ST != 1 && !EP_ON { probe(); } FOC = 1; } else if op == "panel" { open_panel(num_of(v)); } else if op == "stop" { stop_turn(); } else if op == "archive" { let id = if v.len > 0 { copy(v) } else { copy(SID) }; if id.len > 0 { archive(id, false); } } else if op == "unarchive" { archive(v, true); open_session(v); TOAST_T = -99.0; }
+	else if op == "engine" { hub::stop_custom_serve(); HELIUM_MODEL.clear(); BACKEND = str("helium"); HELIUM_URL = str(if v == "bonsai" { "http://127.0.0.1:8797/v1/chat/completions" } else if v == "glimmer" { "http://127.0.0.1:8826/v1/chat/completions" } else { "http://127.0.0.1:8807/v1/chat/completions" }); D_BRAIN = str(if v == "auto" { "auto" } else { "large" }); apply_backend(); cfg_save(); FOC = 1; }
+	else if op == "brain" { if v == "mini" { hub::stop_custom_serve(); } if BACKEND != "helium" { BACKEND = str("helium"); apply_backend(); } D_BRAIN = copy(v); cfg_save(); if want_large() && EP_ST != 1 && !EP_ON { probe(); } FOC = 1; } else if op == "panel" { open_panel(num_of(v)); } else if op == "stop" { stop_turn(); } else if op == "archive" { let id = if v.len > 0 { copy(v) } else { copy(SID) }; if id.len > 0 { archive(id, false); } } else if op == "unarchive" { archive(v, true); open_session(v); TOAST_T = -99.0; }
+	else if op == "hub" { SHEET = false; PAL = false; MENU = 0; HUB_TAB = num_of(v); HUB_ON = true; HUB_SC = 0.0; hub::tr_init(WS); ed_set(HTE, hub::TR_OUT_NAME); if hub::CARDS.len == 0 { hub::hf_scan("trending", ""); } FOC = if HUB_TAB == 0 { 21 } else { 1 }; }
+	else if op == "hubequip" { if hub::TR_OUT_PATH.len > 0 { equip_gguf(hub::TR_OUT_PATH, hub::h_stem(hub::TR_OUT_PATH), true); HUB_ON = false; } }
 	else if op == "go" { open_link(v); } else if op == "send" { send(); } else if op == "plandec" { plan_decide_ui(v); } else if op == "redo" { let p = split(v, 0x3a as! byte); redo(num_of(p[0]), p[1]); } else if op == "decide" { let p = split(v, 0x3a as! byte); decide(num_of(p[1]), p[0]); }
-	else if op == "copylast" { var i = BL.len - 1; while i >= 0 && BL[i].kind != 1 { i--; } if i >= 0 { clip_put("", BL[i].text); toast("Answer copied", "", ""); } } else if op == "settings" { SEC = num_of(v); SHEET = true; SHSC = 0.0; sheet_load(); } else if op == "exttui" { open_terminal(); } else if op == "link" { run_command(str("setsid -f xdg-open ", desk_shq(remote_url(v)), " >/dev/null 2>&1")); }
+	else if op == "copylast" { var i = BL.len - 1; while i >= 0 && BL[i].kind != 1 { i--; } if i >= 0 { clip_put("", BL[i].text); toast("Answer copied", "", ""); } } else if op == "settings" { HUB_ON = false; SEC = num_of(v); SHEET = true; SHSC = 0.0; sheet_load(); } else if op == "exttui" { open_terminal(); } else if op == "link" { run_command(str("setsid -f xdg-open ", desk_shq(remote_url(v)), " >/dev/null 2>&1")); }
 	else if op == "zoom" { let z = split("70,80,90,100,110,125,150,175,200", ','); var k = 3; for i in 0..z.len { if num_of(z[i]) <= ZOOM { k = i; } } k = if v == "+" { min(k + 1, z.len - 1) } else if v == "-" { max(k - 1, 0) } else { 3 }; ZOOM = if v.len > 1 { num_of(v) } else { num_of(z[k]) }; cfg_save(); toast(str("Zoom ", ZOOM, "%"), "", ""); }
 }
 fn remote_url(path const byte[:]) byte[..] { str(getenv_or("AMNI_REMOTE_URL", "http://127.0.0.1:2421"), path) }
@@ -1235,6 +1256,7 @@ fn sheet() {
 	let t = split("spark:Model|hammer:Behavior|pencil:Instructions|eye:Appearance|gear:Advanced|steps:Shortcuts", '|'); for i in 0..t.len { let p = split(t[i], ':'); let q = rr(x + 10.0, y + 56.0 + i as f32 * 38.0, nw - 20.0, 36.0); let hv = hov(q); if tap(q, str("section ", p[1])) { SEC = i; SHSC = 0.0; FOC = if i == 2 { 17 } else { 0 }; } if SEC == i || hv { box(q, 8.0, if SEC == i { C_PANEL2 } else { C_HOV }, -1); } ico(p[0], q.x + 9.0, q.y + 10.0, 17.0, if SEC == i { C_ASOFT } else { C_SOFT }); if nw > 100.0 { tx(q.x + 36.0, q.y, 36.0, p[1], F_BODY, if SEC == i { C_TEXT } else { C_SOFT }); } }
 	if ibtn("x", x + w - 44.0, y + 12.0, 32.0, "Close (Esc)", false) { sheet_close(); return; } let ix = x + nw + 26.0; let iw = w - nw - 52.0; tx(ix, y + 12.0, 34.0, split(t[SEC], ':')[1], F_H, C_TEXT); let area = rr(x + nw + 1.0, y + 56.0, w - nw - 2.0, h - 58.0); clip(area); var yy = area.y + 8.0 - SHSC; let y0 = yy;
 	if SEC == 0 {
+		let hw1 = btnw("Open Model Hub"); let hw2 = btnw("ATEX Train on Folder"); if btn(ix, yy, hw1, 34.0, "Open Model Hub", 1) { act("hub:0"); } if btn(ix + hw1 + 10.0, yy, hw2, 34.0, "ATEX Train on Folder", 0) { act("hub:1"); } yy += 48.0;
 		var o Mi[>..] = []; menu_items(2, o); for i in 0..5 { if radio(ix, yy, iw, o[i]) { let a = copy(o[i].a); act(a); } yy += 66.0; } yy += 14.0; tx(ix, yy, 26.0, "On this computer", F_SMSB, C_SOFT); yy += 32.0;
 		dot(ix + 4.0, yy + 8.0, if MH_ST == 0 { 0 } else { MH_ST }); tx(ix + 26.0, yy, 24.0, "Adam Mini", F_BODY, C_TEXT); tr(ix + iw, yy, 24.0, if MH_ST == 1 { "Ready" } else if MH_ST == 2 { "Offline" } else { "Checking" }, F_SMALL, C_DIM); yy += 32.0; let es = if BACKEND == "helium" { EP_ST } else { 1 }; dot(ix + 4.0, yy + 8.0, es); tx(ix + 26.0, yy, 24.0, helium_engine_label(), F_BODY, C_TEXT); tr(ix + iw, yy, 24.0, if BACKEND != "helium" { "Not in use" } else if EP_ST == 1 { "Ready" } else if EP_ST == 2 { "Offline" } else { "Waking up" }, F_SMALL, C_DIM); yy += 34.0;
 		if (EP_ST == 2 && BACKEND == "helium") || MH_ST == 2 { if btn(ix, yy, btnw("Start Adam"), 34.0, "Start Adam", 1) { start_adam(); } yy += 44.0; } yy += para(ix, yy, iw, "Models sleep automatically when idle so your graphics card stays at 0 MB VRAM, and wake on demand when you send a message.") + 14.0;
@@ -1257,27 +1279,264 @@ fn sheet() {
 	scroller(area, yy - y0 + 28.0, SHSC, 808); unclip();
 }
 fn sheet_close() { SHEET = false; MPRESS = false; FOC = 1; if SAVE_T > 0.0 { cfg_save(); } DIRTY = 3; }
+fn hub_close() { HUB_ON = false; MPRESS = false; FOC = 1; DIRTY = 3; }
+fn stat_bar(x f32, y f32, w f32, label const byte[:], val const byte[:], pct int, fg int) {
+	tx(x, y, 18.0, label, F_SMSB, C_SOFT);
+	tr(x + w, y, 18.0, fit(val, F_SMALL, w - 44.0), F_SMALL, C_TEXT);
+	let by = y + 20.0;
+	box(rr(x, by, w, 8.0), 4.0, C_BG, C_BORDER);
+	let fw = max(4.0, (w - 2.0) * (min(max(pct, 2), 100) as f32) * 0.01);
+	ui::fill_rect(G, rr(x + 1.0, by + 1.0, fw, 5.0 + 1.0), 3.0, col(fg));
+}
+fn draw_card(idx int, cx f32, cy f32, cw f32) {
+	var c = copy(hub::CARDS[idx]);
+	let tier = hub::card_fit(c, hub::RIG);
+	let eq = BACKEND == "helium" && ((contains(HELIUM_URL, ":8817") && HELIUM_MODEL == c.title) || (contains(HELIUM_URL, ":8807") && contains(lc(c.title), "spark-x2") && contains(lc(c.title), "atex")) || (contains(HELIUM_URL, ":8797") && contains(lc(c.title), "bonsai-2.5-27b")) || (contains(HELIUM_URL, ":8826") && contains(lc(c.title), "muse-glimmer")));
+	box(rr(cx, cy, cw, 198.0), 12.0, C_PANEL2, if eq { C_ACCENT } else { C_BORDER });
+	let flab = hub::fit_label(tier);
+	let fw = tw(F_SMSB, flab) + 18.0;
+	let fbg = if tier == 0 { C_ADDBG } else if tier == 1 { 0x292110 } else if tier == 2 { 0x132030 } else { C_DELBG };
+	let ffg = if tier == 0 { C_ADD } else if tier == 1 { C_GOLD } else if tier == 2 { 0x7FB4F0 } else { C_ERR };
+	box(rr(cx + cw - fw - 12.0, cy + 10.0, fw, 22.0), 7.0, fbg, -1);
+	tc(cx + cw - fw - 12.0, cy + 10.0, fw, 22.0, flab, F_SMSB, ffg);
+	tx(cx + 14.0, cy + 9.0, 24.0, fit(c.title, F_SEMI, cw - fw - 38.0), F_SEMI, C_TEXT);
+	let p_int = (c.params_b * 10.0 + 0.5) as int;
+	let p_str = if p_int % 10 == 0 { str(p_int / 10, "B") } else { str(p_int / 10, ".", p_int % 10, "B") };
+	let moe = if c.active_b + 0.4 < c.params_b { str(" (", ((c.active_b * 10.0 + 0.5) as int) / 10, "B active)") } else { str("") };
+	let dl_meta = if c.downloads > 0 { str(" \xc2\xb7 ", hub::fmt_count(c.downloads), " dl \xc2\xb7 +", hub::fmt_count(c.likes)) } else { str("") };
+	let sub = str(c.author, " \xc2\xb7 ", c.arch, " \xc2\xb7 ", p_str, moe, " \xc2\xb7 ", c.age, dl_meta);
+	tx(cx + 14.0, cy + 33.0, 19.0, fit(sub, F_SMALL, cw - 28.0), F_SMALL, C_DIM);
+	var spd = 0; var tps = 0; var pwr = 0; var mpct = 0; var nmb = 0; var cbar = 0;
+	hub::card_stats(c, hub::RIG, spd, tps, pwr, mpct, nmb, cbar);
+	let sw = (cw - 42.0) * 0.5;
+	let sx0 = cx + 14.0; let sx1 = sx0 + sw + 14.0;
+	stat_bar(sx0, cy + 58.0, sw, "SPD", str("~", tps, " tok/s"), spd, if tier <= 1 { C_ADD } else { C_ASOFT });
+	stat_bar(sx1, cy + 58.0, sw, "PWR", str("IQ ", pwr, " / 99"), pwr, C_ACCENT);
+	stat_bar(sx0, cy + 98.0, sw, "MEM", str(hub::fmt_gb(nmb), " / ", hub::fmt_gb(hub::RIG.vram_mb)), mpct, if mpct <= 85 { C_ADD } else if mpct <= 99 { C_GOLD } else { C_ERR });
+	stat_bar(sx1, cy + 98.0, sw, "CTX", str(c.ctx_k, "K + ATEX"), cbar, C_ASOFT);
+	let fy = cy + 152.0;
+	let is_dl = hub::DL_ON && hub::DL_REPO == c.id;
+	let has_loc = c.local_path.len > 0;
+	let w_gb = hub::fmt_gb(hub::card_weight_mb(c));
+	let alab = if eq { str("Equipped") } else if has_loc { str("Equip & Use") } else if is_dl { str("Downloading") } else { str("Get ", w_gb) };
+	let aw = max(btnw(alab), 114.0);
+	let ax = cx + cw - 14.0 - aw;
+	if btn_id(ax, fy, aw, 32.0, alab, str("card_act:", idx), if eq || is_dl { 0 } else { 1 }) {
+		if has_loc && !eq { equip_gguf(c.local_path, c.title, c.native_he); }
+		else if !has_loc && !hub::DL_ON { if !hub::dl_start(idx) { toast(hub::DL_ERR, "", ""); } }
+	}
+	let qtag = hub::quant_tag(hub::card_file(c));
+	let qlab = if c.quants.len > 1 { str(qtag, " ", c.qsel + 1, "/", c.quants.len) } else { copy(qtag) };
+	let qw = min(max(btnw(qlab), 72.0), max(72.0, ax - cx - 24.0));
+	if c.quants.len > 1 {
+		if btn_id(cx + 14.0, fy, qw, 32.0, qlab, str("card_q:", idx), 0) { hub::cycle_quant(idx); DIRTY = 3; }
+	} else {
+		box(rr(cx + 14.0, fy + 3.0, qw, 25.0 + 1.0), 7.0, C_BG, C_BORDER);
+		tc(cx + 14.0, fy + 3.0, qw, 25.0 + 1.0, qlab, F_SMSB, C_SOFT);
+	}
+	let tag_x = cx + 22.0 + qw;
+	if ax - tag_x > 68.0 {
+		let et = if c.is_atex { str("ATEX") } else if c.native_he { str("Helium VK") } else { str("Vulkan") };
+		tx(tag_x, fy, 32.0, fit(et, F_SMALL, ax - tag_x - 8.0), F_SMALL, if c.is_atex { C_GOLD } else { C_DIM });
+	}
+}
+fn hub_view() {
+	if !hub::RIG.ready { hub::scan_rig(); }
+	let w = min(1040.0, WF - 32.0); let h = min(740.0, HF - 32.0);
+	let x = snp((WF - w) * 0.5); let y = snp((HF - h) * 0.5); let r = rr(x, y, w, h);
+	ui::fill_rect(G, rr(0.0, 0.0, WF, HF), 0.0, ui::rgba(4, 5, 7, 155));
+	if MPRESS && !inside(r, MX, MY) { hub_close(); return; }
+	shadow(r, 14.0); box(r, 14.0, C_PANEL, C_BORDER2);
+	let tb = segc(x + 18.0, y + 8.0, "0:Model Hub|1:ATEX Train", str(HUB_TAB));
+	if tb.len > 0 { HUB_TAB = num_of(tb); HUB_SC = 0.0; if HUB_TAB == 1 { hub::tr_init(WS); ed_set(HTE, hub::TR_OUT_NAME); } FOC = if HUB_TAB == 0 { 21 } else { 22 }; }
+	if ibtn("x", x + w - 44.0, y + 10.0, 32.0, "Close Hub (Esc)", false) { hub_close(); return; }
+	hline(x + 1.0, y + 52.0, w - 2.0, C_BORDER);
+	let ix = x + 20.0; let iw = w - 40.0;
+	box(rr(ix, y + 58.0, iw, 54.0), 10.0, C_BG2, C_BORDER2);
+	ico("cpu", ix + 14.0, y + 75.0, 20.0, C_ACCENT);
+	tx(ix + 44.0, y + 62.0 + 1.0, 22.0, fit(hub::rig_summary(hub::RIG), F_SEMI, iw - 190.0), F_SEMI, C_TEXT);
+	tr(ix + iw - 14.0, y + 62.0 + 1.0, 22.0, str(hub::RIG.free_gb, " GB free"), F_SMALL, C_ASOFT);
+	tx(ix + 44.0, y + 85.0, 20.0, fit(hub::rig_tier_note(hub::RIG), F_SMALL, iw - 250.0), F_SMALL, C_DIM);
+	tr(ix + iw - 14.0, y + 85.0, 20.0, fit(tilde(hub::RIG.vault), F_MONO, 220.0), F_MONO, C_DIM);
+	if HUB_TAB == 0 {
+		let ty = y + 120.0;
+		let ft = segc(ix, ty, "trending:Trending|recent:Newest|fit:Fits GPU|installed:Installed", hub::HF_TAB);
+		if ft.len > 0 { HUB_SC = 0.0; hub::hf_scan(ft, HQE.b); }
+		let wide_tb = iw >= 740.0;
+		let sy = if wide_tb { ty } else { ty + 44.0 };
+		let sx = if wide_tb { ix + 372.0 } else { ix };
+		let sw = (if wide_tb { ix + iw - sx } else { iw }) - 102.0;
+		box(rr(sx, sy, sw, 35.0 + 1.0), 8.0, C_BG, if FOC == 21 { C_ACCENT } else { C_BORDER2 });
+		let sfl = ed_ui(HQE, rr(sx + 12.0, sy, sw - 24.0, 35.0 + 1.0), F_BODY, 22.0, 21, 0, false, "Search Hugging Face GGUF models...");
+		let scan_hit = btn_id(sx + sw + 8.0, sy, 94.0, 35.0 + 1.0, if hub::HF_ON { "Scanning" } else { "Scan HF" }, "Scan HF", 1);
+		if (sfl & 1) != 0 || scan_hit {
+			HUB_SC = 0.0;
+			let tab_use = if hub::HF_TAB == "installed" && trim(HQE.b).len > 0 { str("trending") } else { copy(hub::HF_TAB) };
+			hub::hf_scan(tab_use, HQE.b);
+		}
+		var gy = sy + 44.0;
+		if hub::DL_ON || hub::DL_ERR.len > 0 {
+			box(rr(ix, gy, iw, 48.0), 9.0, C_BG2, if hub::DL_ON { C_ACCENT } else { C_ERR });
+			if hub::DL_ON {
+				let pct = min(99, (hub::DL_CUR_MB * 100) / max(1, hub::DL_TOT_MB));
+				let spd_s = if hub::DL_MBPS > 0.1 { str(" \xc2\xb7 ", (hub::DL_MBPS * 10.0) as int / 10, ".", (hub::DL_MBPS * 10.0) as int % 10, " MB/s") } else { str("") };
+				tx(ix + 14.0, gy + 5.0, 20.0, fit(str("Downloading ", hub::DL_TITLE, "  (", hub::fmt_gb(hub::DL_CUR_MB), " / ", hub::fmt_gb(hub::DL_TOT_MB), " \xc2\xb7 ", pct, "%", spd_s, ")"), F_SMSB, iw - 120.0), F_SMSB, C_TEXT);
+				let bw = iw - 124.0;
+				box(rr(ix + 14.0, gy + 29.0, bw, 9.0), 4.0, C_BG, C_BORDER);
+				ui::fill_rect(G, rr(ix + 15.0, gy + 30.0, max(4.0, (bw - 2.0) * (pct as f32) * 0.01), 7.0), 3.0, col(C_ACCENT));
+				if btn_id(ix + iw - 94.0, gy + 9.0, 82.0, 30.0, "Cancel", "Cancel download", 0) { hub::dl_cancel(); }
+			} else {
+				tx(ix + 14.0, gy + 13.0, 22.0, fit(hub::DL_ERR, F_BODY, iw - 110.0), F_BODY, C_ERR);
+				if btn_id(ix + iw - 90.0, gy + 9.0, 78.0, 30.0, "Dismiss", "Dismiss dl err", 0) { hub::DL_ERR.clear(); }
+			}
+			gy += 54.0;
+		}
+		let area = rr(x + 2.0, gy, w - 4.0, y + h - gy - 4.0);
+		clip(area);
+		var yy = area.y + 4.0 - HUB_SC;
+		let y0 = yy;
+		if hub::HF_ON && hub::CARDS.len == 0 { spin(ix + 4.0, yy + 8.0, 20.0, C_ACCENT); tx(ix + 32.0, yy + 7.0, 24.0, "Scanning Hugging Face GGUF models...", F_BODY, C_SOFT); yy += 40.0; }
+		let cols = if iw >= 720.0 { 2 } else { 1 };
+		let gap f32 = 14.0;
+		let cw = if cols == 2 { (iw - gap) * 0.5 } else { iw };
+		let n = hub::CARDS.len;
+		var i = 0;
+		while i < n {
+			if yy + 198.0 > area.y && yy < area.y + area.h {
+				draw_card(i, ix, yy, cw);
+				if cols == 2 && i + 1 < n { draw_card(i + 1, ix + cw + gap, yy, cw); }
+			}
+			yy += 212.0;
+			i += cols;
+		}
+		if n == 0 && !hub::HF_ON { tx(ix + 8.0, yy + 18.0, 24.0, "No matching GGUF models found. Try another search or switch tabs.", F_BODY, C_DIM); yy += 48.0; }
+		scroller(area, yy - y0 + 18.0, HUB_SC, 811);
+		unclip();
+		return;
+	}
+	let area = rr(x + 2.0, y + 120.0, w - 4.0, h - 124.0);
+	clip(area);
+	var yy = area.y + 4.0 - HUB_SC;
+	let y0 = yy;
+	tx(ix, yy, 25.0, "1. Pick Base Local GGUF Model", F_SEMI, C_TEXT); yy += 28.0;
+	yy += para(ix, yy, iw, "ATEX indexes your folders into lossless spatial byte pages and directly solves top-7-layer SwiGLU weight-space mipmap edits into a zero-copy Copy-on-Write GGUF.") + 10.0;
+	if hub::LOCAL.len == 0 {
+		box(rr(ix, yy, iw, 52.0), 10.0, C_BG2, C_BORDER);
+		tx(ix + 14.0, yy + 14.0, 24.0, "Download any Q8_0, Q4_K, Q5_K, or Q6_K model in Model Hub first.", F_BODY, C_SOFT);
+		if btn_id(ix + iw - 148.0, yy + 10.0, 134.0, 32.0, "Browse Models", "Browse Models", 1) { HUB_TAB = 0; HUB_SC = 0.0; }
+		yy += 64.0;
+	} else {
+		let cols_m = if iw >= 680.0 { 2 } else { 1 };
+		let mw_c = if cols_m == 2 { (iw - 12.0) * 0.5 } else { iw };
+		let max_m = min(hub::LOCAL.len, 5 + 1);
+		var mi_i = 0;
+		while mi_i < max_m {
+			for col_i in 0..cols_m {
+				let idx_m = mi_i + col_i;
+				if idx_m >= max_m { break; }
+				let lc_m = copy(hub::LOCAL[idx_m]);
+				let sel = idx_m == hub::TR_BASE;
+				let mx_x = ix + (col_i as f32) * (mw_c + 12.0);
+				let rw = rr(mx_x, yy, mw_c, 48.0);
+				let hv = hov(rw);
+				if tap(rw, str("train_base:", idx_m)) { hub::TR_BASE = idx_m; hub::tr_refresh_name(); ed_set(HTE, hub::TR_OUT_NAME); }
+				box(rw, 9.0, if sel { C_PANEL2 } else if hv { C_HOV } else { C_BG2 }, if sel { C_ACCENT } else { C_BORDER });
+				ico(if sel { "check" } else { "cpu" }, mx_x + 12.0, yy + 15.0, 18.0, if sel { C_ASOFT } else { C_SOFT });
+				tx(mx_x + 38.0, yy + 5.0, 21.0, fit(lc_m.title, F_SEMI, mw_c - 50.0), F_SEMI, C_TEXT);
+				let msub = str(hub::quant_tag(hub::card_file(lc_m)), " \xc2\xb7 ", hub::fmt_gb(lc_m.exact_mb), " \xc2\xb7 ", if lc_m.tile_atex { "Direct Mipmap Ready" } else { "ATEX KB Profile" });
+				tx(mx_x + 38.0, yy + 25.0, 18.0, fit(msub, F_SMALL, mw_c - 50.0), F_SMALL, if lc_m.tile_atex { C_ADD } else { C_DIM });
+			}
+			yy += 54.0;
+			mi_i += cols_m;
+		}
+	}
+	yy += 8.0;
+	tx(ix, yy, 25.0, "2. Point to Training Folders (Codebases, Docs, or .jsonl)", F_SEMI, C_TEXT); yy += 32.0;
+	let bw1 = btnw("+ Add Folder");
+	let bw2 = btnw("+ Use Current Project");
+	if btn_id(ix, yy, bw1, 34.0, "+ Add Folder", "Add ATEX Folder", 1) { pick_train_folder(); }
+	if WS.len > 1 && WS != home() && btn_id(ix + bw1 + 10.0, yy, bw2, 34.0, "+ Use Current Project", "Use Project Folder", 0) { hub::tr_add_dir(WS); ed_set(HTE, hub::TR_OUT_NAME); }
+	yy += 44.0;
+	if hub::TR_DIRS.len == 0 {
+		box(rr(ix, yy, iw, 44.0), 9.0, C_BG2, C_BORDER);
+		tx(ix + 14.0, yy + 11.0, 22.0, "No folders selected yet. Click + Add Folder to point ATEX at your code or documents.", F_SMALL, C_DIM);
+		yy += 54.0;
+	} else {
+		for i in 0..hub::TR_DIRS.len {
+			box(rr(ix, yy, iw, 40.0), 8.0, C_BG2, C_BORDER);
+			ico("folder", ix + 12.0, yy + 11.0, 18.0, C_ACCENT);
+			tx(ix + 38.0, yy + 9.0, 22.0, fit(tilde(hub::TR_DIRS[i]), F_MONO, iw - 230.0), F_MONO, C_TEXT);
+			tr(ix + iw - 98.0, yy + 9.0, 22.0, str(hub::TR_FILES[i], " files"), F_SMALL, C_ADD);
+			if btn_id(ix + iw - 84.0, yy + 5.0, 74.0, 30.0, "Remove", str("rm_tr:", i), 0) { hub::tr_rm_dir(i); ed_set(HTE, hub::TR_OUT_NAME); break; }
+			yy += 45.0;
+		}
+	}
+	yy += 8.0;
+	tx(ix, yy, 22.0, "3. Output Model Name & One-Click ATEX Bake", F_SEMI, C_TEXT); yy += 28.0;
+	let nw = max(220.0, iw - 210.0);
+	box(rr(ix, yy, nw, 38.0), 8.0, C_BG, if FOC == 22 { C_ACCENT } else { C_BORDER2 });
+	let _ef = ed_ui(HTE, rr(ix + 12.0, yy, nw - 24.0, 38.0), F_MONO, 22.0, 22, 0, false, "output-atex-model-name");
+	let can_tr = !hub::TR_ON && hub::LOCAL.len > 0 && hub::TR_DIRS.len > 0;
+	if hub::TR_ON {
+		if btn_id(ix + nw + 10.0, yy, iw - nw - 10.0, 38.0, "Cancel Train", "Cancel ATEX Train", 0) { hub::tr_cancel(); }
+	} else {
+		if btn_id(ix + nw + 10.0, yy, iw - nw - 10.0, 38.0, "Train with ATEX", "Train with ATEX", if can_tr { 1 } else { 0 }) && can_tr {
+			if !hub::tr_start(HTE.b, EXE_DIR) { toast(hub::TR_ERR, "", ""); }
+		}
+	}
+	yy += 50.0;
+	if hub::TR_ON {
+		box(rr(ix, yy, iw, 68.0), 10.0, C_BG2, C_ACCENT);
+		spin(ix + 14.0, yy + 13.0, 20.0, C_ACCENT);
+		tx(ix + 42.0, yy + 11.0, 22.0, fit(str("Stage ", hub::TR_STAGE, " of 4 \xc2\xb7 ", hub::TR_MSG), F_SEMI, iw - 58.0), F_SEMI, C_TEXT);
+		let pw = iw - 28.0;
+		box(rr(ix + 14.0, yy + 44.0, pw, 10.0), 5.0, C_BG, C_BORDER);
+		ui::fill_rect(G, rr(ix + 15.0, yy + 45.0, max(12.0, (pw - 2.0) * (hub::TR_STAGE as f32) * 0.25), 8.0), 4.0, col(C_ACCENT));
+		yy += 80.0;
+	}
+	if hub::TR_ERR.len > 0 {
+		box(rr(ix, yy, iw, 48.0), 9.0, C_DELBG, C_ERR);
+		tx(ix + 14.0, yy + 13.0, 22.0, fit(hub::TR_ERR, F_BODY, iw - 28.0), F_BODY, C_ERR);
+		yy += 58.0;
+	}
+	if !hub::TR_ON && hub::TR_STAGE == 5 && hub::TR_OUT_PATH.len > 0 {
+		box(rr(ix, yy, iw, 94.0), 11.0, C_ADDBG, C_ADD);
+		ico("check", ix + 15.0, yy + 15.0, 20.0, C_ADD);
+		tx(ix + 44.0, yy + 12.0, 24.0, fit(str("ATEX Mipmap Baked: ", hub::h_base(hub::TR_OUT_PATH)), F_SEMI, iw - 220.0), F_SEMI, C_TEXT);
+		let sline = str("Indexed ", hub::TR_N_FILES, " files \xc2\xb7 ", hub::TR_N_SAMPLES, " tiles \xc2\xb7 ", hub::TR_DIRTY, " dirty blocks \xc2\xb7 Held-out loss ", hub::TR_LOSS0, " -> ", hub::TR_LOSS1, " \xc2\xb7 ", secs(hub::TR_MS));
+		tx(ix + 44.0, yy + 40.0, 20.0, fit(sline, F_SMALL, iw - 220.0), F_SMALL, C_SOFT);
+		tx(ix + 44.0, yy + 62.0 + 1.0, 19.0, fit(tilde(hub::TR_OUT_PATH), F_MONO, iw - 220.0), F_MONO, C_DIM);
+		let ew = btnw("Equip Trained Model");
+		if btn_id(ix + iw - ew - 14.0, yy + 30.0, ew, 34.0, "Equip Trained Model", "Equip Trained Model", 1) {
+			equip_gguf(hub::TR_OUT_PATH, hub::h_stem(hub::TR_OUT_PATH), true);
+			HUB_ON = false;
+		}
+		yy += 108.0;
+	}
+	scroller(area, yy - y0 + 24.0, HUB_SC, 812);
+	unclip();
+}
 fn toasts() { if TOAST.len == 0 || NOW - TOAST_T > 5.0 { return; } let lw = if TOAST_L.len > 0 { btnw(TOAST_L) + 8.0 } else { 0.0 }; let w = tw(F_BODY, TOAST) + 36.0 + lw; let r = rr((WF - w) * 0.5, 5.0, w, 40.0); shadow(r, 12.0); box(r, 12.0, C_PANEL2, C_BORDER2); tx(r.x + 18.0, r.y, 40.0, TOAST, F_BODY, C_TEXT); COVN.push(r); if lw > 0.0 && btn(r.x + w - lw, r.y + 5.0, lw - 8.0, 30.0, TOAST_L, 2) { let a = copy(TOAST_A); TOAST.clear(); act(a); } }
 fn tips() { if TIPN.len == 0 { TIP.clear(); return; } if TIPN != TIP { TIP = copy(TIPN); TIP_T = NOW; } if NOW - TIP_T < 0.5 || MDOWN { return; } let w = tw(F_SMALL, TIP) + 20.0; let x = min(max(TIPR.x + (TIPR.w - w) * 0.5, 6.0), WF - w - 6.0); let y = if TIPR.y + TIPR.h + 36.0 < HF { TIPR.y + TIPR.h + 6.0 } else { TIPR.y - 34.0 }; box(rr(x, y, w, 28.0), 7.0, C_PANEL2, C_BORDER2); tx(x + 10.0, y, 28.0, TIP, F_SMALL, C_TEXT); }
 fn esc() bool {
-	if MENU > 0 { MENU = 0; return true; } if PAL { PAL = false; FOC = 1; return true; } if SHEET { sheet_close(); return true; } if CKIND > 0 { return false; } if SEL_ON { SEL_ON = false; return true; } if FOC != 1 { FOC = 1; return true; } let k = ask_at(); if k >= 0 && !here() { act(str("decide:deny:", k)); return true; } if here() { stop_turn(); return true; } if PANEL_ON { PANEL_ON = false; return true; } false
+	if MENU > 0 { MENU = 0; return true; } if PAL { PAL = false; FOC = 1; return true; } if HUB_ON { hub_close(); return true; } if SHEET { sheet_close(); return true; } if CKIND > 0 { return false; } if SEL_ON { SEL_ON = false; return true; } if FOC != 1 { FOC = 1; return true; } let k = ask_at(); if k >= 0 && !here() { act(str("decide:deny:", k)); return true; } if here() { stop_turn(); return true; } if PANEL_ON { PANEL_ON = false; return true; } false
 }
 fn keys() {
 	for i in 0..EVQ.len {
 		if EVQ[i].k != 1 || EVQ[i].u { continue; } let s = EVQ[i].sc; let k = EVQ[i].kc; let ct = (EVQ[i].m & 2) != 0; let sh = (EVQ[i].m & 1) != 0; var u = true;
-		if ct && k == 'n' { SHEET = false; PAL = false; MENU = 0; act("new"); } else if ct && k == 'k' { MENU = 0; SHEET = false; act("palette"); } else if ct && k == ',' { PAL = false; if SHEET { sheet_close(); } else { act("settings:0"); } } else if ct && k == 'b' { SIDE_ON = !SIDE_ON; } else if ct && k == 'l' { FOC = 1; } else if ct && k == 'j' { if PANEL_ON && PTAB == 2 { PANEL_ON = false; FOC = 1; } else { open_panel(2); } }
+		if ct && k == 'n' { SHEET = false; PAL = false; HUB_ON = false; MENU = 0; act("new"); } else if ct && k == 'k' { MENU = 0; SHEET = false; HUB_ON = false; act("palette"); } else if ct && k == 'm' { PAL = false; SHEET = false; MENU = 0; if HUB_ON && HUB_TAB == 0 { hub_close(); } else { act("hub:0"); } } else if ct && k == ',' { PAL = false; HUB_ON = false; if SHEET { sheet_close(); } else { act("settings:0"); } } else if ct && k == 'b' { SIDE_ON = !SIDE_ON; } else if ct && k == 'l' { FOC = 1; } else if ct && k == 'j' { if PANEL_ON && PTAB == 2 { PANEL_ON = false; FOC = 1; } else { open_panel(2); } }
 		else if ct && sh && k == 'g' { open_panel(0); } else if ct && sh && k == 'e' { open_panel(1); } else if ct && k == 's' { save_file(); } else if ct && (k == '=' || k == '+') { act("zoom:+"); } else if ct && k == '-' { act("zoom:-"); } else if ct && k == '0' { act("zoom:0"); }
 		else if ct && k == 'c' && SEL_ON && (FOC != 1 || CE.cur == CE.sel) { clip_put("", sel_text()); toast("Copied", "", ""); } else if s == 41 { u = esc(); } else if s == 43 && sh && TOP == 0 { D_MODE = str(if D_MODE == "build" { "plan" } else if D_MODE == "plan" { "ask" } else if D_MODE == "ask" { "auto" } else { "build" }); cfg_save(); } else { u = false; }
 		if u { EVQ[i].u = true; }
 	}
 }
 fn layout() {
-	CTLS.clear(); TLS.clear(); COV = copy(COVN); COVN.clear(); CUR = 0; TIPN.clear(); TOP = if MENU > 0 { 3 } else if PAL || SHEET { 2 } else { 0 }; LAYER = 0; let full = rr(0.0, 0.0, WF, HF); if FRAME > 0 { ui::window_set_bounds(G, "root", full); }
+	CTLS.clear(); TLS.clear(); COV = copy(COVN); COVN.clear(); CUR = 0; TIPN.clear(); TOP = if MENU > 0 { 3 } else if PAL || SHEET || HUB_ON { 2 } else { 0 }; LAYER = 0; let full = rr(0.0, 0.0, WF, HF); if FRAME > 0 { ui::window_set_bounds(G, "root", full); }
 	if ui::begin(G, "root", full, (ui::WINDOW_BACKGROUND | ui::WINDOW_NO_SCROLLBAR) as int) {
-		unclip(); box(full, 0.0, C_BG, -1); keys(); TOP = if MENU > 0 { 3 } else if PAL || SHEET { 2 } else { 0 }; let small = WF < 700.0; let sw f32 = if SIDE_ON && !small { 252.0 } else { 0.0 }; let pw = min(if PBIG { (WF - sw) * 0.7 } else { min(max((WF - sw) * 0.42, 380.0), 620.0 + 80.0) }, WF - 48.0); let over = WF - sw - pw < 470.0; let mw = WF - sw - (if PANEL_ON && !over { pw } else { 0.0 });
+		unclip(); box(full, 0.0, C_BG, -1); keys(); TOP = if MENU > 0 { 3 } else if PAL || SHEET || HUB_ON { 2 } else { 0 }; let small = WF < 700.0; let sw f32 = if SIDE_ON && !small { 252.0 } else { 0.0 }; let pw = min(if PBIG { (WF - sw) * 0.7 } else { min(max((WF - sw) * 0.42, 380.0), 620.0 + 80.0) }, WF - 48.0); let over = WF - sw - pw < 470.0; let mw = WF - sw - (if PANEL_ON && !over { pw } else { 0.0 });
 		if PANEL_ON && over { COV.push(rr(WF - pw, 0.0, pw, HF)); } if small && SIDE_ON && FRAME == 0 { SIDE_ON = false; } if small && SIDE_ON { COV.push(rr(0.0, 0.0, 252.0, HF)); }
 		chat(sw, mw); head(sw, mw); if sw > 0.0 { sidebar(sw); } if small && SIDE_ON { LAYER = 1; sidebar(252.0); LAYER = 0; } if PANEL_ON { LAYER = if over { 1 } else { 0 }; panel(WF - pw, pw); LAYER = 0; }
-		if SHEET { LAYER = 2; sheet(); } if PAL { LAYER = 2; palette(); } if MENU > 0 { LAYER = 3; menu(); } LAYER = 9; toasts(); tips(); LAYER = 0;
+		if SHEET { LAYER = 2; sheet(); } if HUB_ON { LAYER = 2; hub_view(); } if PAL { LAYER = 2; palette(); } if MENU > 0 { LAYER = 3; menu(); } LAYER = 9; toasts(); tips(); LAYER = 0;
 		if MREL { DRAG = 0; }
 	}
 	ui::end(G); run_acts(); if LIVE && CUR != CURL { CURL = CUR; while CURS.len < 12 { CURS.push(0); } if CURS[CUR] == 0 { CURS[CUR] = sdl_mkcur(CUR as i32); } let _s = sdl_setcur(CURS[CUR]); }
@@ -1306,7 +1565,11 @@ fn gather() {
 	WHL = gfx::mouse_wheel(); if WHL != 0.0 { DIRTY = 3; } let dr = gfx::dropped_files(); for f in dr { DIRTY = 3; if is_dir(f) { set_ws(f); } else { ed_put(CE, str("@file:", relp(f), " "), 0); FOC = 1; } }
 }
 fn polls() {
-	NOW = clock(); let was = SBUF.len; poll_turn(); poll_helper(); poll_probe(); poll_tags(); poll_hm(); poll_mini(); poll_jobs(); let tl = TOUT.len; term_poll(); if TOUT.len != tl || SBUF.len != was { DIRTY = 3; }
+	NOW = clock(); let was = SBUF.len; poll_turn(); poll_helper(); poll_probe(); poll_tags(); poll_hm(); poll_mini(); poll_jobs();
+	if hub::hf_poll() { DIRTY = 3; }
+	if hub::dl_poll() { DIRTY = 3; if hub::DL_DONE_PATH.len > 0 { let p = copy(hub::DL_DONE_PATH); let tt = copy(hub::DL_DONE_TITLE); let nh = hub::DL_DONE_NATIVE; hub::DL_DONE_PATH.clear(); equip_gguf(p, tt, nh); } }
+	if hub::tr_poll() { DIRTY = 3; if hub::TR_STAGE == 5 { toast("ATEX training complete! Ready to equip.", "Equip", "hubequip"); } }
+	let tl = TOUT.len; term_poll(); if TOUT.len != tl || SBUF.len != was { DIRTY = 3; }
 	if NOW - SS_T > 2.0 { scan_sessions(); DIRTY = max(DIRTY, 1); } if NOW - PEND_T > 1.0 { refresh_pending(); } if here() || NOW - CTX_T > 0.5 || LOFF == 0 { CTX_T = NOW; load_ctx(); } if SAVE_T > 0.0 && NOW - SAVE_T > 0.7 { cfg_save(); DIRTY = 3; }
 }
 fn rescale(k f32) { let z = k * ZOOM as f32 / 100.0; if z != ZS { ZS = z; let _s = ui::set_scale(G, z); DIRTY = 3; } }
@@ -1332,7 +1595,7 @@ fn play(script const byte[:], rt gfx::Texture) int {
 		else if k == "c" || k == "m" || k == "cc" || k == "ccc" { let p = split(v, ','); MX = num_of(p[0]) as f32; MY = num_of(p[1]) as f32; draw(rt); if k != "m" { MPRESS = true; MDOWN = true; MCLK = k.len; draw(rt); clear_input(); MREL = true; MDOWN = false; draw(rt); } }
 		else if k == "d" { let p = split(v, ','); MX = num_of(p[0]) as f32; MY = num_of(p[1]) as f32; draw(rt); MPRESS = true; MDOWN = true; MCLK = 1; draw(rt); clear_input(); MX = num_of(p[2]) as f32; MY = num_of(p[3]) as f32; draw(rt); MREL = true; MDOWN = false; draw(rt); }
 		else if k == "wh" { WHL = if v[0] == '-' { 0.0 - num_of(v[1..]) as f32 } else { num_of(v) as f32 }; draw(rt); } else if k == "w" { let t0 = clock(); while clock() - t0 < num_of(v) as real / 1000.0 { polls(); draw(rt); clear_input(); sleep_ms(14); } }
-		else if k == "r" { let t0 = clock(); while clock() - t0 < num_of(v) as real && (RUNNING || HELPING || busy(2) || busy(3) || busy(4) || busy(6) || EP_ON && EP_ST == 0) { polls(); draw(rt); clear_input(); sleep_ms(14); } polls(); if RUNNING { print("assert fail: still running"); bad++; } } else if k == "z" { ZOOM = num_of(v); }
+		else if k == "r" { let t0 = clock(); while clock() - t0 < num_of(v) as real && (RUNNING || HELPING || busy(2) || busy(3) || busy(4) || busy(6) || busy(8) || busy(9) || hub::HF_ON || hub::DL_ON || hub::TR_ON || EP_ON && EP_ST == 0) { polls(); draw(rt); clear_input(); sleep_ms(14); } polls(); if RUNNING { print("assert fail: still running"); bad++; } } else if k == "z" { ZOOM = num_of(v); }
 		else if k == "s" { clear_input(); draw(rt); draw(rt); draw(rt); let _p = gfx::save_png(rt, v); bad += audit(v); } else if k == "j" { state(v); } else if k == "a" { act(v); draw(rt); }
 		clear_input(); draw(rt);
 	}
@@ -1357,7 +1620,7 @@ fn main() {
 	gfx::text_input(true); var blink = -1; var lw = 0; var lh = 0;
 	while gfx::frame() {
 		polls(); gather(); rescale(gfx::display_scale()); let ss = gfx::screen_size(); if ss.x as int != lw || ss.y as int != lh { lw = ss.x as int; lh = ss.y as int; DIRTY = 3; } WF = lw as f32 / ZS; HF = lh as f32 / ZS; W = WF as int; H = HF as int;
-		let b = (NOW * 1.9) as int; if b != blink && gfx::focused() { blink = b; DIRTY = max(DIRTY, 1); } if RUNNING || HELPING || EP_ON || busy(2) || busy(3) || busy(4) || busy(7) || MDOWN || (TIPN.len > 0 && NOW - TIP_T < 0.7) || NOW - CPT < 1.7 || NOW - TOAST_T < 5.4 { DIRTY = max(DIRTY, 1); }
+		let b = (NOW * 1.9) as int; if b != blink && gfx::focused() { blink = b; DIRTY = max(DIRTY, 1); } if RUNNING || HELPING || EP_ON || hub::HF_ON || hub::DL_ON || hub::TR_ON || busy(2) || busy(3) || busy(4) || busy(7) || busy(8) || busy(9) || MDOWN || (TIPN.len > 0 && NOW - TIP_T < 0.7) || NOW - CPT < 1.7 || NOW - TOAST_T < 5.4 { DIRTY = max(DIRTY, 1); }
 		if DIRTY > 0 { draw(gfx::screen()); sleep_ms(if RUNNING { 20 } else { 7 }); } else { sleep_ms(14); }
 	}
 	if RUNNING { stop_turn(); } if TSH_ON { c_kill(TSH.pid as i32, 15); } gfx::close();
