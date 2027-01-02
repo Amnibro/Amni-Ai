@@ -12,6 +12,7 @@ import agentkit.llm;
 import agentkit.plan;
 import agentkit.providers;
 import hub;
+import braid;
 extern "libc.so.6" {
 	fn d_readlink(p uint, b uint, n uint) int = "readlink";
 	fn d_setenv(k uint, v uint, o i32) i32 = "setenv";
@@ -52,7 +53,7 @@ var BACKEND byte[>..] = []; var OLLAMA_URL byte[>..] = []; var OLLAMA_MODEL byte
 var MODELS byte[>..][>..] = []; var TAGS = net::Http{}; var TAGS_ON = false; var TAGS_T = 0.0; var TAGS_ST = 0;
 var HMODELS byte[>..][>..] = []; var HM = net::Http{}; var HM_ON = false; var HM_T = 0.0; var HM_ST = 0;
 var CTLS Ctl[>..] = []; var FOLLOW = true; var EXE_DIR byte[>..] = [];
-var D_MODE byte[>..] = []; var D_BRAIN byte[>..] = []; var ONCE byte[>..] = []; var STEER byte[>..] = []; var TZO = 0; var LAST_USE = 0.0;
+var D_MODE byte[>..] = []; var D_BRAIN byte[>..] = []; var D_BRAID byte[>..] = []; var CHAL_AT = -1; var ONCE byte[>..] = []; var STEER byte[>..] = []; var TZO = 0; var LAST_USE = 0.0;
 var MH = net::Http{}; var MH_ON = false; var MH_ST = 0; var MH_T = 0.0;
 var NOTE_OFF = 0; var MSG_N = 0; var PLAN = Plan{}; var PLAN_DIRTY = false; var PLAN_REV = -1; var PLAN_POLICY byte[>..] = []; var NOTES Note[>..] = [];
 var PROPS Prop[>..] = []; var CHREF byte[>..] = []; var CHST = 0; var SNAP_ON = false; var SNAP_F byte[>..] = [];
@@ -109,13 +110,14 @@ fn cfg_set(k const byte[:], v const byte[:]) bool {
 	if k == "think" { if v == "auto" || v == "drive" || v == "pin" || v == "off" { THINK = str(v); } return true; }
 	if k == "mode" { if v == "ask" || v == "plan" || v == "build" || v == "auto" { D_MODE = str(v); } return true; }
 	if k == "brain" { if v == "auto" || v == "mini" || v == "large" { D_BRAIN = str(v); } return true; }
+	if k == "braid" { if v.len > 0 { D_BRAID = lc(trim(v)); } return true; }
 	if k == "zoom" { let z, ok = parse_int(v); if ok && z >= 70 && z <= 200 { ZOOM = z; } return true; }
 	if k == "recent" { for p in split(v, '\n') { if p.len > 0 && is_dir(p) { RECENT.push(str(p)); } } return true; }
 	false
 }
 fn cfg_read() {
 	BACKEND = str("helium"); OLLAMA_URL = str("http://127.0.0.1:11434"); OLLAMA_MODEL.clear(); HELIUM_URL.clear(); HELIUM_MODEL.clear(); API_URL.clear(); API_MODEL.clear(); RECENT.clear(); CFG_X.clear();
-	STEPS = getenv_or("AMNI_TOOL_STEPS", "27"); SYS.clear(); PROV = false; WS = home(); D_MODE = str("build"); D_BRAIN = str("auto"); ZOOM = 100;
+	STEPS = getenv_or("AMNI_TOOL_STEPS", "27"); SYS.clear(); PROV = false; WS = home(); D_MODE = str("build"); D_BRAIN = str("auto"); D_BRAID = getenv_or("AMNI_BRAID", "off"); ZOOM = 100;
 	PLAN_POLICY = plan_policy(); THINK = str("auto"); var legacy byte[>..] = [];
 	var raw byte[>..] = []; CFG_NEW = !read_file(cfg_path(), raw);
 	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" { legacy = copy(v); } if !cfg_set(k, v) { CFG_X.append(ln); CFG_X.push('\n'); } }
@@ -128,15 +130,15 @@ fn cfg_kv(o byte[>..]&, k const byte[:], v const byte[:]) { o.append(k); o.appen
 fn cfg_save() {
 	sync_url(); SAVE_T = 0.0; var o byte[>..] = []; var rc byte[>..] = []; for p in RECENT { rc.append(p); rc.push('\n'); }
 	cfg_kv(o, "url", URL); cfg_kv(o, "backend", BACKEND); cfg_kv(o, "ollama_url", OLLAMA_URL); cfg_kv(o, "ollama_model", OLLAMA_MODEL); cfg_kv(o, "helium_url", HELIUM_URL); cfg_kv(o, "helium_model", HELIUM_MODEL); cfg_kv(o, "api_url", API_URL); cfg_kv(o, "api_model", API_MODEL);
-	cfg_kv(o, "steps", STEPS); cfg_kv(o, "system", SYS); cfg_kv(o, "providers", if PROV { "1" } else { "0" }); cfg_kv(o, "workspace", WS); cfg_kv(o, "plan_policy", PLAN_POLICY); cfg_kv(o, "think", THINK); cfg_kv(o, "mode", D_MODE); cfg_kv(o, "brain", D_BRAIN); cfg_kv(o, "zoom", str(ZOOM)); cfg_kv(o, "recent", rc); o.append(CFG_X);
+	cfg_kv(o, "steps", STEPS); cfg_kv(o, "system", SYS); cfg_kv(o, "providers", if PROV { "1" } else { "0" }); cfg_kv(o, "workspace", WS); cfg_kv(o, "plan_policy", PLAN_POLICY); cfg_kv(o, "think", THINK); cfg_kv(o, "mode", D_MODE); cfg_kv(o, "brain", D_BRAIN); cfg_kv(o, "braid", D_BRAID); cfg_kv(o, "zoom", str(ZOOM)); cfg_kv(o, "recent", rc); o.append(CFG_X);
 	let p = cfg_path(); make_dirs(parent_dir(p)); write_file_atomic(p, o); SAVED = clock();
 }
-let ENV_SKIP = " AMNI_LLM_URL AMNI_CTX_ID AMNI_STREAM_FILE AMNI_TOOL_STEPS AMNI_SYSTEM AMNI_PROVIDERS_ENABLED AMNI_WORKDIR AMNI_PLAN_POLICY AMNI_LLM_MODEL AMNI_LLM_KEY AMNI_LLM_KEY_HANDLE AMNI_BACKEND AMNI_SPINE AMNI_SPINE_MODE AMNI_BRAIN AMNI_MODE AMNI_TERM_AUTO AMNI_LESSON_CTX ";
+let ENV_SKIP = " AMNI_LLM_URL AMNI_CTX_ID AMNI_STREAM_FILE AMNI_TOOL_STEPS AMNI_SYSTEM AMNI_PROVIDERS_ENABLED AMNI_WORKDIR AMNI_PLAN_POLICY AMNI_LLM_MODEL AMNI_LLM_KEY AMNI_LLM_KEY_HANDLE AMNI_BACKEND AMNI_SPINE AMNI_SPINE_MODE AMNI_BRAIN AMNI_BRAID AMNI_MODE AMNI_TERM_AUTO AMNI_LESSON_CTX ";
 fn own_env() byte[>..][>..] {
 	var o byte[>..][>..] = [];
 	o.push(str("AMNI_LLM_URL=", URL)); o.push(str("AMNI_TOOL_STEPS=", STEPS)); o.push(str("AMNI_PROVIDERS_ENABLED=", if PROV { "1" } else { "0" })); o.push(str("AMNI_WORKDIR=", WS)); if SYS.len > 0 { o.push(str("AMNI_SYSTEM=", SYS)); }
 	o.push(str("AMNI_PLAN_POLICY=", if D_MODE == "plan" { str("always") } else if D_MODE == "build" { copy(PLAN_POLICY) } else { str("skip") })); o.push(str("AMNI_SPINE=", if THINK == "off" { "0" } else { "1" })); o.push(str("AMNI_SPINE_MODE=", if THINK == "off" { str("auto") } else { copy(THINK) }));
-	o.push(str("AMNI_BRAIN=", if ONCE.len > 0 { copy(ONCE) } else if BACKEND == "helium" { copy(D_BRAIN) } else { str("large") })); o.push(str("AMNI_MODE=", D_MODE)); o.push(str("AMNI_TERM_AUTO=", if D_MODE == "auto" { "1" } else { "0" })); o.push(str("AMNI_LESSON_CTX=desktop"));
+	o.push(str("AMNI_BRAIN=", if ONCE.len > 0 { copy(ONCE) } else if BACKEND == "helium" { copy(D_BRAIN) } else { str("large") })); o.push(str("AMNI_BRAID=", if D_BRAID.len > 0 { copy(D_BRAID) } else { str("off") })); o.push(str("AMNI_MODE=", D_MODE)); o.push(str("AMNI_TERM_AUTO=", if D_MODE == "auto" { "1" } else { "0" })); o.push(str("AMNI_LESSON_CTX=desktop"));
 	let m = active_model(); if m.len > 0 { o.push(str("AMNI_LLM_MODEL=", m)); }
 	if BACKEND == "api" && KEY_SAVED { o.push(str("AMNI_LLM_KEY_HANDLE=", API_KEY_HANDLE)); }
 	o
@@ -229,6 +231,7 @@ fn job_done(kind int, tag const byte[:], o const byte[:], rc int) {
 	if kind == 7 { probe(); mini_check(); if rc != 0 { toast("Adam did not start. Open Settings, then Advanced.", "Settings", "settings:4"); } }
 	if kind == 8 { var p byte[>..] = []; for ln in split(o, '\n') { let t = trim(ln); if t.len > 0 { p = str(t); } } if rc == 0 && p.len > 0 && is_dir(p) { hub::tr_add_dir(p); ed_set(HTE, hub::TR_OUT_NAME); } }
 	if kind == 9 { probe(); if rc == 0 { toast(str("Equipped ", tag, " on Vulkan GPU"), "", ""); } else { toast(str("Could not start ", tag), "Model Hub", "hub:0"); } }
+	if kind == 10 { CHAL_AT = -1; load_notes(); if rc == 0 { toast("Braid 2nd-seat challenge complete", "", ""); } else { toast(str("Braid challenge failed: ", clean_label(cut_utf8(o, 110))), "", ""); } }
 }
 fn index_files() { if FIDX_WS != WS && !busy(6) { var a = parts(WS); job(6, WS, "cd \"$1\" || exit 1; (git ls-files -co --exclude-standard 2>/dev/null || find . -maxdepth 4 -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null) | head -n 20000", a); } }
 fn set_ws(p const byte[:]) {
@@ -270,7 +273,7 @@ fn start_turn(p const byte[:]) {
 	if want_large() && !EP_ON && (EP_ST != 1 || clock() - LAST_USE > 97.0) { probe(); }
 	if SID.len == 0 { SID = str("desk-", time_ns() / 1000); reset_chat(); }
 	RSID = copy(SID); make_dirs(ctx_dir()); write_file(str(ctx_dir(), "/", RSID, ".stream"), ""); delete_file(str(ctx_dir(), "/", RSID, ".ctl"));
-	let mk = mini_fit(p); let quick = ONCE != "large" && D_BRAIN != "large" && BACKEND == "helium" && (mk == 1 || mk == 2); let pre = HSNAP.len > 0; SNAP_ON = pre || (!quick && D_MODE != "ask" && snap_able()); SNAP_F = if pre { copy(HSNAP) } else { str(ctx_dir(), "/.snap-", time_ns() / 1000) }; HSNAP.clear(); RUN_WS = copy(WS); RUN_GIT = snap_git();
+	let mk = mini_fit(p); var bmen byte[>..][>..] = []; var bcl byte[>..] = []; braid::extract_mentions(p, bmen, bcl); let braid_on = (D_BRAID.len > 0 && D_BRAID != "off") || bmen.len > 0; let quick = !braid_on && ONCE != "large" && D_BRAIN != "large" && BACKEND == "helium" && (mk == 1 || mk == 2); let pre = HSNAP.len > 0; SNAP_ON = pre || (!quick && D_MODE != "ask" && snap_able()); SNAP_F = if pre { copy(HSNAP) } else { str(ctx_dir(), "/.snap-", time_ns() / 1000) }; HSNAP.clear(); RUN_WS = copy(WS); RUN_GIT = snap_git();
 	var av byte[>..][>..] = []; av.push(str("sh")); av.push(str("-c")); av.push(str("if [ -n \"$4\" ]; then ( ", SNAP_SH, "snap \"$4\" \"$1\" 7 > \"$5\" ); fi; cd \"$1\" 2>/dev/null; exec \"$2\" chat \"$3\" 2>&1")); av.push(str("amni-ai-desktop")); av.push(copy(WS)); av.push(agent_bin()); av.push(str(p)); av.push(if SNAP_ON && !pre { copy(RUN_GIT) } else { str("") }); av.push(copy(SNAP_F));
 	if spawn(av, RUN) { RUNNING = true; T0 = clock(); STOP_T = 0.0; OUT.clear(); ERR.clear(); SBUF.clear(); SOFF = 0; FOLLOW = true; SS_T = -10.0; STEER.clear(); var tb = Block{}; tb.kind = if starts_with(p, "[") { 3 } else { 0 }; tb.text = str(p); tb.src = str("tmp"); BL.push(copy(tb)); } else { SNAP_ON = false; ERR = str("Could not start ", agent_bin()); ERR_ID = copy(RSID); }
 	ONCE.clear(); DIRTY = 3;
@@ -426,9 +429,10 @@ fn load_notes() {
 	plan_sync();
 }
 fn note_block(n Note&) Block {
-	var b = Block{}; b.mi = n.at; b.kind = if n.kind == "compact" { 4 } else if n.kind == "giveup" { 6 } else if n.kind == "files" { 7 } else { 5 };
-	b.before = n.before; b.after = n.after; b.ckpt = n.ckpt; b.folded = n.folded; b.win = n.win; b.rev = n.rev; b.res = copy(n.state); b.src = copy(n.reason);
-	if n.kind == "compact" || n.kind == "files" { b.text = copy(n.summary); } else if n.kind == "giveup" { b.text = copy(n.reason); }
+	var b = Block{}; b.mi = n.at; b.kind = if n.kind == "compact" { 4 } else if n.kind == "giveup" { 6 } else if n.kind == "files" { 7 } else if n.kind == "braid" { 8 } else { 5 };
+	b.before = n.before; b.after = n.after; b.ckpt = n.ckpt; b.folded = n.folded; b.win = n.win; b.rev = n.rev; b.res = copy(n.state); b.src = copy(n.reason); b.who = copy(n.who); b.ms = n.ms;
+	if n.kind == "compact" || n.kind == "files" || n.kind == "braid" { b.text = copy(n.summary); } else if n.kind == "giveup" { b.text = copy(n.reason); }
+	if n.kind == "braid" && (starts_with(n.state, "challenge|") || n.state == "squad|flaw") { b.open = true; }
 	b
 }
 fn place_notes() {
@@ -436,7 +440,7 @@ fn place_notes() {
 		if NOTES[i].used || NOTES[i].at > MSG_N { continue; } NOTES[i].used = true; DIRTY = 3;
 		if NOTES[i].kind == "fundo" { for k in 0..BL.len { if BL[k].kind == 7 && BL[k].src == NOTES[i].reason { BL[k].res = copy(NOTES[i].state); } } continue; }
 		if NOTES[i].kind == "brain" { var k = BL.len - 1; while k >= 0 && (BL[k].kind != 1 || BL[k].mi > NOTES[i].at) { k--; } if k >= 0 { BL[k].who = copy(NOTES[i].who); BL[k].src = copy(NOTES[i].src); BL[k].ms = NOTES[i].ms; BL[k].miss = NOTES[i].miss; } continue; }
-		if NOTES[i].kind != "compact" && NOTES[i].kind != "giveup" && NOTES[i].kind != "files" { continue; }
+		if NOTES[i].kind != "compact" && NOTES[i].kind != "giveup" && NOTES[i].kind != "files" && NOTES[i].kind != "braid" { continue; }
 		var pos = BL.len; for k in 0..BL.len { if BL[k].mi > NOTES[i].at { pos = k; break; } }
 		var nb Block[>..] = []; for k in 0..pos { nb.push(copy(BL[k])); } nb.push(note_block(NOTES[i])); for k in pos..BL.len { nb.push(copy(BL[k])); } BL = copy(nb);
 	}
@@ -530,7 +534,7 @@ fn fit(s const byte[:], f ui::Font, w f32) byte[>..] { if ui::text_width(f, s) <
 fn copied(k const byte[:]) bool { CPK == k && NOW - CPT < 1.4 }
 fn clip_put(k const byte[:], t const byte[:]) { if LIVE { let _c = gfx::set_clipboard(t); } CPK = str(k); CPT = NOW; DIRTY = 3; }
 fn toast(t const byte[:], label const byte[:], a const byte[:]) { TOAST = str(t); TOAST_L = str(label); TOAST_A = str(a); TOAST_T = clock(); DIRTY = 3; }
-let ICONS = "|plus:P12 5 12 19;P5 12 19 12|search:O11 11 7;P16.2 16.2 21 21|folder:Z3 6 9 6 11.5 9 21 9 21 19 3 19|file:Z6 3 14 3 19 8 19 21 6 21;P14 3 14 8 19 8|gear:O12 12 2.8;O12 12 6.7;P12 2.4 12 5.3;P12 18.7 12 21.6;P2.4 12 5.3 5.3 12;P18.7 12 21.6 12;P16.7 7.3 18.8 5.2;P7.3 7.3 5.2 5.2;P7.3 16.7 5.2 18.8;P16.7 16.7 18.8 18.8|side:R3 4 18 16 2;P9 4 9 20|term:R3 4 18 16 2;P7 9 10 12 7 15;P12.5 15 17 15|diff:P12 4 12 14;P7 9 17 9;P7 19 17 19|steps:P9 6 20 6;P9 12 20 12;P9 18 20 18;D4.5 6 1.4;D4.5 12 1.4;D4.5 18 1.4|up:P12 19 12 5;P6 11 12 5 18 11|dl:P12 4 12 15;P7 10 12 15 17 10;P4 19 20 19|stop:F7 7 10 10|copy:R9 9 12 12 2;P5 15 4 15 3 14 3 4 4 3 14 3 15 4 15 5|check:P5 12.5 10 17.5 19 7|x:P6 6 18 18;P18 6 6 18|down:P6 9 12 15 18 9|right:P9 6 15 12 9 18|left:P15 6 9 12 15 18|retry:A12 12 8 -40 230;P20.5 3.5 19 8 14.5 7.2|bolt:Z13 2.5 5 13.5 11 13.5 10 21.5 19 10 13 10|cpu:R6 6 12 12 2;R10 10 4 4 0;P9 2.5 9 6;P15 2.5 15 6;P9 18 9 21.5;P15 18 15 21.5;P2.5 9 6 9;P2.5 15 6 15;P18 9 21.5 9;P18 15 21.5 15|chat:Z4 5 20 5 20 17 11 17 7 21 7 17 4 17|map:Z3 6 9 4 15 6 21 4 21 18 15 20 9 18 3 20;P9 4 9 18;P15 6 15 20|hammer:P13 7 4.5 15.5;P4.5 15.5 7.5 18.5;P7.5 18.5 16 10;P11 5 18 12;P11 5 14.5 3.5;P14.5 3.5 20 9;P20 9 18 12|fast:P5 5 12 12 5 19;P12 5 19 12 12 19|archive:R3 4 18 5 1;P5 9 5 20 19 20 19 9;P10 13 14 13|undo:P8 4 4 8 8 12;P4 8 14 8 18 10 19.5 13.5 18 17 14 19 8 19|globe:O12 12 9;P3 12 21 12;B12 3 7 8 7 16 12 21;B12 3 17 8 17 16 12 21|pencil:Z4 20 5 15.5 16 4.5 19.5 8 8.5 19|eye:B2 12 6 5 18 5 22 12;B2 12 6 19 18 19 22 12;O12 12 3|spark:P12 3 13.8 10.2 21 12 13.8 13.8 12 21 10.2 13.8 3 12 10.2 10.2 12 3|clock:O12 12 9;P12 7 12 12 15.5 14|warn:Z12 3.5 21.5 20 2.5 20;P12 10 12 14;D12 17 1|play:Z7 4 19 12 7 20|link:P10 14 14 10;P8 11 5 14 5 17 7 19 10 19 13 16;P11 8 14 5 17 5 19 7 19 10 16 13|box:R4 4 16 16 3|boxon:R4 4 16 16 3;P8 12.5 11 15.5 16.5 9|expand:P14 4 20 4 20 10;P10 20 4 20 4 14;P20 4 14 10;P4 20 10 14|save:Z4 4 16 4 20 8 20 20 4 20;P8 4 8 9 15 9 15 4;P8 20 8 14 16 14 16 20|brain:O8.5 9 4.5;O15.5 9 4.5;O12 15.5 4.5|";
+let ICONS = "|plus:P12 5 12 19;P5 12 19 12|search:O11 11 7;P16.2 16.2 21 21|folder:Z3 6 9 6 11.5 9 21 9 21 19 3 19|file:Z6 3 14 3 19 8 19 21 6 21;P14 3 14 8 19 8|gear:O12 12 2.8;O12 12 6.7;P12 2.4 12 5.3;P12 18.7 12 21.6;P2.4 12 5.3 5.3 12;P18.7 12 21.6 12;P16.7 7.3 18.8 5.2;P7.3 7.3 5.2 5.2;P7.3 16.7 5.2 18.8;P16.7 16.7 18.8 18.8|side:R3 4 18 16 2;P9 4 9 20|term:R3 4 18 16 2;P7 9 10 12 7 15;P12.5 15 17 15|diff:P12 4 12 14;P7 9 17 9;P7 19 17 19|steps:P9 6 20 6;P9 12 20 12;P9 18 20 18;D4.5 6 1.4;D4.5 12 1.4;D4.5 18 1.4|up:P12 19 12 5;P6 11 12 5 18 11|dl:P12 4 12 15;P7 10 12 15 17 10;P4 19 20 19|stop:F7 7 10 10|copy:R9 9 12 12 2;P5 15 4 15 3 14 3 4 4 3 14 3 15 4 15 5|check:P5 12.5 10 17.5 19 7|x:P6 6 18 18;P18 6 6 18|down:P6 9 12 15 18 9|right:P9 6 15 12 9 18|left:P15 6 9 12 15 18|retry:A12 12 8 -40 230;P20.5 3.5 19 8 14.5 7.2|bolt:Z13 2.5 5 13.5 11 13.5 10 21.5 19 10 13 10|cpu:R6 6 12 12 2;R10 10 4 4 0;P9 2.5 9 6;P15 2.5 15 6;P9 18 9 21.5;P15 18 15 21.5;P2.5 9 6 9;P2.5 15 6 15;P18 9 21.5 9;P18 15 21.5 15|chat:Z4 5 20 5 20 17 11 17 7 21 7 17 4 17|map:Z3 6 9 4 15 6 21 4 21 18 15 20 9 18 3 20;P9 4 9 18;P15 6 15 20|hammer:P13 7 4.5 15.5;P4.5 15.5 7.5 18.5;P7.5 18.5 16 10;P11 5 18 12;P11 5 14.5 3.5;P14.5 3.5 20 9;P20 9 18 12|fast:P5 5 12 12 5 19;P12 5 19 12 12 19|archive:R3 4 18 5 1;P5 9 5 20 19 20 19 9;P10 13 14 13|undo:P8 4 4 8 8 12;P4 8 14 8 18 10 19.5 13.5 18 17 14 19 8 19|globe:O12 12 9;P3 12 21 12;B12 3 7 8 7 16 12 21;B12 3 17 8 17 16 12 21|pencil:Z4 20 5 15.5 16 4.5 19.5 8 8.5 19|eye:B2 12 6 5 18 5 22 12;B2 12 6 19 18 19 22 12;O12 12 3|spark:P12 3 13.8 10.2 21 12 13.8 13.8 12 21 10.2 13.8 3 12 10.2 10.2 12 3|clock:O12 12 9;P12 7 12 12 15.5 14|warn:Z12 3.5 21.5 20 2.5 20;P12 10 12 14;D12 17 1|play:Z7 4 19 12 7 20|link:P10 14 14 10;P8 11 5 14 5 17 7 19 10 19 13 16;P11 8 14 5 17 5 19 7 19 10 16 13|box:R4 4 16 16 3|boxon:R4 4 16 16 3;P8 12.5 11 15.5 16.5 9|expand:P14 4 20 4 20 10;P10 20 4 20 4 14;P20 4 14 10;P4 20 10 14|save:Z4 4 16 4 20 8 20 20 4 20;P8 4 8 9 15 9 15 4;P8 20 8 14 16 14 16 20|brain:O8.5 9 4.5;O15.5 9 4.5;O12 15.5 4.5|braid:B3 7 9 3 15 21 21 17;B3 17 9 21 15 3 21 7|";
 fn nums(s const byte[:], o f32[>..]&) { o.clear(); var i = 0; while i < s.len { while i < s.len && s[i] == ' ' { i++; } if i >= s.len { break; } var neg = false; if s[i] == '-' { neg = true; i++; } var v f32 = 0.0; while i < s.len && s[i] >= '0' && s[i] <= '9' { v = v * 10.0 + ((s[i] - '0') as int) as f32; i++; } if i < s.len && s[i] == '.' { i++; var m f32 = 0.1; while i < s.len && s[i] >= '0' && s[i] <= '9' { v += ((s[i] - '0') as int) as f32 * m; m = m * 0.1; i++; } } o.push(if neg { 0.0 - v } else { v }); } }
 var IA = gfx::Texture{ id: 0 }; var IK byte[>..][>..] = []; var IR int[>..] = []; var IX = 0; var IY = 0; var IH = 0;
 fn sdl2(px f32, py f32, ax f32, ay f32, bx f32, by f32) f32 { let dx = bx - ax; let dy = by - ay; let q = dx * dx + dy * dy; let t = if q <= 0.0 { 0.0 } else { min(max(((px - ax) * dx + (py - ay) * dy) / q, 0.0), 1.0) }; let ex = px - ax - dx * t; let ey = py - ay - dy * t; sqrt(ex * ex + ey * ey) }
@@ -880,7 +884,7 @@ fn plain(t const byte[:]) byte[>..] {
 var SIDE_ON = true; var PANEL_ON = false; var PTAB = 0; var PBIG = false; var PSC f32[4] = [0.0, 0.0, 0.0, 0.0]; var TSC f32 = 0.0; var SSC f32 = 0.0; var HS f32[>..] = []; var GRP int[>..] = []; var PLI = -1; var PLSHOW = false;
 var MENU = 0; var MR = ui::Rect{0.0, 0.0, 0.0, 0.0}; var MSEL = 0; var MSC f32 = 0.0; var PAL = false; var PSEL = 0; var PLSC f32 = 0.0; var SHEET = false; var SEC = 0; var SHSC f32 = 0.0; var CDIS byte[>..] = []; var CSEL = 0; var CKIND = 0; var CTOK = 0; var CITEMS Mi[>..] = [];
 var TLINES Line[>..] = []; var TLW f32 = 0.0; var TLEN = -1; var SPT byte[>..][>..] = []; var ALLDL = false; var CTX_T = -10.0; var LASTC = -10.0; var OPENED byte[>..] = [];
-let FACES = "|file_read:Reading:Read:eye|file_write:Writing:Wrote:file|file_edit:Editing:Edited:pencil|file_search:Searching for:Searched for:search|terminal:Running:Ran:term|web_search:Searching the web for:Searched the web for:globe|web_fetch:Opening:Opened:globe|browser_action:Using the browser:Used the browser:globe|todo_list:Updating the to-do list:Updated the to-do list:steps|propose_plan:Drafting a plan:Drafted a plan:map|memory_recall:Checking memory for:Checked memory for:brain|memory_put:Saving to memory:Saved to memory:brain|memory_dream:Tidying memory:Tidied memory:brain|skills_list:Checking skills:Checked skills:spark|skill_view:Reading a skill:Read a skill:spark|skill_propose:Drafting a skill:Drafted a skill:spark|spawn_subagents:Starting helpers:Started helpers:spark|session_search:Searching past chats for:Searched past chats for:clock|context_read:Rereading the chat:Reread the chat:clock|process_manage:Checking processes:Checked processes:cpu|cron_manage:Updating schedules:Updated schedules:clock|vision_analyze:Looking at:Looked at:eye|video_make:Making a video:Made a video:play|mcp_call:Using a connected tool:Used a connected tool:link|mcp_search:Finding a connected tool:Found connected tools:link|clarify:Asking you:Asked you:chat|";
+let FACES = "|file_read:Reading:Read:eye|file_write:Writing:Wrote:file|file_edit:Editing:Edited:pencil|file_search:Searching for:Searched for:search|terminal:Running:Ran:term|web_search:Searching the web for:Searched the web for:globe|web_fetch:Opening:Opened:globe|browser_action:Using the browser:Used the browser:globe|todo_list:Updating the to-do list:Updated the to-do list:steps|propose_plan:Drafting a plan:Drafted a plan:map|memory_recall:Checking memory for:Checked memory for:brain|memory_put:Saving to memory:Saved to memory:brain|memory_dream:Tidying memory:Tidied memory:brain|skills_list:Checking skills:Checked skills:spark|skill_view:Reading a skill:Read a skill:spark|skill_propose:Drafting a skill:Drafted a skill:spark|spawn_subagents:Starting helpers:Started helpers:spark|session_search:Searching past chats for:Searched past chats for:clock|context_read:Rereading the chat:Reread the chat:clock|process_manage:Checking processes:Checked processes:cpu|cron_manage:Updating schedules:Updated schedules:clock|vision_analyze:Looking at:Looked at:eye|video_make:Making a video:Made a video:play|mcp_call:Using a connected tool:Used a connected tool:link|mcp_search:Finding a connected tool:Found connected tools:link|clarify:Asking you:Asked you:chat|braid_consult:Consulting Braid seats:Consulted Braid seats:braid|";
 fn face(tool const byte[:], k int) byte[>..] { let q = find(FACES, str("|", tool, ":"), 0); if q < 0 || tool.len == 0 { return if k == 3 { str("spark") } else { str(if k == 1 { "Using " } else { "Used " }, tool) }; } let p = split(FACES[q + 1..find(FACES, "|", q + 1)], ':'); str(p[k]) }
 fn arg_of(a const byte[:], key const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(a, d); if e.len == 0 { str(jstr(d, json::member(d, r, key))) } else { after(a, str(key, ": "), ',') } }
 fn det_of(b Block&) byte[>..] { for key in split("path,command,query,url,pattern,goal,action,name,title", ',') { let v = arg_of(b.args, key); if v.len > 0 { return if key == "path" { relp(v) } else { clean_label(cut_utf8(v, 277)) }; } } str("") }
@@ -920,14 +924,14 @@ fn grp_label(i int) byte[>..] {
 	var o byte[>..] = []; if rd > 0 { o.append(str("read ", cnt(rd, "file", "files"))); } if ed > 0 { if o.len > 0 { o.append(", "); } o.append(str("made ", cnt(ed, "edit", "edits"))); } if cm > 0 { if o.len > 0 { o.append(", "); } o.append(str("ran ", cnt(cm, "command", "commands"))); } if se > 0 { if o.len > 0 { o.append(", "); } o.append(if se == 1 { str("searched once") } else { str("searched ", se, " times") }); } if ot > 0 { let mo = rd + ed + cm + se > 0; if o.len > 0 { o.append(", "); } o.append(str("used ", cnt(ot, if mo { "other tool" } else { "tool" }, if mo { "other tools" } else { "tools" }))); }
 	o[0] = (o[0] - 32) as! byte; o
 }
-fn final_at(i int) bool { var j = i + 1; while j < BL.len && (hid(j) || BL[j].kind == 7 || BL[j].kind == 4) { j++; } if j >= BL.len { !here() } else { BL[j].kind == 0 || BL[j].kind == 3 || BL[j].kind == 6 } }
+fn final_at(i int) bool { var j = i + 1; while j < BL.len && (hid(j) || BL[j].kind == 7 || BL[j].kind == 8 || BL[j].kind == 4) { j++; } if j >= BL.len { !here() } else { BL[j].kind == 0 || BL[j].kind == 3 || BL[j].kind == 6 } }
 fn last_user(i int) byte[>..] { var j = min(i, BL.len - 1); while j >= 0 { if BL[j].kind == 0 { return copy(BL[j].text); } j--; } str("") }
 fn last_user_at() int { var j = BL.len - 1; while j >= 0 && BL[j].kind != 0 { j--; } j }
 fn redo(i int, brain const byte[:]) { let p = last_user(i); if p.len > 0 && !RUNNING { ONCE = str(brain); start_turn(p); } }
 fn secs(ms int) byte[>..] { if ms < 1 { str("under 1 ms") } else if ms < 1000 { str(ms, " ms") } else if ms < 10000 { str(ms / 1000, ".", (ms % 1000) / 100, " s") } else if ms < 60000 { str(ms / 1000, " s") } else { str(ms / 60000, " min ", (ms % 60000) / 1000, " s") } }
 fn b_user(i int, x f32, y f32, w f32, dr bool) f32 {
 	let mw = min(w * 0.84, w - 40.0) - 32.0; let st = BL[i].src == "steer";
-	if BL[i].lw != w { BL[i].lines.clear(); let src = tame(BL[i].text); for ln in split(src, '\n') { var s byte[>..] = []; s.resize(ln.len, 0); var k = 0; while k < ln.len { if ln[k] == '@' && (starts_with(ln[k..], "@file:") || starts_with(ln[k..], "@dir:") || starts_with(ln[k..], "@url:")) { while k < ln.len && ln[k] != ' ' { s[k] = 3; k++; } } else { k++; } } var p = Line{}; wrap_st(ln, s, F_BODY, mw, p, BL[i].lines); } BL[i].lw = w; }
+	if BL[i].lw != w { BL[i].lines.clear(); let src = tame(BL[i].text); for ln in split(src, '\n') { var s byte[>..] = []; s.resize(ln.len, 0); var k = 0; while k < ln.len { if ln[k] == '@' { var z = k + 1; while z < ln.len && ln[z] != ' ' { z++; } var sid byte[>..] = []; if starts_with(ln[k..], "@file:") || starts_with(ln[k..], "@dir:") || starts_with(ln[k..], "@url:") || braid::is_seat_token(ln[k..z], sid) { while k < z { s[k] = 3; k++; } } else { k++; } } else { k++; } } var p = Line{}; wrap_st(ln, s, F_BODY, mw, p, BL[i].lines); } BL[i].lw = w; }
 	let n = BL[i].lines.len; let big = n > 17 && !BL[i].full; let show = if big { 14 } else { n }; var tm f32 = 0.0; for k in 0..show { tm = max(tm, stw(BL[i].lines[k].t, BL[i].lines[k].s, 0, BL[i].lines[k].t.len, F_BODY)); }
 	let more f32 = if n > 17 { 26.0 } else { 0.0 }; let gap f32 = if i > 0 { 14.0 } else { 0.0 }; let lab f32 = gap + (if st { 22.0 } else { 0.0 }); let bh = show as f32 * 23.0 + 20.0 + more; if !dr { return lab + bh + 36.0; }
 	let bw = max(tm + 32.0, if n > 17 { 140.0 } else { 44.0 }); let bx = x + w - bw; if st { tr(x + w - 4.0, y + gap, 20.0, "You steered this run", F_SMALL, C_DIM); } let by = y + lab;
@@ -942,7 +946,7 @@ fn b_text(i int, x f32, y f32, w f32, dr bool) f32 {
 	if !final_at(i) { return h + 12.0; } if !dr { return h + 50.0; }
 	let fy = y + h + 8.0; var fx = x; let mini = BL[i].who == "mini"; let ck = str("ans", i); let last = BL.len - i < 4 || hov(rr(x - 10.0, y, w + 20.0, h + 50.0));
 	if BL[i].who.len > 0 { ico(if mini { "bolt" } else { "cpu" }, fx, fy + 6.0, 16.0, if mini { C_ACCENT } else { C_DIM }); fx += 22.0; let nm = if mini { str("Adam Mini") } else if BACKEND == "helium" { helium_engine_label() } else { str(active_model()) }; let t = str(nm, if BL[i].ms >= 0 { str(" \xc2\xb7 ", secs(BL[i].ms)) } else { str("") }, if mini && BL[i].src.len > 0 { str(" \xc2\xb7 ", BL[i].src) } else { str("") }); fx += tx(fx, fy, 28.0, t, F_SMALL, C_DIM) + 10.0; }
-	if last { if ibtn(if copied(ck) { "check" } else { "copy" }, fx, fy, 28.0, if copied(ck) { "Copied" } else { "Copy answer" }, false) { clip_put(ck, BL[i].text); } fx += 32.0; if !RUNNING { if ibtn("retry", fx, fy, 28.0, "Try again", false) { act(str("redo:", i, ":", if mini { "large" } else { "" })); } fx += 38.0; let askl = str("Ask ", helium_engine_label()); if mini && btn(fx, fy, btnw(askl), 28.0, askl, if BL[i].miss { 1 } else { 0 }) { act(str("redo:", i, ":large")); } } }
+	if last { if ibtn(if copied(ck) { "check" } else { "copy" }, fx, fy, 28.0, if copied(ck) { "Copied" } else { "Copy answer" }, false) { clip_put(ck, BL[i].text); } fx += 32.0; if !RUNNING { if ibtn("retry", fx, fy, 28.0, "Try again", false) { act(str("redo:", i, ":", if mini { "large" } else { "" })); } fx += 32.0; if busy(10) && CHAL_AT == i { spin(fx + 5.0, fy + 5.0, 18.0, C_ACCENT); fx += 32.0; } else if !busy(10) { if ibtn("braid", fx, fy, 28.0, "Challenge with 2nd Braid seat", false) { act(str("challenge:", i, ":")); } fx += 37.0; } let askl = str("Ask ", helium_engine_label()); if mini && btn(fx, fy, btnw(askl), 28.0, askl, if BL[i].miss { 1 } else { 0 }) { act(str("redo:", i, ":large")); } } }
 	h + 50.0
 }
 fn more_row(i int, x f32, y f32, n int, mx int) { let r = rr(x + 8.0, y, 150.0, 24.0); let hv = hov(r); if tap(r, "Show all lines") { BL[i].full = !BL[i].full; } tx(x + 14.0, y, 24.0, if BL[i].full { str("Show less") } else { str("Show all ", n, " lines") }, F_SMSB, if hv { C_ASOFT } else { C_DIM }); }
@@ -1007,10 +1011,90 @@ fn b_files(i int, x f32, y f32, w f32, dr bool) f32 {
 	let ls = split(trim(BL[i].text), '\n'); let n = min(ls.len, 5); let gone = BL[i].res == "undone"; let h = 46.0 + (if gone { 0.0 } else { n as f32 * 28.0 + 10.0 + (if BL[i].folded > n { 24.0 } else { 0.0 }) }); if !dr { return h + 16.0; }
 	box(rr(x, y, w, h), 11.0, C_PANEL, C_BORDER); ico("diff", x + 14.0, y + 14.0, 18.0, C_DIM); var xx = x + 42.0; xx += tx(xx, y, 46.0, if gone { str("Changes undone") } else { str(cnt(BL[i].folded, "file", "files"), " changed") }, F_SEMI, if gone { C_SOFT } else { C_TEXT }) + 10.0;
 	if !gone { xx += tx(xx, y, 46.0, str("+", BL[i].before), F_SMSB, C_ADD) + 8.0; if BL[i].after > 0 { tx(xx, y, 46.0, str("-", BL[i].after), F_SMSB, C_ERR); } }
-	let ul = if gone { "Redo" } else { "Undo" }; if BL[i].src == LASTP { spin(x + w - 38.0, y + 13.0, 20.0, C_ACCENT); if !busy(4) { LASTP.clear(); } } else { let uw = btnw(ul); if btn(x + w - uw - 8.0, y + 8.0, uw, 30.0, ul, 2) && !RUNNING { var ps = chg_paths(BL[i].text); LASTP = copy(BL[i].src); chg_move(BL[i].src, !gone, ps); } if !gone { let rw = btnw("Review"); if btn(x + w - uw - rw - 14.0, y + 8.0, rw, 30.0, "Review", 0) { PANEL_ON = true; PTAB = 0; chg_open(BL[i].src); } } }
+	let ul = if gone { "Redo" } else { "Undo" }; if BL[i].src == LASTP { spin(x + w - 38.0, y + 13.0, 20.0, C_ACCENT); if !busy(4) { LASTP.clear(); } } else { let uw = btnw(ul); if btn(x + w - uw - 8.0, y + 8.0, uw, 30.0, ul, 2) && !RUNNING { var ps = chg_paths(BL[i].text); LASTP = copy(BL[i].src); chg_move(BL[i].src, !gone, ps); } if !gone { let rw = btnw("Review"); if btn(x + w - uw - rw - 14.0, y + 8.0, rw, 30.0, "Review", 0) { PANEL_ON = true; PTAB = 0; chg_open(BL[i].src); } let cw_b = btnw("Challenge"); if !RUNNING && !busy(10) && w > 520.0 { if btn_id(x + w - uw - rw - cw_b - 20.0, y + 8.0, cw_b, 30.0, "Challenge", str("chalf:", i), 0) { act(str("challenge:", i, ":", BL[i].src)); } } else if busy(10) && CHAL_AT == i { spin(x + w - uw - rw - 38.0, y + 13.0, 20.0, C_ACCENT); } } }
 	if gone { return h + 16.0; } hline(x + 1.0, y + 46.0, w - 2.0, C_BORDER);
 	for k in 0..n { let p = split(ls[k], '\t'); if p.len < 3 { continue; } let ry = y + 51.0 + k as f32 * 28.0; let r = rr(x + 6.0, ry, w - 12.0, 28.0); let hv = hov(r); if tap(r, str("change ", p[2])) { PANEL_ON = true; PTAB = 0; chg_open(BL[i].src); OPENED = str(p[2]); } if hv { box(r, 7.0, C_HOV, -1); } ico("file", x + 16.0, ry + 6.0, 15.0, C_DIM); tx(x + 42.0, ry, 28.0, fit(p[2], F_MONO, w - 160.0), F_MONO, if hv { C_TEXT } else { C_SOFT }); let dw = if p[1] != "0" { tr(x + w - 18.0, ry, 28.0, str("-", p[1]), F_SMALL, C_ERR) + 8.0 } else { 0.0 }; if p[0] != "0" { tr(x + w - 18.0 - dw, ry, 28.0, str("+", p[0]), F_SMALL, C_ADD); } }
 	if BL[i].folded > n { tx(x + 42.0, y + 51.0 + n as f32 * 28.0, 24.0, str(BL[i].folded - n, " more in Review"), F_SMALL, C_DIM); } h + 16.0
+}
+fn b_braid_fix(i int) {
+	if RUNNING || HELPING { return; }
+	let tabs = split(BL[i].text, 0x1f as! byte);
+	let raw = if tabs.len > 0 { tabs[0] } else { BL[i].src[..] };
+	let fx = braid::parse_after_tag(raw, "FIX:");
+	if D_MODE == "ask" { D_MODE = str("build"); cfg_save(); }
+	start_turn(str("Apply this verified Braid review fix and run tests to confirm:\n", cut_utf8(fx, 2777)));
+}
+fn b_braid(i int, x f32, y f32, w f32, dr bool) f32 {
+	let names = split(BL[i].who, '|');
+	let tabs = split(BL[i].text, 0x1f as! byte);
+	let n_tabs = max(names.len, 1);
+	if BL[i].ckpt < 0 || BL[i].ckpt >= n_tabs { BL[i].ckpt = 0; }
+	let st = copy(BL[i].res);
+	let is_flaw = ends_with(st, "|flaw");
+	let is_fixed = ends_with(st, "|fixed");
+	let is_clean = ends_with(st, "|clean");
+	let badge = if is_fixed { str("FIXED + ATEX") } else if is_flaw { str("ISSUE FOUND") } else if is_clean { str("CLEAN") } else { str(n_tabs, " SEATS") };
+	let bfg = if is_flaw { C_ERR } else if is_fixed { C_GOLD } else if is_clean { C_ADD } else { C_ASOFT };
+	let bbg = if is_flaw { C_DELBG } else if is_fixed { 0x292110 } else if is_clean { C_ADDBG } else { C_PANEL2 };
+	let kind_lbl = if starts_with(st, "squad|") { "Braid \xc2\xb7 Squads" } else if starts_with(st, "challenge|") { "Braid \xc2\xb7 Challenge" } else if starts_with(st, "plan|") { "Braid \xc2\xb7 Plan Relay" } else if starts_with(st, "ask|") { "Braid \xc2\xb7 Council" } else { "Braid \xc2\xb7 Relay" };
+	var body_h f32 = 0.0;
+	let can_fix = is_flaw && !RUNNING;
+	if BL[i].open {
+		let cur_t = if BL[i].ckpt < tabs.len { tabs[BL[i].ckpt] } else { BL[i].text[..] };
+		if BL[i].lw != w || BL[i].rev != BL[i].ckpt + 1 {
+			var tmp = Block{}; tmp.text = str(if trim(cur_t).len > 0 { cur_t } else { BL[i].src[..] });
+			rich(tmp, w - 44.0);
+			BL[i].lines = copy(tmp.lines); BL[i].codes = copy(tmp.codes); BL[i].links = copy(tmp.links);
+			BL[i].lw = w; BL[i].rev = BL[i].ckpt + 1;
+		}
+		body_h = min(max(lines_h(BL[i].lines), 24.0), 420.0) + 20.0;
+	}
+	let open_extra f32 = if BL[i].open { 42.0 + body_h + (if can_fix { 42.0 } else { 12.0 }) } else { 0.0 };
+	let tot_h = 40.0 + open_extra;
+	if !dr { return tot_h + 12.0; }
+	box(rr(x, y, w, tot_h), 11.0, C_PANEL, if is_flaw { C_ERR } else if is_fixed { C_ACCENT } else { C_BORDER2 });
+	let hr = rr(x, y, w, 40.0);
+	let hhv = hov(hr);
+	if tap(hr, str("braid_card:", i)) { BL[i].open = !BL[i].open; DIRTY = 3; }
+	if hhv && !BL[i].open { box(hr, 11.0, C_HOV, -1); }
+	ico("braid", x + 13.0, y + 11.0, 18.0, bfg);
+	var hx = x + 38.0;
+	hx += tx(hx, y, 40.0, kind_lbl, F_SEMI, C_TEXT) + 10.0;
+	let bw = tw(F_SMSB, badge) + 18.0;
+	let right_x = x + w - 32.0 - bw;
+	let dur = if BL[i].ms >= 0 { str(" \xc2\xb7 ", secs(BL[i].ms)) } else { str("") };
+	if right_x - hx > 50.0 { tx(hx, y, 40.0, fit(str(BL[i].src, dur), F_SMALL, right_x - hx - 10.0), F_SMALL, C_SOFT); }
+	box(rr(right_x, y + 9.0, bw, 22.0), 7.0, bbg, -1);
+	tc(right_x, y + 9.0, bw, 22.0, badge, F_SMSB, bfg);
+	ico(if BL[i].open { "down" } else { "right" }, x + w - 23.0, y + 12.0, 15.0, C_DIM);
+	if !BL[i].open { return tot_h + 12.0; }
+	hline(x + 1.0, y + 40.0, w - 2.0, C_BORDER);
+	var tx_x = x + 12.0;
+	let ty = y + 47.0;
+	for t in 0..names.len {
+		let nm = if names[t].len > 0 { names[t] } else { "Seat" };
+		let tw_b = min(btnw(nm), 175.0);
+		if tx_x + tw_b > x + w - 48.0 { break; }
+		let sel = t == BL[i].ckpt;
+		if btn_id(tx_x, ty, tw_b, 28.0, fit(nm, F_SMSB, 137.0), str("btab:", i, ":", t), if sel { 1 } else { 0 }) { BL[i].ckpt = t; BL[i].lw = 0.0; DIRTY = 3; }
+		tx_x += tw_b + 7.0;
+	}
+	let cur_txt = if BL[i].ckpt < tabs.len { tabs[BL[i].ckpt] } else { BL[i].text[..] };
+	let ck = str("braid_cp:", i, ":", BL[i].ckpt);
+	if ibtn(if copied(ck) { "check" } else { "copy" }, x + w - 40.0, ty, 28.0, if copied(ck) { "Copied" } else { "Copy seat output" }, false) { clip_put(ck, cur_txt); }
+	let by = y + 82.0;
+	let bbox = rr(x + 12.0, by, w - 24.0, body_h);
+	box(bbox, 8.0, C_BG2, C_BORDER);
+	let old_clip = CLIP;
+	let sub_c = rr(max(bbox.x, old_clip.x), max(bbox.y + 4.0, old_clip.y), min(bbox.x + bbox.w, old_clip.x + old_clip.w) - max(bbox.x, old_clip.x), max(0.0, min(bbox.y + bbox.h - 4.0, old_clip.y + old_clip.h) - max(bbox.y + 4.0, old_clip.y)));
+	clip(sub_c);
+	draw_rich(BL[i], x + 22.0, by + 10.0, w - 44.0, -1, C_SOFT);
+	clip(old_clip);
+	if can_fix {
+		let fw = btnw("Fix with Adam");
+		if btn_id(x + w - 12.0 - fw, by + body_h + 7.0, fw, 30.0, "Fix with Adam", str("bfix:", i), 1) { act(str("braidfix:", i)); }
+	}
+	tot_h + 12.0
 }
 fn b_row(i int, x f32, y f32, w f32, dr bool, ic const byte[:], t const byte[:]) f32 {
 	if BL[i].open && BL[i].lw != w { rich(BL[i], w - 32.0); BL[i].lw = w; } let bh = if BL[i].open { lines_h(BL[i].lines) + 24.0 } else { 0.0 }; if !dr { return 36.0 + bh; } let can = BL[i].kind == 4;
@@ -1028,6 +1112,7 @@ fn blk(i int, x f32, y f32, w f32, dr bool) f32 {
 	if k == 3 { let t = copy(BL[i].det); return b_row(i, x, y, w, dr, if starts_with(t, "You declined") || starts_with(t, "You rejected") || starts_with(t, "You stopped") { "x" } else { "check" }, t); }
 	if k == 4 { return b_row(i, x, y, w, dr, "archive", "Earlier messages were summarized to make room"); }
 	if k == 7 { return b_files(i, x, y, w, dr); }
+	if k == 8 { return b_braid(i, x, y, w, dr); }
 	if dr { box(rr(x, y, w, 60.0), 11.0, C_PANEL, C_BORDER2); ico("warn", x + 16.0, y + 20.0, 20.0, C_ASOFT); tx(x + 48.0, y, 60.0, fit("This chat is full. Start a new one to keep going.", F_BODY, w - 180.0), F_BODY, C_TEXT); if btn(x + w - 16.0 - btnw("New chat"), y + 13.0, btnw("New chat"), 34.0, "New chat", 1) { act("new"); } } 76.0
 }
 fn doing() byte[>..] {
@@ -1052,12 +1137,47 @@ fn transcript(x f32, y f32, w f32, h f32, cx f32, cw f32) {
 fn mode_name(m const byte[:]) byte[>..] { str(if m == "ask" { "Ask" } else if m == "plan" { "Plan first" } else if m == "auto" { "Auto" } else { "Build" }) }
 fn mode_ic(m const byte[:]) byte[>..] { str(if m == "ask" { "chat" } else if m == "plan" { "map" } else if m == "auto" { "fast" } else { "hammer" }) }
 fn model_name() byte[>..] { if BACKEND != "helium" { let m = active_model(); return if m.len > 0 { str(m) } else { backend_name() }; } str(if D_BRAIN == "mini" { str("Adam Mini") } else if D_BRAIN == "large" { helium_engine_label() } else { str("Adam") }) }
+fn braid_short() byte[>..] {
+	let sp = lc(trim(D_BRAID));
+	if sp.len == 0 || sp == "off" || sp == "0" { return str("Braid"); }
+	if sp == "auto" || sp == "on" || sp == "1" { return str("Auto"); }
+	if sp == "local" { return str("Local"); }
+	if sp == "council" { return str("3 Seats"); }
+	var s = braid::Seat{};
+	if braid::seat_by_id(sp, s) { return copy(s.name); }
+	str(D_BRAID)
+}
+fn challenge_run(idx int, snap_ref const byte[:]) {
+	if RUNNING || HELPING || busy(10) || SID.len == 0 { return; }
+	CHAL_AT = idx;
+	let sp = if D_BRAID.len > 0 && D_BRAID != "off" { copy(D_BRAID) } else { str("auto") };
+	let mi_s = if idx >= 0 && idx < BL.len { str(BL[idx].mi) } else { str("-1") };
+	var a = parts(str(WS, "\x1f", agent_bin(), "\x1f", SID, "\x1f", sp, "\x1f", snap_git(), "\x1f", snap_ref, "\x1f", mi_s));
+	if job(10, SID, "cd \"$1\" 2>/dev/null; exec \"$2\" braid challenge \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" 2>&1", a) {
+		toast("Braid 2nd seat is auditing...", "", "");
+	} else { CHAL_AT = -1; }
+}
 fn mi(t const byte[:], s const byte[:], ic const byte[:], a const byte[:], on bool) Mi { Mi{ t: str(t), s: str(s), ic: str(ic), a: str(a), on: on } }
 fn menu_items(k int, o Mi[>..]&) {
 	o.clear();
 	if k == 1 { o.push(mi("Build", "Edits files and asks before risky commands", "hammer", "mode:build", D_MODE == "build")); o.push(mi("Plan first", "Drafts a plan for you to approve", "map", "mode:plan", D_MODE == "plan")); o.push(mi("Ask", "Reads and answers without changing anything", "chat", "mode:ask", D_MODE == "ask")); o.push(mi("Auto", "Runs commands without stopping to ask", "fast", "mode:auto", D_MODE == "auto")); }
 	if k == 2 { let h = BACKEND == "helium"; let sp = contains(HELIUM_URL, ":8807"); let bn = contains(HELIUM_URL, ":8797"); let gl = contains(HELIUM_URL, ":8826"); let cu = contains(HELIUM_URL, ":8817") && HELIUM_MODEL.len > 0; o.push(mi("Adam", "Auto-routes instant lookups + Native Helium Vulkan coding", "spark", "engine:auto", h && D_BRAIN == "auto")); o.push(mi("Spark 4B Vulkan", "Fast local coding & Merc-ATEX (4 GB VRAM)", "cpu", "engine:spark", h && D_BRAIN == "large" && sp)); o.push(mi("Bonsai 27B", "Deep multi-file engineering (9 GB VRAM)", "cpu", "engine:bonsai", h && D_BRAIN == "large" && bn)); o.push(mi("Muse 30B", "Large architecture & reasoning", "cpu", "engine:glimmer", h && D_BRAIN == "large" && gl)); o.push(mi("Adam Mini", "Instant math, units and quick facts", "bolt", "brain:mini", h && D_BRAIN == "mini")); if cu { o.push(mi(HELIUM_MODEL, "Equipped from Model Hub (Vulkan :8817)", "cpu", "hub:0", h && D_BRAIN == "large")); } if !h { o.push(mi(model_name(), str("Running on ", backend_name()), "globe", "none", true)); } o.push(mi("Model Hub (Hugging Face)", "Auto-scan rig, game stat cards & 1-click install", "dl", "hub:0", false)); o.push(mi("ATEX Train on Folder", "Bake code & doc folders into model weights", "brain", "hub:1", false)); o.push(mi("Other models", "Ollama or API key", "gear", "settings:4", false)); }
 	if k == 3 { for p in RECENT { o.push(mi(base_name(p), tilde(p), "folder", str("ws:", p), p == WS)); } if WS == home() || RECENT.len == 0 { o.push(mi("Home folder", "Chat without a project", "folder", str("ws:", home()), WS == home())); } o.push(mi("Choose another folder", "", "plus", "folder", false)); }
+	if k == 4 {
+		braid::scan_seats(HELIUM_MODEL);
+		let cur = if D_BRAID.len == 0 { str("off") } else { lc(trim(D_BRAID)) };
+		let pf = braid::primary_family(URL);
+		o.push(mi("Off (Single model)", "Tag @codex, @claude, @bonsai or click Challenge anytime", "x", "braid:off", cur == "off"));
+		o.push(mi("Auto Pair", "Ask: parallel · Plan: relay · Build: Builder + Breaker", "braid", "braid:auto", cur == "auto"));
+		o.push(mi("Local Vulkan Squad", "100% offline multi-model review on this PC", "cpu", "braid:local", cur == "local"));
+		o.push(mi("3-Seat Council", "Primary + 2 distinct models for deep design & review", "spark", "braid:council", cur == "council"));
+		var added = 0;
+		for s in braid::SEATS {
+			if !s.ready || s.family == pf || added >= 7 { continue; }
+			o.push(mi(str("Pair with ", s.name, if s.local { "  \xc2\xb7  Local" } else { "  \xc2\xb7  CLI" }), "", if s.local { "cpu" } else { "braid" }, str("braid:", s.id), cur == s.id));
+			added += 1;
+		}
+	}
 }
 fn open_menu(k int, r ui::Rect) { MENU = k; MR = r; MSC = 0.0; MSEL = 0; var o Mi[>..] = []; menu_items(k, o); for i in 0..o.len { if o[i].on { MSEL = i; } } DIRTY = 3; }
 fn nav(n int, s int&) bool { for i in 0..EVQ.len { if EVQ[i].u || EVQ[i].k != 1 { continue; } let k = EVQ[i].sc; if k == 82 { s = if s > 0 { s - 1 } else { n - 1 }; EVQ[i].u = true; } if k == 81 { s = if s < n - 1 { s + 1 } else { 0 }; EVQ[i].u = true; } if k == 40 || k == 88 { EVQ[i].u = true; return n > 0; } } false }
@@ -1071,9 +1191,10 @@ fn menu() {
 	let r = rr(x, y, w, h); if MPRESS && !inside(r, MX, MY) { MENU = 0; MPRESS = false; DIRTY = 3; return; } shadow(r, 12.0); box(r, 12.0, C_PANEL, C_BORDER2);
 	let go = nav(o.len, MSEL); var yy = y + 7.0; for i in 0..o.len { let rh f32 = if o[i].s.len > 0 { 50.0 } else { 38.0 }; let q = rr(x + 7.0, yy, w - 14.0, rh); if hov(q) && LASTC != MY as real { MSEL = i; } let t = tap(q, o[i].t); mrow(o[i], q, MSEL == i); if t || (go && MSEL == i) { let a = copy(o[i].a); MENU = 0; act(a); return; } yy += rh; }
 }
-fn chip(ic const byte[:], label const byte[:], x f32, y f32, t const byte[:], mxw f32) f32, bool {
-	let l = fit(label, F_SMSB, mxw); let lw = tw(F_SMSB, l); let w = if l.len > 0 { lw + 52.0 } else { 34.0 }; let r = rr(x, y, w, 30.0); let hv = hov(r); let hit = tap(r, t); if hv { box(r, 8.0, C_HOV, -1); }
-	ico(ic, x + 8.0, y + 7.0, 16.0, if hv { C_TEXT } else { C_SOFT }); if l.len > 0 { tx(x + 29.0, y, 30.0, l, F_SMSB, if hv { C_TEXT } else { C_SOFT }); ico("down", x + w - 19.0, y + 9.0, 12.0, C_DIM); } tip(r, t); return w, hit;
+fn chip(ic const byte[:], label const byte[:], x f32, y f32, t const byte[:], mxw f32, hi bool = false) f32, bool {
+	let l = fit(label, F_SMSB, mxw); let lw = tw(F_SMSB, l); let w = if l.len > 0 { lw + 52.0 } else { 34.0 }; let r = rr(x, y, w, 30.0); let hv = hov(r); let hit = tap(r, t);
+	if hi { box(r, 8.0, if hv { C_HOV } else { C_PANEL2 }, C_ACCENT); } else if hv { box(r, 8.0, C_HOV, -1); }
+	ico(ic, x + 8.0, y + 7.0, 16.0, if hi { C_ASOFT } else if hv { C_TEXT } else { C_SOFT }); if l.len > 0 { tx(x + 29.0, y, 30.0, l, F_SMSB, if hi { C_ASOFT } else if hv { C_TEXT } else { C_SOFT }); ico("down", x + w - 19.0, y + 9.0, 12.0, if hi { C_ASOFT } else { C_DIM }); } tip(r, t); return w, hit;
 }
 fn composer_h(cw f32) f32 { ed_wrap(CE, F_BODY, cw - 38.0); min(max(CE.ls.len, 1), 11) as f32 * 23.0 + 68.0 }
 fn send() {
@@ -1086,12 +1207,29 @@ fn send() {
 fn compl() {
 	CKIND = 0; CITEMS.clear(); if FOC != 1 || CE.cur != CE.sel || TOP > 0 || CE.b == CDIS { return; } if CDIS.len > 0 && CE.b != CDIS { CDIS.clear(); } var k = CE.cur; while k > 0 && CE.b[k - 1] != ' ' && CE.b[k - 1] != '\n' { k--; } if k == CE.cur { return; } let q = lc(CE.b[k + 1..CE.cur]); CTOK = k;
 	if CE.b[k] == '/' && k == 0 { CKIND = 2; for m in cmds() { let nm = after(m.s, "/", ' '); if m.s.len > 0 && (starts_with(nm, q) || (q == "8b" && m.a == "brain:large")) { CITEMS.push(mi(str("/", nm), m.t, m.ic, m.a, false)); } } }
-	if CE.b[k] == '@' && find(q, ":", 0) < 0 { CKIND = 1; index_files(); for pass in 0..3 { for f in FIDX { if CITEMS.len >= 7 { break; } let l = lc(f); let bn = lc(base_name(f)); let ok = if pass == 0 { starts_with(bn, q) } else if pass == 1 { find(bn, q, 0) > 0 } else { find(l, q, 0) >= 0 && find(bn, q, 0) < 0 }; if ok { CITEMS.push(mi(base_name(f), f, "file", str("mention:", f), false)); } } } }
+	if CE.b[k] == '@' && find(q, ":", 0) < 0 {
+		CKIND = 1;
+		braid::scan_seats(HELIUM_MODEL);
+		let pf = braid::primary_family(URL);
+		for id in split("codex|grok|bonsai|gemini|claude|muse|spark|opencode|ollama", '|') {
+			if CITEMS.len >= 5 { break; }
+			var s = braid::Seat{};
+			if braid::seat_by_id(id, s) && s.ready && s.family != pf && (q.len == 0 || starts_with(s.id, q) || starts_with(lc(s.name), q)) {
+				CITEMS.push(mi(str("@", s.id), str("Braid seat \xc2\xb7 ", s.name), "braid", str("seat:", s.id), false));
+			}
+		}
+		for sp in split("local:Offline local Vulkan squad|council:3-seat Braid council", '|') {
+			let pp = split(sp, ':');
+			if CITEMS.len < 5 && q.len > 0 && starts_with(pp[0], q) { CITEMS.push(mi(str("@", pp[0]), pp[1], "braid", str("seat:", pp[0]), false)); }
+		}
+		index_files();
+		for pass in 0..3 { for f in FIDX { if CITEMS.len >= 8 { break; } let l = lc(f); let bn = lc(base_name(f)); let ok = if pass == 0 { starts_with(bn, q) } else if pass == 1 { find(bn, q, 0) > 0 } else { find(l, q, 0) >= 0 && find(bn, q, 0) < 0 }; if ok { CITEMS.push(mi(base_name(f), f, "file", str("mention:", f), false)); } } }
+	}
 	if CITEMS.len == 0 { CKIND = 0; return; } if CSEL >= CITEMS.len { CSEL = 0; }
 	for i in 0..EVQ.len { if EVQ[i].u || EVQ[i].k != 1 { continue; } let s = EVQ[i].sc; if s == 43 { EVQ[i].sc = 40; } if s == 41 { CDIS = copy(CE.b); EVQ[i].u = true; CKIND = 0; CITEMS.clear(); return; } }
 	if nav(CITEMS.len, CSEL) { pick_compl(CSEL); }
 }
-fn pick_compl(i int) { let a = copy(CITEMS[i].a); let k = CKIND; CKIND = 0; CITEMS.clear(); if k == 2 { ed_set(CE, ""); act(a); return; } CE.sel = CTOK; ed_put(CE, str("@file:", a[8..], " "), 0); }
+fn pick_compl(i int) { let a = copy(CITEMS[i].a); let k = CKIND; CKIND = 0; CITEMS.clear(); if k == 2 { ed_set(CE, ""); act(a); return; } CE.sel = CTOK; if starts_with(a, "seat:") { ed_put(CE, str("@", a[5..], " "), 0); } else { ed_put(CE, str("@file:", a[8..], " "), 0); } }
 fn pop_geo(cy f32, ch f32) int, bool { let a = ((cy - 77.0) / 38.0) as int; let b = ((HF - cy - ch - 30.0) / 38.0) as int; let n = min(CITEMS.len, 9); let up = a >= n || a >= b; return min(n, max(if up { a } else { b }, 1)), up; }
 fn popup(cx f32, cy f32, cw f32) {
 	if CKIND == 0 { return; } let n, up = pop_geo(cy, composer_h(cw)); let h = n as f32 * 38.0 + 14.0; let w = min(cw, 480.0); let y = if up { cy - h - 8.0 } else { cy + composer_h(cw) + 8.0 }; let r = rr(cx, y, w, h); shadow(r, 12.0); box(r, 12.0, C_PANEL, C_BORDER2); LAYER = 1; COVN.push(r);
@@ -1104,10 +1242,13 @@ fn composer(cx f32, cy f32, cw f32, ch f32) {
 	let fl = ed_ui(CE, rr(cx + 18.0, cy + 14.0, cw - 36.0, ch - 68.0), F_BODY, 23.0, 1, 1, true, hint);
 	if (fl & 2) != 0 { CSEL = 0; if want_large() && !RUNNING && !EP_ON && NOW - LAST_USE > 97.0 && NOW - EP_DONE_T > 97.0 { probe(); } }
 	if (fl & 1) != 0 { let k = ask_at(); if CE.b.len == 0 && k >= 0 && !run { act(str("decide:once:", k)); } else { act("send"); } } if (fl & 4) != 0 && CE.b.len == 0 { let u = last_user(BL.len - 1); if u.len > 0 { ed_set(CE, u); } }
-	let by = cy + ch - 40.0; var x = cx + 9.0; let tight = cw < 520.0;
-	let w1, h1 = chip("folder", if tight { str("") } else if WS == home() { str("Choose folder") } else { base_name(WS) }, x, by, "Project folder", 170.0); if h1 { open_menu(3, rr(x, by, w1, 30.0)); } x += w1 + 2.0;
-	let w2, h2 = chip(mode_ic(D_MODE), if tight { str("") } else { mode_name(D_MODE) }, x, by, "Mode (Shift Tab)", 120.0); if h2 { open_menu(1, rr(x, by, w2, 30.0)); } x += w2 + 2.0;
-	let w3, h3 = chip(if BACKEND != "helium" { "globe" } else if D_BRAIN == "mini" { "bolt" } else if D_BRAIN == "large" { "cpu" } else { "spark" }, model_name(), x, by, "Model", 150.0); if h3 { open_menu(2, rr(x, by, w3, 30.0)); }
+	let by = cy + ch - 40.0; var x = cx + 9.0; let tight = cw < 700.0;
+	let w1, h1 = chip("folder", if tight { str("") } else if WS == home() { str("Choose folder") } else { base_name(WS) }, x, by, "Project folder", 132.0); if h1 { open_menu(3, rr(x, by, w1, 30.0)); } x += w1 + 2.0;
+	let w2, h2 = chip(mode_ic(D_MODE), if tight { str("") } else { mode_name(D_MODE) }, x, by, "Mode (Shift Tab)", 92.0); if h2 { open_menu(1, rr(x, by, w2, 30.0)); } x += w2 + 2.0;
+	let w3, h3 = chip(if BACKEND != "helium" { "globe" } else if D_BRAIN == "mini" { "bolt" } else if D_BRAIN == "large" { "cpu" } else { "spark" }, model_name(), x, by, "Model", if tight { 112.0 } else { 130.0 }); if h3 { open_menu(2, rr(x, by, w3, 30.0)); } x += w3 + 2.0;
+	let bon = D_BRAID.len > 0 && D_BRAID != "off";
+	let blab = if cw < 470.0 && !bon { str("") } else { braid_short() };
+	let w4, h4 = chip("braid", blab, x, by, "Braid multi-seat review (Ctrl Shift B)", if tight { 90.0 } else { 104.0 }, bon); if h4 { open_menu(4, rr(x, by, w4, 30.0)); }
 	let full = trim(CE.b).len > 0; let b = rr(cx + cw - 43.0, by - 2.0, 34.0, 34.0); let hv = hov(b);
 	if run && !full { if tap(b, "Stop") { stop_turn(); } box(b, 17.0, if hv { C_TEXT } else { C_SOFT }, -1); ico("stop", b.x + 7.0, b.y + 7.0, 20.0, C_BG); tip(b, "Stop (Esc)"); } else { if tap(b, "Send") && full { act("send"); } box(b, 17.0, if full { if hv { C_ASOFT } else { C_ACCENT } } else { C_PANEL2 }, -1); ico("up", b.x + 8.0, b.y + 8.0, 18.0, if full { C_INK } else { C_DIM }); if full { tip(b, if run { "Steer (Enter)" } else { "Send (Enter)" }); } }
 	popup(cx, cy, cw);
@@ -1212,7 +1353,7 @@ fn panel(x f32, w f32) {
 	if PTAB == 0 { tab_changes(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else if PTAB == 1 { tab_files(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else if PTAB == 2 { tab_term(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else { tab_steps(x + 1.0, 50.0, w - 1.0, HF - 50.0); }
 }
 fn cmds() Mi[>..] {
-	var o Mi[>..] = []; for ln in split("Model Hub & Hugging Face|/models Ctrl M|dl|hub:0;ATEX Train on folder|/train|brain|hub:1;New chat|/new Ctrl N|plus|new;Search chats|/search Ctrl K|search|palette;Choose a project folder|/folder|folder|folder;Build mode|/build|hammer|mode:build;Plan first mode|/plan|map|mode:plan;Ask mode|/ask|chat|mode:ask;Auto mode|/auto|fast|mode:auto;Use Adam, picks for you|/adam|spark|brain:auto;Use Adam Mini|/mini|bolt|brain:mini;Use Adam Glimmer|/glimmer|cpu|brain:large;Show changes|/changes|diff|panel:0;Show files|/files|file|panel:1;Show terminal|/terminal Ctrl J|term|panel:2;Show thinking steps|/steps|steps|panel:3;Copy last answer|/copy|copy|copylast;Stop Adam|/stop Esc|stop|stop;Archive this chat|/archive|archive|archive;Settings|/settings Ctrl ,|gear|settings:0;Edit instructions|/instructions|pencil|settings:2;Keyboard shortcuts|/keys|steps|settings:5;Zoom in|Ctrl +|plus|zoom:+;Zoom out|Ctrl -|search|zoom:-;Open in a system terminal||term|exttui;Remote control in the browser||globe|link:;Holo Studio||globe|link:/xr", ';') { let p = split(ln, '|'); o.push(mi(p[0], p[1], p[2], p[3], false)); } o
+	var o Mi[>..] = []; for ln in split("Braid Auto Pair (Squads / Relay)|/braid Ctrl Shift B|braid|braid:toggle;Braid Local Vulkan Squad|/squad|cpu|braid:local;Braid 3-Seat Council|/council|spark|braid:council;Braid Off (Single model)|/single|x|braid:off;Challenge last answer with 2nd seat|/challenge|braid|challengelast;Model Hub & Hugging Face|/models Ctrl M|dl|hub:0;ATEX Train on folder|/train|brain|hub:1;New chat|/new Ctrl N|plus|new;Search chats|/search Ctrl K|search|palette;Choose a project folder|/folder|folder|folder;Build mode|/build|hammer|mode:build;Plan first mode|/plan|map|mode:plan;Ask mode|/ask|chat|mode:ask;Auto mode|/auto|fast|mode:auto;Use Adam, picks for you|/adam|spark|brain:auto;Use Adam Mini|/mini|bolt|brain:mini;Use Adam Glimmer|/glimmer|cpu|brain:large;Show changes|/changes|diff|panel:0;Show files|/files|file|panel:1;Show terminal|/terminal Ctrl J|term|panel:2;Show thinking steps|/steps|steps|panel:3;Copy last answer|/copy|copy|copylast;Stop Adam|/stop Esc|stop|stop;Archive this chat|/archive|archive|archive;Settings|/settings Ctrl ,|gear|settings:0;Edit instructions|/instructions|pencil|settings:2;Keyboard shortcuts|/keys|steps|settings:5;Zoom in|Ctrl +|plus|zoom:+;Zoom out|Ctrl -|search|zoom:-;Open in a system terminal||term|exttui;Remote control in the browser||globe|link:;Holo Studio||globe|link:/xr", ';') { let p = split(ln, '|'); o.push(mi(p[0], p[1], p[2], p[3], false)); } o
 }
 var ACTS byte[>..][>..] = [];
 fn act(a const byte[:]) { ACTS.push(str(a)); DIRTY = 3; }
@@ -1224,6 +1365,15 @@ fn run_act(a const byte[:]) {
 	else if op == "brain" { if v == "mini" { hub::stop_custom_serve(); } if BACKEND != "helium" { BACKEND = str("helium"); apply_backend(); } D_BRAIN = copy(v); cfg_save(); if want_large() && EP_ST != 1 && !EP_ON { probe(); } FOC = 1; } else if op == "panel" { open_panel(num_of(v)); } else if op == "stop" { stop_turn(); } else if op == "archive" { let id = if v.len > 0 { copy(v) } else { copy(SID) }; if id.len > 0 { archive(id, false); } } else if op == "unarchive" { archive(v, true); open_session(v); TOAST_T = -99.0; }
 	else if op == "hub" { SHEET = false; PAL = false; MENU = 0; HUB_TAB = num_of(v); HUB_ON = true; HUB_SC = 0.0; hub::tr_init(WS); ed_set(HTE, hub::TR_OUT_NAME); if hub::CARDS.len == 0 { hub::hf_scan("trending", ""); } FOC = if HUB_TAB == 0 { 21 } else { 1 }; }
 	else if op == "hubequip" { if hub::TR_OUT_PATH.len > 0 { equip_gguf(hub::TR_OUT_PATH, hub::h_stem(hub::TR_OUT_PATH), true); HUB_ON = false; } }
+	else if op == "braid" {
+		if v == "toggle" { D_BRAID = str(if D_BRAID.len > 0 && D_BRAID != "off" { "off" } else { "auto" }); }
+		else { D_BRAID = lc(trim(v)); }
+		cfg_save(); FOC = 1;
+		toast(if D_BRAID == "off" { str("Braid turned off (single model)") } else { str(braid::chip_label(D_BRAID, URL), " armed") }, "", "");
+	}
+	else if op == "challenge" { let p = split(v, 0x3a as! byte); challenge_run(num_of(p[0]), if p.len > 1 { p[1] } else { "" }); }
+	else if op == "challengelast" { var k = BL.len - 1; while k >= 0 && BL[k].kind != 1 && BL[k].kind != 7 { k--; } if k >= 0 { challenge_run(k, if BL[k].kind == 7 { BL[k].src[..] } else { "" }); } }
+	else if op == "braidfix" { b_braid_fix(num_of(v)); }
 	else if op == "go" { open_link(v); } else if op == "send" { send(); } else if op == "plandec" { plan_decide_ui(v); } else if op == "redo" { let p = split(v, 0x3a as! byte); redo(num_of(p[0]), p[1]); } else if op == "decide" { let p = split(v, 0x3a as! byte); decide(num_of(p[1]), p[0]); }
 	else if op == "copylast" { var i = BL.len - 1; while i >= 0 && BL[i].kind != 1 { i--; } if i >= 0 { clip_put("", BL[i].text); toast("Answer copied", "", ""); } } else if op == "settings" { HUB_ON = false; SEC = num_of(v); SHEET = true; SHSC = 0.0; sheet_load(); } else if op == "exttui" { open_terminal(); } else if op == "link" { run_command(str("setsid -f xdg-open ", desk_shq(remote_url(v)), " >/dev/null 2>&1")); }
 	else if op == "zoom" { let z = split("70,80,90,100,110,125,150,175,200", ','); var k = 3; for i in 0..z.len { if num_of(z[i]) <= ZOOM { k = i; } } k = if v == "+" { min(k + 1, z.len - 1) } else if v == "-" { max(k - 1, 0) } else { 3 }; ZOOM = if v.len > 1 { num_of(v) } else { num_of(z[k]) }; cfg_save(); toast(str("Zoom ", ZOOM, "%"), "", ""); }
@@ -1263,6 +1413,12 @@ fn sheet() {
 	}
 	if SEC == 1 {
 		var o Mi[>..] = []; menu_items(1, o); for i in 0..o.len { if radio(ix, yy, iw, o[i]) { let a = copy(o[i].a); act(a); } yy += 66.0; } yy += 14.0; tx(ix, yy, 24.0, "Step by step thinking", F_SEMI, C_TEXT); yy += 26.0; yy += para(ix, yy, iw, if THINK == "auto" { "Adam works through 22 thinking steps on tasks and answers short questions right away." } else if THINK == "drive" { "Adam works through 22 thinking steps on every message." } else if THINK == "pin" { "Adam keeps the 22 steps in view and moves faster." } else { "Adam answers without written thinking steps." }) + 10.0; let h1 = segc(ix, yy, "auto:Smart|drive:Always|pin:Light|off:Off", THINK); if h1.len > 0 { THINK = copy(h1); cfg_save(); } yy += 58.0;
+		tx(ix, yy, 24.0, "Braid multi-seat review", F_SEMI, C_TEXT); yy += 27.0;
+		yy += para(ix, yy, iw, "Pairs your active model with a second seat automatically: parallel synthesis in Ask, sequential stress-testing in Plan, and Builder + Breaker diff verification in Build.") + 10.0;
+		let bsel = if D_BRAID == "auto" || D_BRAID == "local" || D_BRAID == "council" || D_BRAID == "off" { copy(D_BRAID) } else if D_BRAID.len == 0 { str("off") } else { str("auto") };
+		let hb = segc(ix, yy, "off:Off|auto:Auto Pair|local:Local Only|council:3-Seat Council", bsel);
+		if hb.len > 0 { D_BRAID = copy(hb); cfg_save(); }
+		yy += 58.0;
 		tx(ix, yy, 24.0, "Most tool steps in one turn", F_SEMI, C_TEXT); yy += 34.0; let h2 = segc(ix, yy, "14:14|27:27|47:47|77:77", STEPS); if h2.len > 0 { STEPS = copy(h2); cfg_save(); } yy += 50.0;
 	}
 	if SEC == 2 { yy += para(ix, yy, iw, "Adam reads this before every chat. Tell it who you are, how you like answers and any rules for your projects.") + 12.0; let eh = max(area.h - 110.0, 140.0); box(rr(ix, yy, iw, eh), 10.0, C_BG, if FOC == 17 { C_ACCENT } else { C_BORDER2 }); if (ed_ui(SED[7], rr(ix + 14.0, yy + 12.0, iw - 28.0, eh - 24.0), F_BODY, 23.0, 17, 2, true, "Example: Keep answers short. Use US units first.") & 2) != 0 { sheet_store(); } yy += eh + 8.0; tx(ix, yy, 22.0, if SAVE_T > 0.0 { "Saving" } else { "Saved" }, F_SMALL, C_DIM); yy += 22.0; }
@@ -1275,7 +1431,7 @@ fn sheet() {
 		if btn(ix, yy, btnw("Test connection"), 34.0, "Test connection", 0) { cfg_save(); apply_backend(); } let bw = btnw("Test connection") + 16.0; dot(ix + bw, yy + 13.0, EP_ST); tx(ix + bw + 20.0, yy, 34.0, if EP_ST == 1 { str("Connected", if EP_MODEL.len > 0 { str(" to ", EP_MODEL) } else { str("") }) } else if EP_ST == 2 { str("No answer from ", active_base()) } else { str("Connecting") }, F_SMALL, C_SOFT); yy += 52.0;
 		tx(ix, yy, 26.0, "Use hosted helpers for web and images", F_BODY, C_TEXT); if tog(ix + iw - 46.0, yy, PROV, "Hosted helpers") { PROV = !PROV; cfg_save(); } yy += 46.0; var bx = ix; for l in split("Remote control=link:|Holo Studio=link:/xr|System terminal=exttui", '|') { let p = split(l, '='); if bx + btnw(p[0]) > ix + iw { bx = ix; yy += 42.0; } if btn(bx, yy, btnw(p[0]), 34.0, p[0], 0) { act(p[1]); } bx += btnw(p[0]) + 8.0; } yy += 46.0;
 	}
-	if SEC == 5 { for l in split("New chat=Ctrl N|Search chats and commands=Ctrl K|Switch mode=Shift Tab|Stop Adam=Esc|New line=Shift Enter|Add a file=@|Commands=/|Show or hide chats=Ctrl B|Terminal=Ctrl J|Changes=Ctrl Shift G|Files=Ctrl Shift E|Save file=Ctrl S|Focus the message box=Ctrl L|Settings=Ctrl ,|Zoom=Ctrl + and Ctrl -", '|') { let p = split(l, '='); tx(ix, yy, 34.0, p[0], F_BODY, C_SOFT); let kw = tw(F_SMSB, p[1]) + 18.0; box(rr(ix + iw - kw, yy + 5.0, kw, 24.0), 7.0, C_PANEL2, C_BORDER2); tc(ix + iw - kw, yy + 5.0, kw, 24.0, p[1], F_SMSB, C_SOFT); hline(ix, yy + 35.0, iw, C_BORDER); yy += 37.0; } }
+	if SEC == 5 { for l in split("New chat=Ctrl N|Search chats and commands=Ctrl K|Toggle Braid multi-seat=Ctrl Shift B|Model Hub=Ctrl M|Switch mode=Shift Tab|Stop Adam=Esc|New line=Shift Enter|Add file or @seat=@|Commands=/|Show or hide chats=Ctrl B|Terminal=Ctrl J|Changes=Ctrl Shift G|Files=Ctrl Shift E|Save file=Ctrl S|Focus the message box=Ctrl L|Settings=Ctrl ,|Zoom=Ctrl + and Ctrl -", '|') { let p = split(l, '='); tx(ix, yy, 34.0, p[0], F_BODY, C_SOFT); let kw = tw(F_SMSB, p[1]) + 18.0; box(rr(ix + iw - kw, yy + 5.0, kw, 24.0), 7.0, C_PANEL2, C_BORDER2); tc(ix + iw - kw, yy + 5.0, kw, 24.0, p[1], F_SMSB, C_SOFT); hline(ix, yy + 35.0, iw, C_BORDER); yy += 37.0; } }
 	scroller(area, yy - y0 + 28.0, SHSC, 808); unclip();
 }
 fn sheet_close() { SHEET = false; MPRESS = false; FOC = 1; if SAVE_T > 0.0 { cfg_save(); } DIRTY = 3; }
@@ -1524,7 +1680,7 @@ fn esc() bool {
 fn keys() {
 	for i in 0..EVQ.len {
 		if EVQ[i].k != 1 || EVQ[i].u { continue; } let s = EVQ[i].sc; let k = EVQ[i].kc; let ct = (EVQ[i].m & 2) != 0; let sh = (EVQ[i].m & 1) != 0; var u = true;
-		if ct && k == 'n' { SHEET = false; PAL = false; HUB_ON = false; MENU = 0; act("new"); } else if ct && k == 'k' { MENU = 0; SHEET = false; HUB_ON = false; act("palette"); } else if ct && k == 'm' { PAL = false; SHEET = false; MENU = 0; if HUB_ON && HUB_TAB == 0 { hub_close(); } else { act("hub:0"); } } else if ct && k == ',' { PAL = false; HUB_ON = false; if SHEET { sheet_close(); } else { act("settings:0"); } } else if ct && k == 'b' { SIDE_ON = !SIDE_ON; } else if ct && k == 'l' { FOC = 1; } else if ct && k == 'j' { if PANEL_ON && PTAB == 2 { PANEL_ON = false; FOC = 1; } else { open_panel(2); } }
+		if ct && k == 'n' { SHEET = false; PAL = false; HUB_ON = false; MENU = 0; act("new"); } else if ct && k == 'k' { MENU = 0; SHEET = false; HUB_ON = false; act("palette"); } else if ct && k == 'm' { PAL = false; SHEET = false; MENU = 0; if HUB_ON && HUB_TAB == 0 { hub_close(); } else { act("hub:0"); } } else if ct && k == ',' { PAL = false; HUB_ON = false; if SHEET { sheet_close(); } else { act("settings:0"); } } else if ct && sh && k == 'b' { act("braid:toggle"); } else if ct && k == 'b' { SIDE_ON = !SIDE_ON; } else if ct && k == 'l' { FOC = 1; } else if ct && k == 'j' { if PANEL_ON && PTAB == 2 { PANEL_ON = false; FOC = 1; } else { open_panel(2); } }
 		else if ct && sh && k == 'g' { open_panel(0); } else if ct && sh && k == 'e' { open_panel(1); } else if ct && k == 's' { save_file(); } else if ct && (k == '=' || k == '+') { act("zoom:+"); } else if ct && k == '-' { act("zoom:-"); } else if ct && k == '0' { act("zoom:0"); }
 		else if ct && k == 'c' && SEL_ON && (FOC != 1 || CE.cur == CE.sel) { clip_put("", sel_text()); toast("Copied", "", ""); } else if s == 41 { u = esc(); } else if s == 43 && sh && TOP == 0 { D_MODE = str(if D_MODE == "build" { "plan" } else if D_MODE == "plan" { "ask" } else if D_MODE == "ask" { "auto" } else { "build" }); cfg_save(); } else { u = false; }
 		if u { EVQ[i].u = true; }
@@ -1579,7 +1735,7 @@ fn load_font(fa ui::FontAtlas, main const byte[:], mono const byte[:], h f32) ui
 	let f = ui::add_font_from_file(fa, main, h, ui::FontConfig{}, a[..]); if main != mono { var c = ui::FontConfig{}; c.merge_mode = true; let _m = ui::add_font_from_file(fa, mono, h, c, b[..]); } f
 }
 fn state(path const byte[:]) {
-	var o byte[>..] = []; o.append("{\"sid\":"); jq(o, SID); o.append(",\"mode\":"); jq(o, D_MODE); o.append(",\"brain\":"); jq(o, D_BRAIN); o.append(",\"text\":"); jq(o, CE.b); o.append(str(",\"running\":", if RUNNING { 1 } else { 0 }, ",\"focus\":", FOC, ",\"menu\":", MENU, ",\"palette\":", if PAL { 1 } else { 0 }, ",\"sheet\":", if SHEET { 1 } else { 0 }, ",\"panel\":", if PANEL_ON { PTAB } else { -1 }, ",\"zoom\":", ZOOM, ",\"sessions\":", SS.len, ",\"ep\":", EP_ST, ",\"mini\":", MH_ST, ",\"clip\":")); jq(o, if SEL_ON { sel_text() } else { str("") }); o.append(",\"plan\":"); jq(o, PLAN.state); o.append(",\"err\":"); jq(o, ERR); o.append(",\"blocks\":[");
+	var o byte[>..] = []; o.append("{\"sid\":"); jq(o, SID); o.append(",\"mode\":"); jq(o, D_MODE); o.append(",\"brain\":"); jq(o, D_BRAIN); o.append(",\"braid\":"); jq(o, D_BRAID); o.append(",\"text\":"); jq(o, CE.b); o.append(str(",\"running\":", if RUNNING { 1 } else { 0 }, ",\"focus\":", FOC, ",\"menu\":", MENU, ",\"palette\":", if PAL { 1 } else { 0 }, ",\"sheet\":", if SHEET { 1 } else { 0 }, ",\"panel\":", if PANEL_ON { PTAB } else { -1 }, ",\"zoom\":", ZOOM, ",\"sessions\":", SS.len, ",\"ep\":", EP_ST, ",\"mini\":", MH_ST, ",\"clip\":")); jq(o, if SEL_ON { sel_text() } else { str("") }); o.append(",\"plan\":"); jq(o, PLAN.state); o.append(",\"err\":"); jq(o, ERR); o.append(",\"blocks\":[");
 	for i in 0..BL.len { if i > 0 { o.push(','); } o.append(str("{\"k\":", BL[i].kind, ",\"st\":", BL[i].st, ",\"ask\":", if asks(i) { 1 } else { 0 }, ",\"tool\":")); jq(o, BL[i].tool); o.append(",\"who\":"); jq(o, BL[i].who); o.append(",\"res\":"); jq(o, cut_utf8(BL[i].res, 200)); o.append(",\"text\":"); jq(o, cut_utf8(BL[i].text, 277)); o.push('}'); } o.append("]}\n"); write_file(path, o);
 }
 fn key_ev(s const byte[:]) {
@@ -1595,7 +1751,7 @@ fn play(script const byte[:], rt gfx::Texture) int {
 		else if k == "c" || k == "m" || k == "cc" || k == "ccc" { let p = split(v, ','); MX = num_of(p[0]) as f32; MY = num_of(p[1]) as f32; draw(rt); if k != "m" { MPRESS = true; MDOWN = true; MCLK = k.len; draw(rt); clear_input(); MREL = true; MDOWN = false; draw(rt); } }
 		else if k == "d" { let p = split(v, ','); MX = num_of(p[0]) as f32; MY = num_of(p[1]) as f32; draw(rt); MPRESS = true; MDOWN = true; MCLK = 1; draw(rt); clear_input(); MX = num_of(p[2]) as f32; MY = num_of(p[3]) as f32; draw(rt); MREL = true; MDOWN = false; draw(rt); }
 		else if k == "wh" { WHL = if v[0] == '-' { 0.0 - num_of(v[1..]) as f32 } else { num_of(v) as f32 }; draw(rt); } else if k == "w" { let t0 = clock(); while clock() - t0 < num_of(v) as real / 1000.0 { polls(); draw(rt); clear_input(); sleep_ms(14); } }
-		else if k == "r" { let t0 = clock(); while clock() - t0 < num_of(v) as real && (RUNNING || HELPING || busy(2) || busy(3) || busy(4) || busy(6) || busy(8) || busy(9) || hub::HF_ON || hub::DL_ON || hub::TR_ON || EP_ON && EP_ST == 0) { polls(); draw(rt); clear_input(); sleep_ms(14); } polls(); if RUNNING { print("assert fail: still running"); bad++; } } else if k == "z" { ZOOM = num_of(v); }
+		else if k == "r" { let t0 = clock(); while clock() - t0 < num_of(v) as real && (RUNNING || HELPING || busy(2) || busy(3) || busy(4) || busy(6) || busy(8) || busy(9) || busy(10) || hub::HF_ON || hub::DL_ON || hub::TR_ON || EP_ON && EP_ST == 0) { polls(); draw(rt); clear_input(); sleep_ms(14); } polls(); if RUNNING { print("assert fail: still running"); bad++; } } else if k == "z" { ZOOM = num_of(v); }
 		else if k == "s" { clear_input(); draw(rt); draw(rt); draw(rt); let _p = gfx::save_png(rt, v); bad += audit(v); } else if k == "j" { state(v); } else if k == "a" { act(v); draw(rt); }
 		clear_input(); draw(rt);
 	}
@@ -1620,7 +1776,7 @@ fn main() {
 	gfx::text_input(true); var blink = -1; var lw = 0; var lh = 0;
 	while gfx::frame() {
 		polls(); gather(); rescale(gfx::display_scale()); let ss = gfx::screen_size(); if ss.x as int != lw || ss.y as int != lh { lw = ss.x as int; lh = ss.y as int; DIRTY = 3; } WF = lw as f32 / ZS; HF = lh as f32 / ZS; W = WF as int; H = HF as int;
-		let b = (NOW * 1.9) as int; if b != blink && gfx::focused() { blink = b; DIRTY = max(DIRTY, 1); } if RUNNING || HELPING || EP_ON || hub::HF_ON || hub::DL_ON || hub::TR_ON || busy(2) || busy(3) || busy(4) || busy(7) || busy(8) || busy(9) || MDOWN || (TIPN.len > 0 && NOW - TIP_T < 0.7) || NOW - CPT < 1.7 || NOW - TOAST_T < 5.4 { DIRTY = max(DIRTY, 1); }
+		let b = (NOW * 1.9) as int; if b != blink && gfx::focused() { blink = b; DIRTY = max(DIRTY, 1); } if RUNNING || HELPING || EP_ON || hub::HF_ON || hub::DL_ON || hub::TR_ON || busy(2) || busy(3) || busy(4) || busy(7) || busy(8) || busy(9) || busy(10) || MDOWN || (TIPN.len > 0 && NOW - TIP_T < 0.7) || NOW - CPT < 1.7 || NOW - TOAST_T < 5.4 { DIRTY = max(DIRTY, 1); }
 		if DIRTY > 0 { draw(gfx::screen()); sleep_ms(if RUNNING { 20 } else { 7 }); } else { sleep_ms(14); }
 	}
 	if RUNNING { stop_turn(); } if TSH_ON { c_kill(TSH.pid as i32, 15); } gfx::close();

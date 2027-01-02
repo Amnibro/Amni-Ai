@@ -1,0 +1,553 @@
+use std
+into braid.amni
+```amni
+import std;
+import os;
+import json;
+import net.http;
+import agentkit.sys;
+import agentkit.llm;
+import agentkit.plan;
+import agentkit.context;
+import amem.store;
+namespace braid;
+struct Seat {
+	id byte[>..] = [], name byte[>..] = [], family byte[>..] = [],
+	kind byte[>..] = [], target byte[>..] = [], note byte[>..] = [],
+	local bool = false, ready bool = false, installed bool = false
+}
+var SEATS Seat[>..] = [];
+var SCAN_T real = -99.0;
+fn b_shq(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; o.push('\'');
+	for c in s { o.append(if c == '\'' { "'\\''" } else { s[0..0] }); if c != '\'' { o.push(c); } }
+	o.push('\''); o
+}
+fn b_clean_ansi(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; var i = 0;
+	while i < s.len {
+		let v = s[i] as int;
+		if v == 27 {
+			i += 1;
+			if i < s.len && s[i] == '[' {
+				i += 1;
+				while i < s.len { let p = s[i] as int; if p >= 0x40 && p <= 0x7e { break; } i += 1; }
+				i += 1;
+			} else { i += 1; }
+			continue;
+		}
+		if v != 13 { o.push(s[i]); }
+		i += 1;
+	}
+	str(trim(o))
+}
+fn b_hex4(p int) byte[>..] {
+	let h = "0123456789ABCDEF";
+	var o byte[>..] = [];
+	o.push(h[(p >> 12) & 15]); o.push(h[(p >> 8) & 15]); o.push(h[(p >> 4) & 15]); o.push(h[p & 15]);
+	o
+}
+fn b_tcp_listen(raw const byte[:], port int) bool {
+	let hx = b_hex4(port);
+	contains(raw, str("0100007F:", hx, " 00000000:0000 0A")) || contains(raw, str("00000000:", hx, " 00000000:0000 0A"))
+}
+fn b_which(bin const byte[:]) byte[>..] {
+	var penv byte[>..] = []; env("PATH", penv);
+	var dirs byte[>..][>..] = [];
+	for d in split(penv, ':') { if d.len > 0 { dirs.push(str(d)); } }
+	for extra in split(".local/bin|.npm-global/bin|.bun/bin|.claude/local|.grok/bin", '|') { dirs.push(home_path(extra)); }
+	dirs.push(str("/usr/local/bin")); dirs.push(str("/usr/bin"));
+	for d in dirs {
+		let f = str(d, "/", bin);
+		if file_exists(f) && !is_dir(f) { return f; }
+	}
+	str("")
+}
+fn b_nonempty(p const byte[:]) bool {
+	var raw byte[>..] = [];
+	read_file_range(p, 0, 128, raw) && trim(raw).len > 2
+}
+fn b_cli_authed(id const byte[:]) bool {
+	if id == "claude" { return getenv_or("ANTHROPIC_API_KEY", "").len > 0 || b_nonempty(home_path(".claude/.credentials.json")) || b_nonempty(home_path(".claude.json")); }
+	if id == "codex" { return getenv_or("OPENAI_API_KEY", "").len > 0 || b_nonempty(home_path(".codex/auth.json")); }
+	if id == "gemini" { return getenv_or("GEMINI_API_KEY", "").len > 0 || b_nonempty(home_path(".gemini/oauth_creds.json")) || b_nonempty(home_path(".gemini/jetski-standalone-oauth-token")); }
+	if id == "grok" { return getenv_or("XAI_API_KEY", "").len > 0 || b_nonempty(home_path(".grok/auth.json")); }
+	if id == "opencode" { return b_nonempty(home_path(".local/share/opencode/auth.json")) || is_dir(home_path(".config/opencode")); }
+	false
+}
+fn scan_seats(hub_title const byte[:] = "", force bool = false) {
+	if !force && SEATS.len > 0 && clock() - SCAN_T < 7.0 { return; }
+	SCAN_T = clock();
+	SEATS.clear();
+	var tcp byte[>..] = []; read_file("/proc/net/tcp", tcp);
+	let sp_on = b_tcp_listen(tcp, 8807) || file_exists(home_path("ai/models/adam-candidates/Spark-X2.6-4B-atex-mipmap-Q8_0.gguf"));
+	SEATS.push(Seat{ id: str("spark"), name: str("Spark 4B Vulkan"), family: str("spark"), kind: str("helium"), target: str("http://127.0.0.1:8807/v1/chat/completions"), note: str(if b_tcp_listen(tcp, 8807) { "Local Vulkan · socket ready (4 GB)" } else { "Local Vulkan · 4 GB VRAM" }), local: true, ready: sp_on, installed: sp_on });
+	let bn_on = b_tcp_listen(tcp, 8797);
+	SEATS.push(Seat{ id: str("bonsai"), name: str("Bonsai 27B"), family: str("bonsai"), kind: str("helium"), target: str("http://127.0.0.1:8797/v1/chat/completions"), note: str(if bn_on { "Local Vulkan · socket ready (9 GB)" } else { "Local Vulkan · offline" }), local: true, ready: bn_on, installed: bn_on });
+	let mu_on = b_tcp_listen(tcp, 8826);
+	SEATS.push(Seat{ id: str("muse"), name: str("Muse 30B"), family: str("muse"), kind: str("helium"), target: str("http://127.0.0.1:8826/v1/chat/completions"), note: str(if mu_on { "Local Vulkan · socket ready (30B)" } else { "Local Vulkan · offline" }), local: true, ready: mu_on, installed: mu_on });
+	let hb_on = b_tcp_listen(tcp, 8817);
+	if hb_on {
+		let hnm = if hub_title.len > 0 { str(hub_title) } else { str("DeepSeek / Hub :8817") };
+		SEATS.push(Seat{ id: str("hub"), name: copy(hnm), family: str("hub"), kind: str("helium"), target: str("http://127.0.0.1:8817/v1/chat/completions"), note: str("Local Vulkan · :8817"), local: true, ready: true, installed: true });
+	}
+	let ol_on = b_tcp_listen(tcp, 11434);
+	if ol_on {
+		SEATS.push(Seat{ id: str("ollama"), name: str("Ollama"), family: str("ollama"), kind: str("ollama"), target: str("http://127.0.0.1:11434/v1/chat/completions"), note: str("Local Ollama server · :11434"), local: true, ready: true, installed: true });
+	}
+	for row in split("codex|Codex|openai|codex;grok|Grok|xai|grok;gemini|Gemini|google|agy;claude|Claude|anthropic|claude;opencode|OpenCode|opencode|opencode", ';') {
+		let p = split(row, '|');
+		var exe = b_which(p[3]);
+		if p[0] == "gemini" && exe.len == 0 { exe = b_which("gemini"); }
+		let inst = exe.len > 0;
+		let auth = inst && b_cli_authed(p[0]);
+		SEATS.push(Seat{
+			id: str(p[0]), name: str(p[1]), family: str(p[2]), kind: str("cli"), target: copy(exe),
+			note: str(if auth { "Signed-in CLI subscription · 0 extra cost" } else if inst { "CLI installed · sign in to enable" } else { "CLI not installed" }),
+			local: false, ready: auth, installed: inst
+		});
+	}
+}
+fn seat_by_id(id const byte[:], out Seat&) bool {
+	if SEATS.len == 0 { scan_seats(); }
+	let lid = lc(trim(id));
+	let norm = if lid == "chatgpt" || lid == "openai" { str("codex") } else if lid == "glimmer" { str("muse") } else if lid == "adam" { str("spark") } else { copy(lid) };
+	for s in SEATS { if s.id == norm { out = copy(s); return true; } }
+	false
+}
+fn primary_family(url const byte[:]) byte[>..] {
+	if contains(url, ":8807") { return str("spark"); }
+	if contains(url, ":8797") { return str("bonsai"); }
+	if contains(url, ":8826") { return str("muse"); }
+	if contains(url, ":8817") { return str("hub"); }
+	if contains(url, ":11434") { return str("ollama"); }
+	if contains(url, "anthropic") { return str("anthropic"); }
+	if contains(url, "openai") { return str("openai"); }
+	if contains(url, "googleapis") { return str("google"); }
+	if contains(url, "x.ai") { return str("xai"); }
+	str("primary")
+}
+fn primary_label(url const byte[:]) byte[>..] {
+	let f = primary_family(url);
+	var s = Seat{};
+	if seat_by_id(f, s) { copy(s.name) } else { str("Adam") }
+}
+fn is_seat_token(tok const byte[:], id_out byte[>..]&) bool {
+	id_out.clear();
+	if tok.len < 2 || tok[0] != '@' { return false; }
+	var end = tok.len;
+	while end > 1 && (tok[end - 1] == ',' || tok[end - 1] == '.' || tok[end - 1] == ':' || tok[end - 1] == ';' || tok[end - 1] == '?' || tok[end - 1] == '!') { end -= 1; }
+	let raw = lc(tok[1..end]);
+	if raw == "local" || raw == "council" || raw == "braid" || raw == "squad" { id_out = copy(raw); return true; }
+	var s = Seat{};
+	if seat_by_id(raw, s) && s.ready { id_out = copy(s.id); return true; }
+	false
+}
+fn extract_mentions(user const byte[:], ids byte[>..][>..]&, cleaned byte[>..]&) {
+	ids.clear(); cleaned.clear();
+	if SEATS.len == 0 { scan_seats(); }
+	var keep byte[>..] = [];
+	var i = 0;
+	while i < user.len {
+		if user[i] == '@' && (i == 0 || user[i - 1] == ' ' || user[i - 1] == '\n' || user[i - 1] == '\t') {
+			var j = i;
+			while j < user.len && user[j] != ' ' && user[j] != '\n' && user[j] != '\t' { j += 1; }
+			var sid byte[>..] = [];
+			if is_seat_token(user[i..j], sid) {
+				var dup = false;
+				for x in ids { if x == sid { dup = true; } }
+				if !dup { ids.push(copy(sid)); }
+				i = j;
+				while i < user.len && user[i] == ' ' && (keep.len == 0 || keep[keep.len - 1] == ' ' || keep[keep.len - 1] == '\n') { i += 1; }
+				continue;
+			}
+		}
+		keep.push(user[i]);
+		i += 1;
+	}
+	let tr = trim(keep);
+	cleaned.append(if tr.len > 0 { tr } else { user });
+}
+fn push_unique_seat(s Seat&, pfam const byte[:], out Seat[>..]&) {
+	if !s.ready || s.family == pfam { return; }
+	for x in out { if x.id == s.id || x.family == s.family { return; } }
+	out.push(copy(s));
+}
+fn pick_peers(primary_url const byte[:], spec const byte[:], mentions byte[>..][>..]&, out Seat[>..]&) {
+	out.clear();
+	if SEATS.len == 0 { scan_seats(); }
+	let pf = primary_family(primary_url);
+	var want_local = lc(trim(spec)) == "local";
+	var want_council = lc(trim(spec)) == "council";
+	var want_auto = lc(trim(spec)) == "auto" || lc(trim(spec)) == "on" || lc(trim(spec)) == "1";
+	for m in mentions {
+		if m == "local" { want_local = true; }
+		else if m == "council" { want_council = true; }
+		else if m == "braid" || m == "squad" { want_auto = true; }
+		else { var ms = Seat{}; if seat_by_id(m, ms) { push_unique_seat(ms, pf, out); } }
+	}
+	let sp = lc(trim(spec));
+	if sp.len > 0 && sp != "off" && sp != "0" && sp != "auto" && sp != "on" && sp != "1" && sp != "local" && sp != "council" {
+		for part in split(sp, ',') {
+			var ps = Seat{};
+			if seat_by_id(part, ps) { push_unique_seat(ps, pf, out); }
+		}
+	}
+	if want_local {
+		for id in split("bonsai|muse|spark|hub|ollama", '|') {
+			var ls = Seat{};
+			if seat_by_id(id, ls) && ls.local { push_unique_seat(ls, pf, out); if !want_council && out.len >= 1 { break; } if out.len >= 2 { break; } }
+		}
+	}
+	if want_council {
+		for id in split("codex|grok|gemini|bonsai|claude|muse|spark|opencode", '|') {
+			var cs = Seat{};
+			if seat_by_id(id, cs) { push_unique_seat(cs, pf, out); if out.len >= 2 { break; } }
+		}
+	} else if want_auto && out.len == 0 {
+		let pref = if getenv_or("AMNI_BRAID_PREFER", "") == "local" { "bonsai|muse|spark|codex|grok|gemini|claude|opencode" } else { "codex|grok|gemini|bonsai|claude|muse|spark|opencode" };
+		for id in split(pref, '|') {
+			var as0 = Seat{};
+			if seat_by_id(id, as0) { push_unique_seat(as0, pf, out); if out.len >= 1 { break; } }
+		}
+	}
+}
+fn chip_label(spec const byte[:], primary_url const byte[:]) byte[>..] {
+	let sp = lc(trim(spec));
+	if sp.len == 0 || sp == "off" || sp == "0" { return str("Braid"); }
+	if sp == "council" { return str("Braid · 3 Seats"); }
+	if sp == "local" {
+		var peers Seat[>..] = []; var empty byte[>..][>..] = [];
+		pick_peers(primary_url, "local", empty, peers);
+		return if peers.len > 0 { str("Braid + ", peers[0].name) } else { str("Braid · Local") };
+	}
+	if sp == "auto" || sp == "on" || sp == "1" {
+		var peers Seat[>..] = []; var empty byte[>..][>..] = [];
+		pick_peers(primary_url, "auto", empty, peers);
+		return if peers.len > 0 { str("Braid + ", peers[0].name) } else { str("Braid · Auto") };
+	}
+	var s = Seat{};
+	if seat_by_id(sp, s) { return str("Braid + ", s.name); }
+	str("Braid · ", spec)
+}
+fn mem_dir() byte[>..] {
+	let d = getenv_or("AMNI_AMEM_DIR", home_path(".local/share/ami-atex/amem"));
+	make_dirs(d);
+	let pol = str(d, "/policy.tsv");
+	if !file_exists(pol) { write_file_atomic(pol, "owner\ttrusted\nlocal\tobserved\nagent\tobserved\n"); }
+	d
+}
+fn record_mistake(cwd const byte[:], seat_name const byte[:], task const byte[:], cell const byte[:]) byte[>..] {
+	let clean_c = str(trim(b_clean_ansi(cell)));
+	if clean_c.len < 7 { return str(""); }
+	var slug byte[>..] = [];
+	for c in lc(task) {
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { slug.push(c); }
+		else if slug.len > 0 && slug[slug.len - 1] != '_' { slug.push('_'); }
+		if slug.len >= 32 { break; }
+	}
+	while slug.len > 0 && slug[slug.len - 1] == '_' { let _p = slug.pop(); }
+	if slug.len == 0 { slug = str("general"); }
+	let key = str("braid_mistake:", slug, "_", now_s() % 10000);
+	let val = str("[caught by ", seat_name, "] ", cut_utf8(clean_c, 420));
+	let f = store::put(mem_dir(), key, val, "agent:braid");
+	let ax = b_which("atex");
+	if ax.len > 0 && cwd.len > 1 && is_dir(str(cwd, "/.atex")) {
+		run_command(str(b_shq(ax), " remember ", b_shq(key), " ", b_shq(val), " --atex-dir ", b_shq(str(cwd, "/.atex")), " >/dev/null 2>&1"));
+	}
+	str("#", f.id, " ", key, ": ", val)
+}
+fn mistake_context(query const byte[:]) byte[>..] {
+	let fs = store::load(mem_dir());
+	if fs.len == 0 { return str(""); }
+	let ql = lc(query);
+	var words byte[>..][>..] = [];
+	var cur byte[>..] = [];
+	for i in 0..ql.len + 1 {
+		let c = if i < ql.len { ql[i] } else { ' ' };
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' { cur.push(c); }
+		else {
+			if cur.len >= 3 && cur != "the" && cur != "and" && cur != "for" && cur != "with" && cur != "this" && cur != "that" { words.push(copy(cur)); }
+			cur.clear();
+		}
+	}
+	var hits byte[>..] = [];
+	var count = 0;
+	var idx = fs.len;
+	while idx > 0 && count < 7 {
+		idx -= 1;
+		if fs[idx].state != "live" || !starts_with(fs[idx].key, "braid_mistake:") { continue; }
+		let row = lc(str(fs[idx].key, " ", fs[idx].val));
+		var hit = words.len == 0;
+		for w in words { if contains(row, w) { hit = true; break; } }
+		if hit || count < 2 {
+			hits.append(str("- ", fs[idx].val, "\n"));
+			count += 1;
+		}
+	}
+	if hits.len == 0 { str("") } else { str("\n\nShared Braid Mistake Memory (do NOT repeat these earlier bugs):\n", hits) }
+}
+fn b_seat_script(s Seat&, dir const byte[:], idx int, sys const byte[:], prompt const byte[:]) byte[>..] {
+	let p_sys = str(dir, "/s", idx, ".sys");
+	let p_inp = str(dir, "/s", idx, ".inp");
+	let p_mix = str(dir, "/s", idx, ".mix");
+	let p_jsn = str(dir, "/s", idx, ".json");
+	let p_raw = str(dir, "/s", idx, ".raw");
+	let p_out = str(dir, "/s", idx, ".out");
+	let p_err = str(dir, "/s", idx, ".err");
+	write_file(p_sys, sys);
+	write_file(p_inp, prompt);
+	write_file(p_mix, str(sys, "\n\n---\n\n", prompt));
+	if s.kind == "helium" || s.kind == "ollama" {
+		var body byte[>..] = [];
+		body.append("{\"messages\":[{\"role\":\"system\",\"content\":"); jq(body, sys);
+		body.append("},{\"role\":\"user\",\"content\":"); jq(body, prompt);
+		body.append("}],\"temperature\":0.2,\"max_tokens\":1400,\"chat_template_kwargs\":{\"enable_thinking\":false}}");
+		write_file(p_jsn, body);
+		return str("curl -fsS --max-time 115 -H 'Content-Type: application/json' -d @", b_shq(p_jsn), " ", b_shq(s.target), " > ", b_shq(p_raw), " 2>", b_shq(p_err));
+	}
+	let qbin = b_shq(s.target);
+	if s.id == "claude" {
+		return str("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 NO_COLOR=1 timeout 115 ", qbin, " -p --output-format text --tools '' --strict-mcp-config --no-session-persistence --system-prompt-file ", b_shq(p_sys), " < ", b_shq(p_inp), " > ", b_shq(p_out), " 2>", b_shq(p_err));
+	}
+	if s.id == "codex" {
+		return str("NO_COLOR=1 timeout 115 ", qbin, " exec --ignore-user-config --ignore-rules --skip-git-repo-check --ephemeral -s read-only --color never -o ", b_shq(p_out), " - < ", b_shq(p_mix), " >/dev/null 2>", b_shq(p_err));
+	}
+	if s.id == "gemini" {
+		if ends_with(s.target, "/agy") {
+			let aset = "{\"artifactReviewPolicy\":\"always-proceed\",\"permissions\":{\"deny\":[\"read_file(*)\",\"command(*)\",\"write_file(*)\",\"read_url(*)\",\"execute_url(*)\",\"download_url(*)\",\"mcp(*)\"]}}";
+			return str("NO_COLOR=1 timeout 115 ", qbin, " --output-format text --disable-slash-commands --settings ", b_shq(aset), " --print=\"$(cat ", b_shq(p_mix), ")\" </dev/null > ", b_shq(p_out), " 2>", b_shq(p_err));
+		}
+		return str("NO_COLOR=1 timeout 115 ", qbin, " -p '' -o text -e none --approval-mode plan --skip-trust < ", b_shq(p_mix), " > ", b_shq(p_out), " 2>", b_shq(p_err));
+	}
+	if s.id == "grok" {
+		return str("NO_COLOR=1 timeout 115 ", qbin, " -p --output-format plain --disable-web-search --no-memory --no-subagents --permission-mode dontAsk --system-prompt-file ", b_shq(p_sys), " < ", b_shq(p_inp), " > ", b_shq(p_out), " 2>", b_shq(p_err));
+	}
+	if s.id == "opencode" {
+		return str("NO_COLOR=1 timeout 115 ", qbin, " run \"$(cat ", b_shq(p_mix), ")\" </dev/null > ", b_shq(p_out), " 2>", b_shq(p_err));
+	}
+	str("echo 'unsupported seat' > ", b_shq(p_err), "; exit 1")
+}
+fn b_scrub_reply(s const byte[:]) byte[>..] {
+	let raw = b_clean_ansi(s);
+	var o byte[>..] = [];
+	for ln in split(raw, '\n') {
+		let t = trim(ln);
+		if starts_with(t, "Hooks loaded with ") && contains(t, "See /hooks") { continue; }
+		if o.len > 0 { o.push('\n'); }
+		o.append(ln);
+	}
+	str(trim(o))
+}
+fn b_quota_blocked(s const byte[:]) bool {
+	let l = lc(s);
+	if s.len < 700 && (contains(l, "hit your weekly limit") || contains(l, "out of usage credits") || contains(l, "credits balance is too low") || contains(l, "resource_exhausted") || contains(l, "agy_error:") || contains(l, "ineligibletiererror") || contains(l, "no longer supported for gemini")) { return true; }
+	false
+}
+fn b_tail_utf8(s const byte[:], lim int) byte[>..] {
+	if s.len <= lim { return str(s); }
+	var k = s.len - lim;
+	while k < s.len && (s[k] & 0xC0) == 0x80 { k += 1; }
+	str(s[k..])
+}
+fn b_read_seat_result(s Seat&, dir const byte[:], idx int) byte[>..] {
+	if s.kind == "helium" || s.kind == "ollama" {
+		var raw byte[>..] = [];
+		if read_file(str(dir, "/s", idx, ".raw"), raw) && raw.len > 0 {
+			var d = json::Doc{}; let r, e = json::parse(raw, d);
+			if e.len == 0 {
+				let m = json::member(d, json::element(d, json::member(d, r, "choices"), 0), "message");
+				let ct = jstr(d, json::member(d, m, "content"));
+				let rt = jstr(d, json::member(d, m, "reasoning_content"));
+				let txt = b_scrub_reply(if ct.len > 0 { ct } else { rt });
+				if txt.len > 0 { return txt; }
+			}
+		}
+	} else {
+		var out byte[>..] = [];
+		if read_file(str(dir, "/s", idx, ".out"), out) {
+			let txt = b_scrub_reply(out);
+			if txt.len > 0 {
+				if b_quota_blocked(txt) { return str("[", s.name, " limit: ", txt, "]"); }
+				return txt;
+			}
+		}
+	}
+	var err byte[>..] = []; read_file(str(dir, "/s", idx, ".err"), err);
+	let clean_e = b_scrub_reply(err);
+	let ce = b_tail_utf8(clean_e, 320);
+	str("[", s.name, " did not return an answer", if ce.len > 0 { str(": ", ce) } else { str("") }, "]")
+}
+fn ask_parallel(seats Seat[>..]&, sys const byte[:], prompt const byte[:], cwd const byte[:], takes byte[>..][>..]&) bool {
+	takes.clear();
+	if seats.len == 0 { return false; }
+	let dir = str(ctx_root(), "/.braid-", time_ns());
+	make_dirs(dir);
+	run_command(str("chmod 700 ", b_shq(dir)));
+	var sh byte[>..] = [];
+	if cwd.len > 0 && is_dir(cwd) { sh.append(str("cd ", b_shq(cwd), " 2>/dev/null; ")); }
+	for i in 0..seats.len {
+		sh.append("( ");
+		sh.append(b_seat_script(seats[i], dir, i, sys, prompt));
+		sh.append(" ) & ");
+	}
+	sh.append("wait");
+	run_command(sh);
+	var any_ok = false;
+	for i in 0..seats.len {
+		let r = b_read_seat_result(seats[i], dir, i);
+		if !starts_with(r, "[") { any_ok = true; }
+		takes.push(copy(r));
+	}
+	run_command(str("rm -rf ", b_shq(dir)));
+	any_ok
+}
+fn ask_one(s Seat&, sys const byte[:], prompt const byte[:], cwd const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var ss Seat[>..] = []; ss.push(copy(s));
+	var takes byte[>..][>..] = [];
+	let ok = ask_parallel(ss, sys, prompt, cwd, takes);
+	if takes.len > 0 { out.append(takes[0]); }
+	ok && !starts_with(out, "[")
+}
+fn relay_chain(seats Seat[>..]&, sys const byte[:], user_goal const byte[:], seed_title const byte[:], seed_text const byte[:], cwd const byte[:], takes byte[>..][>..]&) bool {
+	takes.clear();
+	if seats.len == 0 { return false; }
+	var transcript byte[>..] = [];
+	transcript.append(str("Task:\n", user_goal));
+	if seed_text.len > 0 { transcript.append(str("\n\n", seed_title, ":\n", cut_utf8(seed_text, 7777))); }
+	var any_ok = false;
+	for i in 0..seats.len {
+		let p = str(transcript, "\n\nYou are Seat ", i + 2, " (", seats[i].name, ") in a sequential Braid One-at-a-Time relay. Read everything above carefully. Challenge weak assumptions, fix concrete gaps or bugs, and extend with sharp improvements. Be concise and direct.");
+		var ans byte[>..] = [];
+		if ask_one(seats[i], sys, p, cwd, ans) { any_ok = true; }
+		takes.push(copy(ans));
+		transcript.append(str("\n\nSeat ", i + 2, " (", seats[i].name, "):\n", cut_utf8(ans, 3777)));
+	}
+	any_ok
+}
+fn workspace_diff(cwd const byte[:], git_dir const byte[:] = "", snap_ref const byte[:] = "") byte[>..] {
+	let dir = str(ctx_root(), "/.bdiff-", time_ns());
+	make_dirs(dir);
+	let out_f = str(dir, "/diff.txt");
+	if git_dir.len > 0 && snap_ref.len > 0 {
+		let sp = find(snap_ref, " ", 0);
+		if sp > 0 {
+			let t0 = snap_ref[..sp]; let t1 = snap_ref[sp + 1..];
+			run_command(str("git --git-dir=", b_shq(git_dir), " -c core.quotePath=false --no-pager diff --no-renames --no-color -U3 ", b_shq(t0), " ", b_shq(t1), " 2>/dev/null | head -c 14000 > ", b_shq(out_f)));
+		}
+	}
+	var df byte[>..] = []; read_file(out_f, df);
+	if df.len == 0 && cwd.len > 0 && is_dir(cwd) {
+		run_command(str("cd ", b_shq(cwd), " 2>/dev/null && (git --no-pager diff --no-color HEAD -U3 2>/dev/null || git --no-pager diff --no-color -U3 2>/dev/null) | head -c 14000 > ", b_shq(out_f)));
+		read_file(out_f, df);
+	}
+	run_command(str("rm -rf ", b_shq(dir)));
+	df
+}
+fn parse_tag_line(text const byte[:], tag const byte[:]) byte[>..] {
+	let lt = lc(text);
+	let lk = lc(tag);
+	let q = find(lt, lk, 0);
+	if q < 0 { return str(""); }
+	var s = q + tag.len;
+	while s < text.len && (text[s] == ' ' || text[s] == '\t') { s += 1; }
+	var e = find(text, "\n", s);
+	if e < 0 { e = text.len; }
+	str(trim(text[s..e]))
+}
+fn parse_after_tag(text const byte[:], tag const byte[:]) byte[>..] {
+	let lt = lc(text);
+	let lk = lc(tag);
+	let q = find(lt, lk, 0);
+	if q < 0 { return str(trim(text)); }
+	str(trim(text[q + tag.len..]))
+}
+fn squad_attack(breaker Seat&, user_goal const byte[:], builder_draft const byte[:], diff_txt const byte[:], tool_summary const byte[:], cwd const byte[:], clean_ok bool&, fix_out byte[>..]&, cell_out byte[>..]&, raw_out byte[>..]&) bool {
+	clean_ok = true; fix_out.clear(); cell_out.clear(); raw_out.clear();
+	let sys = str("You are the Braid Squads Breaker (", breaker.name, "), an adversarial senior engineer reviewing another model's work. Use strictly plain technical English only. Hunt ONLY genuine bugs, broken logic, missed user requirements, security or resource leaks, or unverified claims. Never nitpick formatting or style. Start your reply with either:\nVERDICT: CLEAN\nor\nVERDICT: FLAW\nMISTAKE_CELL: <1-line symptom -> root cause -> rule so no model repeats this>\nFIX: <concise, surgical instructions to fix the flaw>", mistake_context(user_goal));
+	var body byte[>..] = [];
+	body.append(str("USER REQUEST:\n", cut_utf8(user_goal, 2777)));
+	if tool_summary.len > 0 { body.append(str("\n\nTOOLS & COMMANDS RUN BY BUILDER:\n", cut_utf8(tool_summary, 1777))); }
+	if diff_txt.len > 0 { body.append(str("\n\nREAL WORKSPACE GIT DIFF:\n", cut_utf8(diff_txt, 14000))); }
+	if builder_draft.len > 0 { body.append(str("\n\nBUILDER SUMMARY:\n", cut_utf8(builder_draft, 2777))); }
+	if !ask_one(breaker, sys, body, cwd, raw_out) { return false; }
+	let verdict = lc(parse_tag_line(raw_out, "VERDICT:"));
+	if contains(verdict, "flaw") || (verdict.len == 0 && find(lc(raw_out), "verdict: flaw", 0) >= 0) {
+		clean_ok = false;
+		cell_out = parse_tag_line(raw_out, "MISTAKE_CELL:");
+		fix_out = parse_after_tag(raw_out, "FIX:");
+		if cell_out.len == 0 { let flat_f = replace(fix_out, "\n", " "); cell_out = str(cut_utf8(flat_f, 240)); }
+	}
+	true
+}
+fn emit_note(cid const byte[:], state const byte[:], headline const byte[:], names byte[>..][>..]&, tabs byte[>..][>..]&, ms int, count int) {
+	if !safe_id(cid) || names.len == 0 { return; }
+	var who byte[>..] = [];
+	var sum byte[>..] = [];
+	for i in 0..names.len {
+		if i > 0 { who.push('|'); sum.push(0x1f as! byte); }
+		who.append(names[i]);
+		sum.append(if i < tabs.len { str(cut_utf8(tabs[i], 7777)) } else { str("") });
+	}
+	note_add(cid, "braid", str("{\"state\":", json_q(state), ",\"reason\":", json_q(headline), ",\"who\":", json_q(who), ",\"ms\":", ms, ",\"folded\":", count, ",\"summary\":", json_q(sum), "}"));
+}
+fn challenge_session(cid const byte[:], primary_url const byte[:], spec const byte[:], cwd const byte[:], git_dir const byte[:] = "", snap_ref const byte[:] = "", msg_idx int = -1, out byte[>..]&) bool {
+	out.clear();
+	if !safe_id(cid) { out.append("invalid session id"); return false; }
+	let t0 = clock();
+	var raw byte[>..] = [];
+	if !read_file(str(ctx_root(), "/", cid, ".jsonl"), raw) || raw.len == 0 { out.append("session transcript is empty"); return false; }
+	var last_u byte[>..] = [];
+	var last_a byte[>..] = [];
+	var seen_m = 0;
+	for ln in split(raw, '\n') {
+		if ln.len == 0 { continue; }
+		seen_m += 1;
+		if msg_idx > 0 && seen_m > msg_idx { break; }
+		var d = json::Doc{}; let r, e = json::parse(ln, d);
+		if e.len != 0 { continue; }
+		let role = jstr(d, json::member(d, r, "role"));
+		let ct = trim(jstr(d, json::member(d, r, "content")));
+		if role == "user" && ct.len > 0 && !starts_with(ct, "OBSERVATION (") && !starts_with(ct, "[") { last_u = str(ct); }
+		if role == "assistant" && ct.len > 0 && !contains(ct, "```tool_call") && find(ct, "<function=", 0) < 0 { last_a = str(ct); }
+	}
+	var peers Seat[>..] = []; var empty byte[>..][>..] = [];
+	let use_spec = if trim(spec).len == 0 || spec == "off" { str("auto") } else { str(spec) };
+	pick_peers(primary_url, use_spec, empty, peers);
+	if peers.len == 0 {
+		scan_seats("", true);
+		for s in SEATS { if s.ready { peers.push(copy(s)); break; } }
+	}
+	if peers.len == 0 { out.append("no ready Braid seat found"); return false; }
+	let diff_txt = workspace_diff(cwd, git_dir, snap_ref);
+	var clean_ok = true; var fix_txt byte[>..] = []; var cell_txt byte[>..] = []; var raw_rev byte[>..] = [];
+	var chosen = copy(peers[0]);
+	var ok = squad_attack(chosen, last_u, last_a, diff_txt, "", cwd, clean_ok, fix_txt, cell_txt, raw_rev);
+	if !ok && (use_spec == "auto" || use_spec == "on") {
+		let pf = primary_family(primary_url);
+		for fb_id in split("codex|grok|gemini|bonsai|muse|spark", '|') {
+			var fb = Seat{};
+			if seat_by_id(fb_id, fb) && fb.ready && fb.id != chosen.id && fb.family != pf {
+				chosen = copy(fb);
+				if squad_attack(chosen, last_u, last_a, diff_txt, "", cwd, clean_ok, fix_txt, cell_txt, raw_rev) { ok = true; break; }
+			}
+		}
+	}
+	if !ok { out.append(raw_rev); return false; }
+	var names byte[>..][>..] = []; var tabs byte[>..][>..] = [];
+	names.push(copy(chosen.name));
+	tabs.push(copy(raw_rev));
+	var saved byte[>..] = [];
+	if !clean_ok && cell_txt.len > 0 {
+		saved = record_mistake(cwd, chosen.name, last_u, cell_txt);
+		if saved.len > 0 { names.push(str("ATEX Memory")); tabs.push(str("Saved to shared Braid mistake memory:\n", saved, "\n\nSuggested fix:\n", fix_txt)); }
+	}
+	let ms = ((clock() - t0) * 1000.0) as int;
+	let st = if clean_ok { str("challenge|clean") } else { str("challenge|flaw") };
+	let head = if clean_ok { str(chosen.name, " challenged ", if diff_txt.len > 0 { "changes" } else { "answer" }, ": verified clean") } else { str(chosen.name, " caught an issue -> saved to ATEX") };
+	emit_note(cid, st, head, names, tabs, ms, if clean_ok { 0 } else { 1 });
+	out.append(raw_rev);
+	true
+}
+```

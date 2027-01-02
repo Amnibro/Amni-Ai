@@ -17,11 +17,12 @@ import agentkit.plan;
 import agentkit.kit_tools;
 import agentkit.know;
 import agentkit.research;
+import braid;
 import net.http;
 var TOOL_URL byte[>..] = [];
 var TOOL_CWD byte[>..] = [];
 struct Call { id byte[>..] = [], name byte[>..] = [], args byte[>..] = [] }
-fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read a skill SKILL.md.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill (waits for owner approval).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"spawn_subagents\",\"description\":\"Run independent subtasks in parallel in isolated agents.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"tasks\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run a shell command inside the active workspace (local, docker:<c>, ssh:<h>). Low-risk runs immediately; higher risk pauses for owner approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"}},\"required\":[\"command\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"context_read\",\"description\":\"Read spilled tool output by ref, line range, or query.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"exclude\":{\"type\":\"string\"}},\"required\":[\"ref\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_where\",\"description\":\"Fast O(1) AmniTex file and caller lookup across the workspace (supports 'callers NAME ...' with path). Use first to locate definitions and files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_search\",\"description\":\"Search the workspace AmniTex knowledge base for ranked code and doc excerpts with line numbers.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"exact\":{\"type\":\"boolean\"},\"page\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_recall\",\"description\":\"Recall an exact AmniTex entry or line range (a-b) or matching query lines without context bloat.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"}},\"required\":[\"key\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_remember\",\"description\":\"Persist a verified architectural fact or note into the workspace AmniTex knowledge base.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Search configured MCP tools by keywords.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call an MCP tool.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"propose_plan\",\"description\":\"Draft an implementation plan for owner approval before editing files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"risks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"steps\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"video_make\",\"description\":\"Generate a 2 to 5 second local GPU MP4 with sound or GIF.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"image\":{\"type\":\"string\"},\"mp4\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\"},\"hd\":{\"type\":\"boolean\"}},\"required\":[\"prompt\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_read\",\"description\":\"Read a file with line numbers (pass start_line and end_line for surgical reads).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_write\",\"description\":\"Atomically write a file inside the active workspace (edit .gold instead of generated .amni/.he when a .gold source exists).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_edit\",\"description\":\"Exact search-and-replace edit in a workspace file (edit .gold and run gold build when a .gold source exists).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"old_string\",\"new_string\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_search\",\"description\":\"Search a workspace directory or single file by keyword and optional extension (handles large >128 KiB .gold/.he/.amni files).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"ext\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"description\":\"Search the live web (DuckDuckGo Lite + Wikipedia).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"description\":\"Fetch a web URL with redirects and clean text extraction.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"browser_action\",\"description\":\"Drive headless Chrome via CDP (snapshot, eval:<js>, click:<sel>, type:<sel>=<txt>, shot:<path>).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"actions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"url\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_put\",\"description\":\"Save a persistent fact into trust-tiered amem memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}},\"required\":[\"key\",\"value\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_recall\",\"description\":\"Search live persistent amem memory facts.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_dream\",\"description\":\"Consolidate duplicate or stale facts in amem memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"dry_run\":{\"type\":\"boolean\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"process_manage\",\"description\":\"Manage long-running background shell jobs (list|start|poll|tail|kill).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"},\"lines\":{\"type\":\"integer\"}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"cron_manage\",\"description\":\"Manage scheduled jobs (list|add|enable|disable|remove|next).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"schedule\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"goal\":{\"type\":\"boolean\"}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"todo_list\",\"description\":\"Get or set the session task checklist.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"clarify\",\"description\":\"Ask the owner a concise clarifying question with optional choices.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"options\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"question\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"vision_analyze\",\"description\":\"Analyze an image file on disk using multimodal vision.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"knowledge\",\"description\":\"Lasting notes about people, projects and systems.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"add\",\"get\",\"search\",\"list\"]},\"entity\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"}},\"required\":[\"op\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"research\",\"description\":\"Answer a question from several URLs or files, with citations.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"sources\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"question\",\"sources\"]}}}]" }
+fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read a skill SKILL.md.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill (waits for owner approval).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"spawn_subagents\",\"description\":\"Run independent subtasks in parallel in isolated agents.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"tasks\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run a shell command inside the active workspace (local, docker:<c>, ssh:<h>). Low-risk runs immediately; higher risk pauses for owner approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"}},\"required\":[\"command\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"context_read\",\"description\":\"Read spilled tool output by ref, line range, or query.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"exclude\":{\"type\":\"string\"}},\"required\":[\"ref\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_where\",\"description\":\"Fast O(1) AmniTex file and caller lookup across the workspace (supports 'callers NAME ...' with path). Use first to locate definitions and files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_search\",\"description\":\"Search the workspace AmniTex knowledge base for ranked code and doc excerpts with line numbers.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"exact\":{\"type\":\"boolean\"},\"page\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_recall\",\"description\":\"Recall an exact AmniTex entry or line range (a-b) or matching query lines without context bloat.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"}},\"required\":[\"key\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_remember\",\"description\":\"Persist a verified architectural fact or note into the workspace AmniTex knowledge base.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Search configured MCP tools by keywords.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call an MCP tool.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"propose_plan\",\"description\":\"Draft an implementation plan for owner approval before editing files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"risks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"steps\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"video_make\",\"description\":\"Generate a 2 to 5 second local GPU MP4 with sound or GIF.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"image\":{\"type\":\"string\"},\"mp4\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\"},\"hd\":{\"type\":\"boolean\"}},\"required\":[\"prompt\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_read\",\"description\":\"Read a file with line numbers (pass start_line and end_line for surgical reads).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_write\",\"description\":\"Atomically write a file inside the active workspace (edit .gold instead of generated .amni/.he when a .gold source exists).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_edit\",\"description\":\"Exact search-and-replace edit in a workspace file (edit .gold and run gold build when a .gold source exists).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"old_string\",\"new_string\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_search\",\"description\":\"Search a workspace directory or single file by keyword and optional extension (handles large >128 KiB .gold/.he/.amni files).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"ext\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"description\":\"Search the live web (DuckDuckGo Lite + Wikipedia).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"description\":\"Fetch a web URL with redirects and clean text extraction.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"browser_action\",\"description\":\"Drive headless Chrome via CDP (snapshot, eval:<js>, click:<sel>, type:<sel>=<txt>, shot:<path>).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"actions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"url\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_put\",\"description\":\"Save a persistent fact into trust-tiered amem memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}},\"required\":[\"key\",\"value\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_recall\",\"description\":\"Search live persistent amem memory facts.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_dream\",\"description\":\"Consolidate duplicate or stale facts in amem memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"dry_run\":{\"type\":\"boolean\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"process_manage\",\"description\":\"Manage long-running background shell jobs (list|start|poll|tail|kill).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"},\"lines\":{\"type\":\"integer\"}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"cron_manage\",\"description\":\"Manage scheduled jobs (list|add|enable|disable|remove|next).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"schedule\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"goal\":{\"type\":\"boolean\"}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"todo_list\",\"description\":\"Get or set the session task checklist.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"clarify\",\"description\":\"Ask the owner a concise clarifying question with optional choices.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"options\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"question\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"vision_analyze\",\"description\":\"Analyze an image file on disk using multimodal vision.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"knowledge\",\"description\":\"Lasting notes about people, projects and systems.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"add\",\"get\",\"search\",\"list\"]},\"entity\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"}},\"required\":[\"op\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"research\",\"description\":\"Answer a question from several URLs or files, with citations.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"sources\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"question\",\"sources\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"braid_consult\",\"description\":\"Consult one or more distinct Braid AI seats (parallel blind takes or sequential One-at-a-Time review).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"seat\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"parallel\",\"relay\"]}},\"required\":[\"prompt\"]}}}]" }
 fn tool_spec(ms Mcp[>..]&) byte[>..] {
 	let b = builtin_tools(); var o byte[>..] = []; o.append(b[..b.len - 1]);
 	for i in 0..ms.len {
@@ -118,6 +119,17 @@ fn tool_dispatch(ms Mcp[>..]&, name const byte[:], args const byte[:], out byte[
 	if name == "cron_manage" { let gl, glok = json::as_bool(d, json::member(d, r, "goal")); return kt_cron_manage(arg_s(d, r, "action"), arg_s(d, r, "schedule"), arg_s(d, r, "prompt"), arg_s(d, r, "id"), arg_s(d, r, "label"), glok && gl, out); }
 	if name == "todo_list" { let it = json::member(d, r, "items"); let it_j = if it >= 0 { jtext(d, it) } else { str("") }; return kt_todo(PLAN_CID[..], arg_s(d, r, "action"), it_j[..], out); }
 	if name == "clarify" { let opts = json::member(d, r, "options"); let op_s = if opts >= 0 { str(" Options: ", jtext(d, opts)) } else { str("") }; out.append(str("CLARIFY: ", arg_s(d, r, "question"), op_s[..])); return true; }
+	if name == "braid_consult" {
+		let bspec = if arg_s(d, r, "seat").len > 0 { str(arg_s(d, r, "seat")) } else { str("auto") };
+		var bmen byte[>..][>..] = []; var peers braid::Seat[>..] = [];
+		braid::pick_peers(TOOL_URL, bspec, bmen, peers);
+		if peers.len == 0 { out.append("no secondary Braid seat is ready"); return false; }
+		var takes byte[>..][>..] = [];
+		let bmode = arg_s(d, r, "mode");
+		let bok = if bmode == "relay" { braid::relay_chain(peers, "You are a concise technical Braid seat.", arg_s(d, r, "prompt"), "", "", TOOL_CWD, takes) } else { braid::ask_parallel(peers, "You are a concise technical Braid seat.", arg_s(d, r, "prompt"), TOOL_CWD, takes) };
+		for bi in 0..peers.len { if bi > 0 { out.append("\n\n---\n\n"); } out.append(str("[", peers[bi].name, "]\n", if bi < takes.len { takes[bi] } else { str("") })); }
+		return bok;
+	}
 	if name == "vision_analyze" { let v_u = if TOOL_URL.len > 0 { copy(TOOL_URL) } else { llm_url() }; return kt_vision(v_u[..], TOOL_CWD[..], arg_s(d, r, "path"), arg_s(d, r, "prompt"), out); }
 	if name == "mcp_search" { mcp_search(ms, arg_s(d, r, "query"), 7, out); return true; }
 	if name == "knowledge" { let op = arg_s(d, r, "op"); if op == "add" { kn_add(arg_s(d, r, "entity"), "agent", arg_s(d, r, "note")); out.append("recorded"); return true; } if op == "get" { kn_get(arg_s(d, r, "entity"), out); if out.len == 0 { out.append("no notes for that entity"); } return true; } if op == "search" { kn_search(arg_s(d, r, "query"), out); if out.len == 0 { out.append("no matches"); } return true; } if op == "list" { kn_list(out); if out.len == 0 { out.append("no entities yet"); } return true; } out.append("unknown knowledge op"); return false; }
@@ -369,13 +381,20 @@ fn skill_hint(user const byte[:]) byte[>..] { var m byte[>..] = []; skill_match(
 fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>..]&, max_steps int, cid const byte[:], trace byte[>..]&, out byte[>..]&) bool {
 	var b = Budget{ steps: max_steps, tokens: env_int("AMNI_TOOL_TOKENS", 0), secs: env_int("AMNI_TOOL_SECONDS", 0), t0: time_ns() };
 	out.clear();
-	BRAIN = str("large"); let br = getenv_or("AMNI_BRAIN", BRAIN_DEF); let mk = if br == "mini" { 4 } else if br == "auto" { mini_fit(user) } else { 0 };
+	BRAIN = str("large");
+	var b_mentions byte[>..][>..] = []; var b_clean byte[>..] = [];
+	braid::extract_mentions(user, b_mentions, b_clean);
+	var b_peers braid::Seat[>..] = [];
+	let b_skip = starts_with(user, "[approved") || starts_with(user, "[denied") || starts_with(user, "[the owner");
+	if !b_skip { braid::pick_peers(url, getenv_or("AMNI_BRAID", "off"), b_mentions, b_peers); }
+	let br = getenv_or("AMNI_BRAIN", BRAIN_DEF); let mk = if b_peers.len > 0 { 0 } else if br == "mini" { 4 } else if br == "auto" { mini_fit(user) } else { 0 };
 	if mk > 0 && cid.len > 0 { let t0 = clock(); var mo byte[>..] = []; if mini_ask(user, mo, mk) { BRAIN = str("mini"); var mc = Ctx{}; if !ctx_open(cid, "", mc) { out.append("bad context id"); return false; } ctx_add(mc, msg("user", user)); ctx_add(mc, msg("assistant", mo)); trace.append(str("adam mini answered in ", ((clock() - t0) * 1000.0) as int, " ms\n")); out.append(mo); return true; } if br == "mini" { trace.append("adam mini had no answer, so glimmer took it\n"); } }
 	var rp = Plan{}; let rej = cid.len > 0 && plan_load(cid, rp) && rp.state == "rejected"; let amode = getenv_or("AMNI_MODE", ""); let tools = if amode == "ask" { tools_ask(tool_spec(ms)) } else { tool_spec(ms) };
 	var native = getenv_or("AMNI_TOOL_MODE", "native") != "fenced";
 	var cwd byte[>..] = []; if !env("AMNI_WORKDIR", cwd) || cwd.len == 0 { cwd.clear(); env("PWD", cwd); }
 	TOOL_URL = str(url); TOOL_CWD = copy(cwd); TERM_CWD = copy(cwd);
 	var mem_ctx byte[>..] = []; kt_mem_context(mem_ctx);
+	mem_ctx.append(braid::mistake_context(b_clean));
 	var c = Ctx{};
 	probe_ctx(url); let spill = spill_cap(); SPILL_CAP = spill;
 	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, ws_note(cwd), if contains(tools, "video_make") { "\nYou can make 2 to 5 second videos with sound, or animated GIFs, with the video_make tool, from a description or from a picture." } else { "" }, mode_note(amode), if rej { str("\nThe person rejected your last plan, so do not build it as written:\n", rp.text, "\nTheir new message says what to change.") } else { str("") }, project_notes(cwd), skill_hint(user), mem_ctx[..]), c) { out.append("bad context id"); return false; }
@@ -399,6 +418,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 	var step = 0; var last_sigs byte[>..] = []; var vids = 0; var vid_out byte[>..] = [];
 	var last = false; var runs = 0; var edits = 0; var nudged = false; var same = 0; var askq byte[>..] = []; var rseen byte[>..] = []; let cont = starts_with(user, "[approved") || starts_with(user, "[denied"); var bad = cont && contains(user, "[exit "); if cont { runs = 1; } var pend byte[>..] = []; let live = getenv_or("AMNI_STREAM_FILE", "").len > 0;
 	var did_tools byte[>..] = []; var rev_fix byte[>..] = []; var had_setback = false; var empty_nudged = false; var cont_n = 0; var stitched byte[>..] = [];
+	var braid_laps = 0; var braid_flaws = 0; var braid_done = false; var braid_names byte[>..][>..] = []; var braid_tabs byte[>..][>..] = []; var braid_t0 = clock();
 	var rd byte[>..] = [];
 	var note byte[>..] = [];
 	while !last {
@@ -447,7 +467,7 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 			let draft_now = no_lesson(drop_calls(content));
 			if calls.len == 0 && !last && stitched.len == 0 && draft_now.len == 0 && !empty_nudged { empty_nudged = true; ctx_add(c, msg("user", "[check] Your previous response was empty after tool parsing. Answer the user directly in plain text now.")); trace.append("check: retrying empty reply\n"); continue; }
 			let sep = if stitched.len > 0 && draft_now.len > 0 { let p0 = stitched[stitched.len - 1]; let d0 = draft_now[0]; if p0 != ' ' && p0 != '\n' && d0 != ' ' && d0 != '\n' && d0 != '.' && d0 != ',' && d0 != ';' && d0 != ':' && d0 != '!' && d0 != '?' && d0 != ')' && d0 != ']' && d0 != '\'' && d0 != '"' { " " } else { "" } } else { "" };
-			let full_draft = if stitched.len > 0 { str(stitched, sep, draft_now) } else { copy(draft_now) };
+			var full_draft = if stitched.len > 0 { str(stitched, sep, draft_now) } else { copy(draft_now) };
 			let bare = contains(tools, "\"terminal\"") && getenv_or("AMNI_MODE", "") != "ask" && unproven(user, full_draft, edits, runs, bad);
 			if bare && !last && !nudged && pend.len == 0 { nudged = true; ctx_add(c, msg("user", if bad { "[check] The last command ended with an error, so it did not work yet. Read its output, correct the command or the code, and call the terminal tool to run it again before you answer. If it cannot be fixed, say what failed." } else { "[check] No command has run since the last edit, so no run result is known. Call the terminal tool now to run it, then give the final answer from the real output." })); trace.append("check: asked for a real run\n"); continue; }
 			if drive && sp.phase != "done" && sp.phase != "revise" {
@@ -460,6 +480,103 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 				sp.phase = str("done"); spine_save_state(sp);
 			}
 			if spine && !drive && !auto_sp && sm != "auto" && !last && sp.steps.len > 0 && sp.phase != "execute" && sp.phase != "done" { spine_end(url, sp, full_draft, trace); sp.phase = str("execute"); spine_save_state(sp); ctx_add(c, msg("assistant", full_draft)); ctx_add(c, msg("user", spine_execute_prompt(sp))); trace.append("spine: executing the saved game plan\n"); continue; }
+			if !braid_done && b_peers.len > 0 && full_draft.len > 0 && !bare && pend.len == 0 {
+				if braid_laps == 0 && braid_names.len == 0 { braid_t0 = clock(); }
+				let b_sf = getenv_or("AMNI_STREAM_FILE", "");
+				if amode != "ask" && edits > 0 {
+					if b_sf.len > 0 { append_file(b_sf, str("\x1eBraid Squads \xc2\xb7 ", b_peers[0].name, " is red-teaming the diff...\n")); }
+					let b_diff = braid::workspace_diff(cwd);
+					var b_ok = true; var b_fix byte[>..] = []; var b_cell byte[>..] = []; var b_raw byte[>..] = [];
+					var b_ran = braid::squad_attack(b_peers[0], b_clean, full_draft, b_diff, did_tools, cwd, b_ok, b_fix, b_cell, b_raw);
+					if !b_ran && getenv_or("AMNI_BRAID", "off") == "auto" {
+						let pf0 = braid::primary_family(url);
+						for fb_id in split("codex|grok|gemini|bonsai|muse|spark", '|') {
+							var fb = braid::Seat{};
+							if braid::seat_by_id(fb_id, fb) && fb.ready && fb.id != b_peers[0].id && fb.family != pf0 {
+								b_peers[0] = copy(fb);
+								if braid::squad_attack(b_peers[0], b_clean, full_draft, b_diff, did_tools, cwd, b_ok, b_fix, b_cell, b_raw) { b_ran = true; break; }
+							}
+						}
+					}
+					if b_ran {
+						braid_names.push(str(b_peers[0].name, if braid_laps > 0 { str(" #", braid_laps + 1) } else { str("") }));
+						braid_tabs.push(copy(b_raw));
+						if !b_ok {
+							braid_flaws += 1;
+							let saved_m = braid::record_mistake(cwd, b_peers[0].name, b_clean, b_cell);
+							if saved_m.len > 0 { braid_names.push(str("ATEX Memory")); braid_tabs.push(str("Saved to shared Braid mistake memory:\n", saved_m, "\n\nFix requested:\n", b_fix)); }
+							if !last && braid_laps < 2 {
+								braid_laps += 1; had_setback = true; stitched.clear(); cont_n = 0;
+								ctx_add(c, msg("assistant", full_draft));
+								ctx_add(c, msg("user", str("[braid breaker \xe2\x80\x94 ", b_peers[0].name, "] Found a real flaw in your changes:\n", b_fix, "\nApply the surgical fix now with tools, re-run verification, and give the updated result.")));
+								trace.append(str("braid breaker (", b_peers[0].name, ") requested fix lap ", braid_laps, "\n"));
+								continue;
+							}
+						}
+						if b_ok && b_peers.len > 1 {
+							var b_ok2 = true; var b_fix2 byte[>..] = []; var b_cell2 byte[>..] = []; var b_raw2 byte[>..] = [];
+							if braid::squad_attack(b_peers[1], b_clean, full_draft, b_diff, did_tools, cwd, b_ok2, b_fix2, b_cell2, b_raw2) {
+								braid_names.push(copy(b_peers[1].name));
+								braid_tabs.push(copy(b_raw2));
+								if !b_ok2 && b_cell2.len > 0 { let _sm2 = braid::record_mistake(cwd, b_peers[1].name, b_clean, b_cell2); }
+							}
+						}
+						let b_ms = ((clock() - braid_t0) * 1000.0) as int;
+						let b_st = if braid_flaws > 0 && b_ok { str("squad|fixed") } else if braid_flaws > 0 { str("squad|flaw") } else { str("squad|clean") };
+						let b_hd = if braid_flaws > 0 && b_ok { str(b_peers[0].name, " caught ", braid_flaws, if braid_flaws == 1 { " flaw -> fixed & saved to ATEX" } else { " flaws -> fixed & saved to ATEX" }) } else if braid_flaws > 0 { str(b_peers[0].name, " flagged remaining issue") } else { str(b_peers[0].name, " audited diff: verified clean") };
+						braid::emit_note(c.id, b_st, b_hd, braid_names, braid_tabs, b_ms, braid_flaws);
+					}
+					braid_done = true;
+				} else if amode == "ask" {
+					if b_sf.len > 0 { append_file(b_sf, str("\x1eBraid Council \xc2\xb7 gathering parallel answers...\n")); }
+					var ptakes byte[>..][>..] = [];
+					let ask_p = str(b_clean, ground(cwd, b_clean));
+					if braid::ask_parallel(b_peers, "Answer accurately, directly, and concisely using the provided workspace facts.", ask_p, cwd, ptakes) {
+						let p_lbl = braid::primary_label(url);
+						braid_names.push(copy(p_lbl)); braid_tabs.push(copy(full_draft));
+						var synth_in byte[>..] = [];
+						synth_in.append(str("Question:\n", b_clean, "\n\nSeat 1 (", p_lbl, "):\n", cut_utf8(full_draft, 3500)));
+						for pi in 0..b_peers.len {
+							let tk = if pi < ptakes.len { copy(ptakes[pi]) } else { str("") };
+							braid_names.push(copy(b_peers[pi].name)); braid_tabs.push(copy(tk));
+							synth_in.append(str("\n\nSeat ", pi + 2, " (", b_peers[pi].name, "):\n", cut_utf8(tk, 3500)));
+						}
+						var merged byte[>..] = [];
+						if llm_chat(url, "Synthesize these parallel blind AI answers into one sharp, authoritative response. Lead with the best combined answer, keep concrete code or numbers, and briefly note if the models disagreed on anything important.", synth_in, "", merged, 1777) && trim(merged).len > 0 {
+							stitched.clear();
+							full_draft.clear(); full_draft.append(no_lesson(merged));
+							if b_sf.len > 0 { append_file(b_sf, str("\x1e", full_draft)); }
+						}
+						var p_list byte[>..] = [];
+						for ni in 0..braid_names.len { if ni > 0 { p_list.append(", "); } p_list.append(braid_names[ni]); }
+						braid::emit_note(c.id, "ask|council", str("Parallel blind synthesis across ", p_list), braid_names, braid_tabs, ((clock() - braid_t0) * 1000.0) as int, braid_names.len);
+					}
+					braid_done = true;
+				} else {
+					if b_sf.len > 0 { append_file(b_sf, str("\x1eBraid Relay \xc2\xb7 passing to ", b_peers[0].name, "...\n")); }
+					var rtakes byte[>..][>..] = [];
+					let p_lbl = braid::primary_label(url);
+					if braid::relay_chain(b_peers, "You are in a Braid One-at-a-Time sequential relay. Read the prior seat's answer, verify every claim against the workspace facts, fix any mistake, and sharpen the final guidance.", str(b_clean, ground(cwd, b_clean)), str("Seat 1 (", p_lbl, ")"), full_draft, cwd, rtakes) {
+						braid_names.push(copy(p_lbl)); braid_tabs.push(copy(full_draft));
+						var relay_in byte[>..] = [];
+						relay_in.append(str("Request:\n", b_clean, "\n\nSeat 1 (", p_lbl, "):\n", cut_utf8(full_draft, 3500)));
+						for ri in 0..b_peers.len {
+							let rtk = if ri < rtakes.len { copy(rtakes[ri]) } else { str("") };
+							braid_names.push(copy(b_peers[ri].name)); braid_tabs.push(copy(rtk));
+							relay_in.append(str("\n\nSeat ", ri + 2, " (", b_peers[ri].name, "):\n", cut_utf8(rtk, 3500)));
+						}
+						var refined byte[>..] = [];
+						if llm_chat(url, "Produce the final unified answer incorporating every valid correction, edge case, and improvement raised in the sequential Braid relay.", relay_in, "", refined, 1777) && trim(refined).len > 0 {
+							full_draft.clear(); full_draft.append(no_lesson(refined));
+							if b_sf.len > 0 { append_file(b_sf, str("\x1e", full_draft)); }
+						}
+						var r_list byte[>..] = [];
+						for ni in 0..braid_names.len { if ni > 0 { r_list.append(" -> "); } r_list.append(braid_names[ni]); }
+						braid::emit_note(c.id, "relay|chain", str("One-at-a-time relay: ", r_list), braid_names, braid_tabs, ((clock() - braid_t0) * 1000.0) as int, braid_names.len);
+					}
+					braid_done = true;
+				}
+			}
 			var fin byte[>..] = []; fin.append(full_draft); if fin.len > 0 && bare { fin.append(if pend.len > 0 { str("\n\nNot checked yet: `", pend, "` is waiting for your approval.") } else if bad { str("\n\nNot working yet: the last command ended with an error.") } else { str("\n\nNot checked: no command ran after the last edit.") }); } if fin.len == 0 && vid_out.len > 0 { fin.append(video_done(vid_out)); } if amode == "ask" && task_like(user) && contains(fin, "```") && !contains(lc(fin), "build mode") { fin.append("\n\nNothing was changed. Switch this chat to Build mode to apply it."); } if spine && (sp.phase == "execute" || sp.phase == "revise") { sp.phase = str("done"); spine_save_state(sp); } let had = fin.len > 0; let need_ed = amode != "ask" && has_word(user, "fix edit patch refactor rewrite") && !has_word(user, "how what why explain"); let ok_ship = had && !last && !bare && !bad && (!need_ed || edits > 0) && (did_tools.len > 0 || rev_fix.len > 0); if spine && !cont && !was_corr { spine_finish_lessons(sp, user, did_tools, rev_fix, fin, had_setback || bad, ok_ship, trace); } var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); if had { ctx_add(c, msg("assistant", fin)); } out.append(if had { fin } else { str("Adam ran out of steps before finishing. Send \"continue\" to pick it back up.") }); return had; }
 		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); ctx_add(c, a); }
 		else { ctx_add(c, msg("assistant", content)); }
@@ -497,7 +614,38 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		last_sigs.clear(); last_sigs.append(sigs);
 		if live && askq.len > 0 { if spine { sp.phase = str("done"); spine_save_state(sp); } trace.append("waiting for an answer\n"); ctx_add(c, msg("assistant", askq)); out.append(askq); return true; }
 		if live && pend.len > 0 { trace.append("waiting for the owner to approve a command\n"); out.append(str("I need your OK to run `", pend, "`. Approve it and I carry on from the real result.")); return true; }
-		if plan_hold { trace.append("plan waiting for the owner\n"); out.append("I drafted a plan. Review it in the plan card: edit it if needed, then approve it to build or reject it."); return true; }
+		if plan_hold {
+			if b_peers.len > 0 {
+				var pp = Plan{};
+				if plan_load(c.id, pp) && pp.state == "pending" && pp.text.len > 0 {
+					let b_sf = getenv_or("AMNI_STREAM_FILE", "");
+					let pt0 = clock();
+					if b_sf.len > 0 { append_file(b_sf, str("\x1eBraid Relay \xc2\xb7 stress-testing plan with ", b_peers[0].name, "...\n")); }
+					var ptakes byte[>..][>..] = [];
+					let p_lbl = braid::primary_label(url);
+					if braid::relay_chain(b_peers, "You are a senior architect in a Braid One-at-a-Time plan review. Stress-test the proposed plan against the workspace facts. List only concrete missing edge cases, risks, or simplifications in 3-5 short bullets.", str(b_clean, ground(cwd, b_clean)), str("Seat 1 (", p_lbl, ") Draft Plan"), pp.text, cwd, ptakes) {
+						var pnames byte[>..][>..] = []; var ptabs byte[>..][>..] = [];
+						pnames.push(str(p_lbl, " Draft")); ptabs.push(copy(pp.text));
+						var pin byte[>..] = [];
+						pin.append(str("Task:\n", b_clean, "\n\nDraft Plan:\n", pp.text));
+						for pi in 0..b_peers.len {
+							let ptk = if pi < ptakes.len { copy(ptakes[pi]) } else { str("") };
+							pnames.push(copy(b_peers[pi].name)); ptabs.push(copy(ptk));
+							pin.append(str("\n\nCritique from ", b_peers[pi].name, ":\n", cut_utf8(ptk, 3000)));
+						}
+						var up_plan byte[>..] = [];
+						if llm_chat(url, "Update the implementation plan to incorporate every valid risk fix and simplification from the Braid review. Keep clean numbered markdown steps, files, and risks only.", pin, "", up_plan, 1400) && trim(up_plan).len > 20 {
+							pp.text = str(trim(up_plan));
+							plan_save(c.id, pp);
+						}
+						var pchain byte[>..] = [];
+						for ni in 0..pnames.len { if ni > 0 { pchain.append(" -> "); } pchain.append(pnames[ni]); }
+						braid::emit_note(c.id, "plan|relay", str("Plan stress-tested: ", pchain), pnames, ptabs, ((clock() - pt0) * 1000.0) as int, pnames.len);
+					}
+				}
+			}
+			trace.append("plan waiting for the owner\n"); out.append("I drafted a plan. Review it in the plan card: edit it if needed, then approve it to build or reject it."); return true;
+		}
 	}
 	false
 }
