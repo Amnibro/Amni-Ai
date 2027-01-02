@@ -4,12 +4,13 @@ import agentkit.sys;
 fn sh(cmd const byte[:]) bool { let rc = run_command(cmd); if rc != 0 { write_stderr(str("failed (", rc, "): ", cmd, "\n")); } rc == 0 }
 fn q(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for ch in s { if ch == '\'' { o.append("'\\''"); } else { o.push(ch); } } o.push('\''); o }
 fn entry(exec const byte[:]) byte[>..] { str("[Desktop Entry]\nType=Application\nName=Amni-AI\nGenericName=AI agent\nComment=Local AI coding agent and workspace by Amniscient\nExec=", exec, "\nIcon=amni-ai-desktop\nTerminal=false\nCategories=Development;\nKeywords=AI;agent;chat;helium;amnitex;vulkan;\nStartupWMClass=amni-ai-desktop\nStartupNotify=true\n") }
-fn tree(root const byte[:], hc const byte[:]) bool {
+fn tree(root const byte[:], hc const byte[:], ver const byte[:]) bool {
 	let lib = str(root, "/usr/lib/amni-ai-desktop");
 	make_dirs(str(lib, "/assets")); make_dirs(str(root, "/usr/bin")); make_dirs(str(root, "/usr/share/applications")); make_dirs(str(root, "/usr/share/icons/hicolor/64x64/apps")); make_dirs(str(root, "/usr/share/icons/hicolor/128x128/apps")); make_dirs(str(root, "/usr/share/icons/hicolor/256x256/apps")); make_dirs(str(root, "/usr/share/icons/hicolor/512x512/apps"));
 	let bs = getenv_or("AMNI_BONSAI_BIN", "");
 	let bd = getenv_or("AMNI_BONSAI_DIR", if bs.len > 0 { str(parent_dir(bs)) } else { str("") });
 	sh(str(hc, " build desktop.amni -o ", q(str(lib, "/amni-ai-desktop")))) && sh(str(hc, " build agentkit.amni -o ", q(str(lib, "/amni-ai-agent"))))
+	&& write_file(str(lib, "/VERSION"), str(ver, "\n"))
 	&& (bs.len == 0 || !file_exists(bs) || sh(str("cp -f ", q(bs), " ", q(str(lib, "/bonsai_serve")), " && chmod +x ", q(str(lib, "/bonsai_serve")), " && ln -sfn ../lib/amni-ai-desktop/bonsai_serve ", q(str(root, "/usr/bin/bonsai_serve")))))
 	&& (bd.len == 0 || !is_dir(bd) || sh(str("for f in amni-atex-train atex_decomp atlas_mip gpu_yield; do [ -x ", q(bd), "/\"$f\" ] && cp -f ", q(bd), "/\"$f\" ", q(lib), "/\"$f\" && chmod +x ", q(lib), "/\"$f\"; done; [ -x ", q(str(lib, "/amni-atex-train")), " ] && ln -sfn ../lib/amni-ai-desktop/amni-atex-train ", q(str(root, "/usr/bin/amni-atex-train")), "; true")))
 	&& sh(str("cp desktop/assets/*.ttf desktop/assets/OFL-*.txt desktop/assets/mark-64.png desktop/assets/logo-128.png ", q(str(lib, "/assets/")), " && ln -sfn ../lib/amni-ai-desktop/amni-ai-desktop ", q(str(root, "/usr/bin/amni-ai-desktop")), " && ln -sfn ../lib/amni-ai-desktop/amni-ai-agent ", q(str(root, "/usr/bin/amni-ai"))))
@@ -22,23 +23,30 @@ fn main() {
 	let work = str(out, "/work"); sh(str("rm -rf ", q(work))); make_dirs(work);
 	if mode == "install" {
 		let pre = getenv_or("AMNI_DESKTOP_PREFIX", home_path(".local")); let st = str(work, "/inst");
-		if !tree(st, hc) { c_exit(1); }
+		if !tree(st, hc, ver) { c_exit(1); }
 		let ok = sh(str("mkdir -p ", q(str(pre, "/lib")), " ", q(str(pre, "/bin")), " ", q(str(pre, "/share")), " && rm -rf ", q(str(pre, "/lib/amni-ai-desktop")), " && cp -r ", q(str(st, "/usr/lib/amni-ai-desktop")), " ", q(str(pre, "/lib/")), " && ln -sfn ", q(str(pre, "/lib/amni-ai-desktop/amni-ai-desktop")), " ", q(str(pre, "/bin/amni-ai-desktop")), " && ln -sfn ", q(str(pre, "/lib/amni-ai-desktop/amni-ai-agent")), " ", q(str(pre, "/bin/amni-ai")), " && cp -r ", q(str(st, "/usr/share/icons")), " ", q(str(pre, "/share/")), " && mkdir -p ", q(str(pre, "/share/applications"))))
 			&& write_file(str(pre, "/share/applications/amni-ai-desktop.desktop"), entry(str(pre, "/bin/amni-ai-desktop")))
 			&& sh(str("(update-desktop-database ", q(str(pre, "/share/applications")), " ; gtk-update-icon-cache -q -t ", q(str(pre, "/share/icons/hicolor")), " ; kbuildsycoca6) >/dev/null 2>&1; true"));
 		print(if ok { str("installed to ", pre) } else { str("install failed") }); if !ok { c_exit(1); } return;
 	}
-	let ad = str(work, "/AppDir"); let db = str(work, "/deb");
-	var ok = tree(ad, hc) && tree(db, hc);
+	let ad = str(work, "/AppDir"); let db = str(work, "/deb"); let tb = str(work, "/tar");
+	var ok = tree(ad, hc, ver) && tree(db, hc, ver);
 	ok = ok && sh(str("cp /usr/lib/libSDL3.so.0 ", q(str(ad, "/usr/lib/libSDL3.so.0")), " && cd ", q(ad), " && ln -sfn usr/bin/amni-ai-desktop AppRun && cp usr/share/applications/amni-ai-desktop.desktop . && cp usr/share/icons/hicolor/256x256/apps/amni-ai-desktop.png . && ln -sfn amni-ai-desktop.png .DirIcon"));
 	let rt = home_path(".cache/amni-ai-desktop/runtime-x86_64");
 	ok = ok && (file_exists(rt) || sh(str("mkdir -p ", q(parent_dir(rt)), " && curl -fsSL -o ", q(rt), " https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64")));
 	let img = str(out, "/Amni-AI-", ver, "-x86_64.AppImage");
-	ok = ok && sh(str("mksquashfs ", q(ad), " ", q(str(work, "/app.sqfs")), " -root-owned -noappend -comp zstd -quiet >/dev/null && cat ", q(rt), " ", q(str(work, "/app.sqfs")), " > ", q(img), " && chmod +x ", q(img)));
+	let img_lat = str(out, "/Amni-AI-x86_64.AppImage");
+	ok = ok && sh(str("mksquashfs ", q(ad), " ", q(str(work, "/app.sqfs")), " -root-owned -noappend -comp zstd -quiet >/dev/null && cat ", q(rt), " ", q(str(work, "/app.sqfs")), " > ", q(img), " && chmod +x ", q(img), " && cp -f ", q(img), " ", q(img_lat)));
 	make_dirs(str(db, "/DEBIAN"));
 	var sz byte[>..] = []; let kb = run_command(str("du -sk ", q(str(db, "/usr")), " | cut -f1 > ", q(str(work, "/size")))); read_file(str(work, "/size"), sz);
-	ok = ok && kb == 0 && write_file(str(db, "/DEBIAN/control"), str("Package: amni-ai-desktop\nVersion: ", ver, "\nArchitecture: amd64\nMaintainer: Amniscient <anthony@amni-scient.com>\nInstalled-Size: ", trim(sz), "\nDepends: libc6, libsdl3-0\nSection: devel\nPriority: optional\nHomepage: https://amni-scient.com/amni-ai\nDescription: Amni-AI desktop and CLI coding agent\n Native Helium desktop and CLI coding agent with Merc-ATEX lossless stream\n folding, 22-Step S2 Sphere and ThoughtMap Spine, Braid multi-seat Squads,\n Relay and Council, Hugging Face Model Hub, and ATEX Folder Trainer.\n"));
+	ok = ok && kb == 0 && write_file(str(db, "/DEBIAN/control"), str("Package: amni-ai-desktop\nVersion: ", ver, "\nArchitecture: amd64\nMaintainer: Amniscient <anthony@amni-scient.com>\nInstalled-Size: ", trim(sz), "\nDepends: libc6, libsdl3-0\nSection: devel\nPriority: optional\nHomepage: https://amni-scient.com/amni-ai\nDescription: Amni-AI desktop and CLI coding agent\n Native Helium desktop and CLI coding agent with Merc-ATEX lossless stream\n folding, 22-Step S2 Sphere and ThoughtMap Spine, Braid multi-seat Squads,\n Relay and Council, Hugging Face Model Hub, ATEX Folder Trainer, and\n SHA256-verified in-app updates.\n"));
 	let deb = str(out, "/amni-ai-desktop_", ver, "_amd64.deb");
-	ok = ok && sh(str("cd ", q(db), " && echo 2.0 > ../debian-binary && tar --owner=0 --group=0 -cJf ../control.tar.xz -C DEBIAN . && tar --owner=0 --group=0 -cJf ../data.tar.xz ./usr && cd .. && rm -f ", q(deb), " && ar rcD ", q(deb), " debian-binary control.tar.xz data.tar.xz"));
-	print(if ok { str(img, "\n", deb) } else { str("packaging failed") }); if !ok { c_exit(1); }
+	let deb_lat = str(out, "/amni-ai-desktop_amd64.deb");
+	ok = ok && sh(str("cd ", q(db), " && echo 2.0 > ../debian-binary && tar --owner=0 --group=0 -cJf ../control.tar.xz -C DEBIAN . && tar --owner=0 --group=0 -cJf ../data.tar.xz ./usr && cd .. && rm -f ", q(deb), " && ar rcD ", q(deb), " debian-binary control.tar.xz data.tar.xz && cp -f ", q(deb), " ", q(deb_lat)));
+	let tgz = str(out, "/Amni-Ai-linux-x64.tar.gz");
+	ok = ok && sh(str("mkdir -p ", q(tb), " && cp -a ", q(str(db, "/usr/lib")), " ", q(str(db, "/usr/bin")), " ", q(str(db, "/usr/share")), " ", q(tb), "/"))
+		&& write_file(str(tb, "/install.sh"), "#!/bin/sh\nset -e\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nPRE=\"${AMNI_DESKTOP_PREFIX:-$HOME/.local}\"\nmkdir -p \"$PRE/lib\" \"$PRE/bin\" \"$PRE/share/applications\"\nrm -rf \"$PRE/lib/amni-ai-desktop\"\ncp -a \"$DIR/lib/amni-ai-desktop\" \"$PRE/lib/\"\nln -sfn \"$PRE/lib/amni-ai-desktop/amni-ai-desktop\" \"$PRE/bin/amni-ai-desktop\"\nln -sfn \"$PRE/lib/amni-ai-desktop/amni-ai-agent\" \"$PRE/bin/amni-ai\"\ncp -a \"$DIR/share/icons\" \"$PRE/share/\"\nsed \"s|Exec=amni-ai-desktop|Exec=$PRE/bin/amni-ai-desktop|\" \"$DIR/share/applications/amni-ai-desktop.desktop\" > \"$PRE/share/applications/amni-ai-desktop.desktop\"\necho \"Installed Amni-AI to $PRE\"\n")
+		&& sh(str("chmod +x ", q(str(tb, "/install.sh")), " && tar --owner=0 --group=0 -czf ", q(tgz), " -C ", q(tb), " ."))
+		&& sh(str("cd ", q(out), " && sha256sum ", q(str("Amni-AI-", ver, "-x86_64.AppImage")), " Amni-AI-x86_64.AppImage ", q(str("amni-ai-desktop_", ver, "_amd64.deb")), " amni-ai-desktop_amd64.deb Amni-Ai-linux-x64.tar.gz > SHA256SUMS.txt"));
+	print(if ok { str(img, "\n", deb, "\n", tgz) } else { str("packaging failed") }); if !ok { c_exit(1); }
 }

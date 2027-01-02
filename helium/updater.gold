@@ -1,0 +1,182 @@
+use std
+into updater.amni
+```amni
+import std;
+import os;
+import json;
+import net.http;
+import agentkit.sys;
+namespace updater;
+let APP_VER_DEF = "7.4.1";
+var CUR_VER byte[>..] = [];
+var NEW_VER byte[>..] = [];
+var NOTES byte[>..] = [];
+var HTML_URL byte[>..] = [];
+var ERR_MSG byte[>..] = [];
+var ST = 0;
+var REQ = net::Http{};
+var REQ_ON = false;
+var REQ_T real = 0.0;
+var LAST_CHK real = -99999.0;
+var HIDE_SESSION = false;
+fn u_shq(s const byte[:]) byte[>..] {
+	var o byte[>..] = []; o.push('\'');
+	for c in s { if c == '\'' { o.append("'\\''"); } else { o.push(c); } }
+	o.push('\''); o
+}
+fn clean_ver(v const byte[:]) byte[>..] {
+	let t = trim(v);
+	if t.len > 1 && (t[0] == 'v' || t[0] == 'V') { str(trim(t[1..])) } else { str(t) }
+}
+fn app_ver(exe_dir const byte[:] = "") byte[>..] {
+	var ev byte[>..] = [];
+	if env("AMNI_APP_VERSION", ev) && trim(ev).len > 0 { CUR_VER = clean_ver(ev); return copy(CUR_VER); }
+	if exe_dir.len > 0 {
+		var fv byte[>..] = [];
+		if read_file(str(exe_dir, "/VERSION"), fv) && trim(fv).len > 0 { CUR_VER = clean_ver(fv); return copy(CUR_VER); }
+	}
+	var sv byte[>..] = [];
+	if read_file("/usr/lib/amni-os/amni-ai-desktop.version", sv) && trim(sv).len > 0 { CUR_VER = clean_ver(sv); return copy(CUR_VER); }
+	CUR_VER = str(APP_VER_DEF);
+	copy(CUR_VER)
+}
+fn ver_parts(v const byte[:]) int[>..] {
+	let c = clean_ver(v);
+	var out int[>..] = [];
+	var cur = 0; var had = false;
+	for i in 0..c.len + 1 {
+		let ch = if i < c.len { c[i] } else { '.' };
+		if ch >= '0' && ch <= '9' { cur = cur * 10 + ((ch - '0') as int); had = true; }
+		else {
+			if had { out.push(cur); cur = 0; had = false; }
+			if ch == '-' || ch == '+' { break; }
+		}
+	}
+	while out.len < 4 { out.push(0); }
+	out
+}
+fn ver_newer(remote const byte[:], current const byte[:]) bool {
+	let a = ver_parts(remote);
+	let b = ver_parts(current);
+	let n = if a.len < b.len { a.len } else { b.len };
+	for i in 0..n {
+		if a[i] > b[i] { return true; }
+		if a[i] < b[i] { return false; }
+	}
+	false
+}
+fn first_summary(title const byte[:], body const byte[:]) byte[>..] {
+	let tt = trim(title);
+	if tt.len > 0 {
+		let d = find(tt, "\xe2\x80\x94", 0);
+		if d > 0 && d + 3 < tt.len { return str(trim(tt[d + 3..])); }
+		let h = find(tt, " - ", 0);
+		if h > 0 && h + 3 < tt.len { return str(trim(tt[h + 3..])); }
+	}
+	for ln in split(body, '\n') {
+		var t = trim(ln);
+		while t.len > 0 && (t[0] == '#' || t[0] == '-' || t[0] == '*' || t[0] == ' ') { t = trim(t[1..]); }
+		if t.len > 8 { return str(cut_utf8(t, 140)); }
+	}
+	if tt.len > 0 { return str(cut_utf8(tt, 140)); }
+	str("New features, Braid improvements, and performance fixes.")
+}
+fn check_start(exe_dir const byte[:], manual bool = false) {
+	if REQ_ON || ST == 4 || ST == 5 { return; }
+	let cur = app_ver(exe_dir);
+	LAST_CHK = clock();
+	ERR_MSG.clear();
+	if manual { HIDE_SESSION = false; }
+	var mock byte[>..] = [];
+	if env("AMNI_UPDATE_MOCK", mock) && trim(mock).len > 0 {
+		let p = split(mock, '|');
+		NEW_VER = clean_ver(p[0]);
+		NOTES = if p.len > 1 { str(trim(p[1])) } else { str("Native Braid Squads, Model Hub & 1-click updates") };
+		HTML_URL = str("https://github.com/Amnibro/Amni-Ai/releases/tag/v", NEW_VER);
+		ST = if ver_newer(NEW_VER, cur) { 3 } else { 2 };
+		return;
+	}
+	let u = getenv_or("AMNI_UPDATE_URL", "https://api.github.com/repos/Amnibro/Amni-Ai/releases/latest");
+	REQ = net::http_start("GET", u, "Accept: application/vnd.github+json\r\nUser-Agent: Amni-AI-Desktop\r\n", "");
+	REQ_ON = true;
+	REQ_T = clock();
+	ST = 1;
+}
+fn poll(exe_dir const byte[:], live bool) bool {
+	var mock byte[>..] = [];
+	let has_mock = env("AMNI_UPDATE_MOCK", mock) && trim(mock).len > 0;
+	var custom_u byte[>..] = [];
+	let has_url = env("AMNI_UPDATE_URL", custom_u) && trim(custom_u).len > 0;
+	if !REQ_ON && ST == 0 && (live || has_mock || has_url) {
+		check_start(exe_dir, false);
+		return ST != 0;
+	}
+	if !REQ_ON && live && ST != 4 && ST != 5 && clock() - LAST_CHK > 14400.0 {
+		check_start(exe_dir, false);
+		return true;
+	}
+	if !REQ_ON { return false; }
+	let r = net::http_pump(REQ);
+	if r == net::HTTP_PENDING && clock() - REQ_T < 12.0 { return false; }
+	REQ_ON = false;
+	if r != net::HTTP_DONE || REQ.status != 200 {
+		ST = 0;
+		return true;
+	}
+	var d = json::Doc{};
+	let root, e = json::parse(REQ.body, d);
+	if e.len != 0 { ST = 0; return true; }
+	let tag = clean_ver(jstr(d, json::member(d, root, "tag_name")));
+	let nm = jstr(d, json::member(d, root, "name"));
+	let bd = jstr(d, json::member(d, root, "body"));
+	let hu = jstr(d, json::member(d, root, "html_url"));
+	if tag.len == 0 { ST = 0; return true; }
+	let cur = app_ver(exe_dir);
+	NEW_VER = copy(tag);
+	NOTES = first_summary(nm, bd);
+	HTML_URL = if hu.len > 0 { str(hu) } else { str("https://github.com/Amnibro/Amni-Ai/releases/tag/v", tag) };
+	ST = if ver_newer(NEW_VER, cur) { 3 } else { 2 };
+	true
+}
+fn banner_visible(skip_ver const byte[:]) bool {
+	if HIDE_SESSION { return false; }
+	if ST == 4 || ST == 5 || ST == 7 { return true; }
+	ST == 3 && NEW_VER.len > 0 && NEW_VER != skip_ver
+}
+fn install_script(ver const byte[:], exe_dir const byte[:]) byte[>..] {
+	let base = getenv_or("AMNI_UPDATE_BASE", str("https://github.com/Amnibro/Amni-Ai/releases/download/v", ver));
+	var sh byte[>..] = [];
+	sh.append("set -e; ");
+	sh.append(str("VER=", u_shq(ver), "; BASE=", u_shq(base), "; EXED=", u_shq(exe_dir), "; "));
+	sh.append("D=$(mktemp -d \"${XDG_CACHE_HOME:-$HOME/.cache}/amni-ai-upd.XXXXXX\"); chmod 700 \"$D\"; trap 'rm -rf \"$D\"' EXIT; ");
+	sh.append("dl() { if [[ \"$BASE\" == file://* ]]; then cp -f \"${BASE#file://}/$1\" \"$D/$1\"; else curl -fL --retry 3 -o \"$D/$1\" \"$BASE/$1\"; fi; }; ");
+	sh.append("dl SHA256SUMS.txt; ");
+	sh.append("vsha() { f=\"$1\"; w=$(awk -v n=\"$f\" '$2==n || $2==\"*\"n {print $1; exit}' \"$D/SHA256SUMS.txt\"); [ -n \"$w\" ] || { echo \"Missing SHA256 for $f\"; exit 1; }; g=$(sha256sum \"$D/$f\" | awk '{print $1}'); [ \"$g\" = \"$w\" ] || { echo \"SHA256 mismatch for $f\"; exit 1; }; }; ");
+	sh.append("if [ -n \"${APPIMAGE:-}\" ]; then ");
+	sh.append("  F=\"Amni-AI-${VER}-x86_64.AppImage\"; dl \"$F\"; vsha \"$F\"; chmod 755 \"$D/$F\"; ");
+	sh.append("  if [ -w \"$(dirname \"$APPIMAGE\")\" ]; then cp -f \"$D/$F\" \"$APPIMAGE.new\" && chmod 755 \"$APPIMAGE.new\" && mv -f \"$APPIMAGE.new\" \"$APPIMAGE\"; else pkexec install -m 755 \"$D/$F\" \"$APPIMAGE\"; fi; ");
+	sh.append("  exit 0; ");
+	sh.append("fi; ");
+	sh.append("if [ -n \"$EXED\" ] && [ -w \"$EXED\" ]; then ");
+	sh.append("  F=\"Amni-Ai-linux-x64.tar.gz\"; dl \"$F\"; vsha \"$F\"; mkdir -p \"$D/u\" && tar -xzf \"$D/$F\" -C \"$D/u\"; ");
+	sh.append("  SRC=\"$D/u/lib/amni-ai-desktop\"; [ -d \"$SRC\" ] || SRC=\"$D/u/usr/lib/amni-ai-desktop\"; ");
+	sh.append("  [ -d \"$SRC\" ] || { echo \"Archive missing lib/amni-ai-desktop\"; exit 1; }; ");
+	sh.append("  for b in \"$SRC\"/*; do bn=$(basename \"$b\"); if [ -d \"$b\" ]; then cp -rf \"$b\" \"$EXED/\"; else cp -f \"$b\" \"$EXED/$bn.new\" && chmod 755 \"$EXED/$bn.new\" 2>/dev/null || true; mv -f \"$EXED/$bn.new\" \"$EXED/$bn\"; fi; done; ");
+	sh.append("  printf '%s\\n' \"$VER\" > \"$EXED/VERSION\"; exit 0; ");
+	sh.append("fi; ");
+	sh.append("if command -v pacman >/dev/null 2>&1 && pacman -Qq amni-ai-desktop >/dev/null 2>&1; then ");
+	sh.append("  if [ -x /usr/lib/amni-os/polkit-helper ]; then pkexec /usr/lib/amni-os/polkit-helper install-pkg amni-ai-desktop || true; fi; ");
+	sh.append("  CURV=$(cat /usr/lib/amni-ai-desktop/VERSION /usr/lib/amni-os/amni-ai-desktop.version 2>/dev/null | head -n1 | tr -d ' \\n'); ");
+	sh.append("  if [ \"$CURV\" = \"$VER\" ]; then exit 0; fi; ");
+	sh.append("  F=\"amni-ai-desktop_${VER}_amd64.deb\"; dl \"$F\"; vsha \"$F\"; ");
+	sh.append("  mkdir -p \"$D/deb\" && (cd \"$D\" && bsdtar -xf \"$F\" data.tar.xz data.tar.gz data.tar.zst 2>/dev/null || ar x \"$F\") && bsdtar -xf \"$D\"/data.tar.* -C \"$D/deb\"; ");
+	sh.append("  pkexec sh -c 'cp -rf \"$1/usr/lib/amni-ai-desktop/.\" /usr/lib/amni-ai-desktop/ && printf \"%s\\n\" \"$2\" > /usr/lib/amni-os/amni-ai-desktop.version && printf \"%s\\n\" \"$2\" > /usr/lib/amni-ai-desktop/VERSION' _ \"$D/deb\" \"$VER\"; ");
+	sh.append("  exit 0; ");
+	sh.append("fi; ");
+	sh.append("if command -v dpkg >/dev/null 2>&1; then ");
+	sh.append("  F=\"amni-ai-desktop_${VER}_amd64.deb\"; dl \"$F\"; vsha \"$F\"; pkexec dpkg -i \"$D/$F\"; exit 0; ");
+	sh.append("fi; ");
+	sh.append("echo \"Unsupported install layout; download from GitHub Releases.\"; exit 1");
+	sh
+}
+```

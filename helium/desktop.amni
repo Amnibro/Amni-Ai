@@ -13,6 +13,7 @@ import agentkit.plan;
 import agentkit.providers;
 import hub;
 import braid;
+import updater;
 extern "libc.so.6" {
 	fn d_readlink(p uint, b uint, n uint) int = "readlink";
 	fn d_setenv(k uint, v uint, o i32) i32 = "setenv";
@@ -53,7 +54,7 @@ var BACKEND byte[>..] = []; var OLLAMA_URL byte[>..] = []; var OLLAMA_MODEL byte
 var MODELS byte[>..][>..] = []; var TAGS = net::Http{}; var TAGS_ON = false; var TAGS_T = 0.0; var TAGS_ST = 0;
 var HMODELS byte[>..][>..] = []; var HM = net::Http{}; var HM_ON = false; var HM_T = 0.0; var HM_ST = 0;
 var CTLS Ctl[>..] = []; var FOLLOW = true; var EXE_DIR byte[>..] = [];
-var D_MODE byte[>..] = []; var D_BRAIN byte[>..] = []; var D_BRAID byte[>..] = []; var CHAL_AT = -1; var ONCE byte[>..] = []; var STEER byte[>..] = []; var TZO = 0; var LAST_USE = 0.0;
+var D_MODE byte[>..] = []; var D_BRAIN byte[>..] = []; var D_BRAID byte[>..] = []; var SKIP_UPD byte[>..] = []; var UPD_AUTO_R = false; var CHAL_AT = -1; var ONCE byte[>..] = []; var STEER byte[>..] = []; var TZO = 0; var LAST_USE = 0.0;
 var MH = net::Http{}; var MH_ON = false; var MH_ST = 0; var MH_T = 0.0;
 var NOTE_OFF = 0; var MSG_N = 0; var PLAN = Plan{}; var PLAN_DIRTY = false; var PLAN_REV = -1; var PLAN_POLICY byte[>..] = []; var NOTES Note[>..] = [];
 var PROPS Prop[>..] = []; var CHREF byte[>..] = []; var CHST = 0; var SNAP_ON = false; var SNAP_F byte[>..] = [];
@@ -111,13 +112,14 @@ fn cfg_set(k const byte[:], v const byte[:]) bool {
 	if k == "mode" { if v == "ask" || v == "plan" || v == "build" || v == "auto" { D_MODE = str(v); } return true; }
 	if k == "brain" { if v == "auto" || v == "mini" || v == "large" { D_BRAIN = str(v); } return true; }
 	if k == "braid" { if v.len > 0 { D_BRAID = lc(trim(v)); } return true; }
+	if k == "skip_update" { SKIP_UPD = str(trim(v)); return true; }
 	if k == "zoom" { let z, ok = parse_int(v); if ok && z >= 70 && z <= 200 { ZOOM = z; } return true; }
 	if k == "recent" { for p in split(v, '\n') { if p.len > 0 && is_dir(p) { RECENT.push(str(p)); } } return true; }
 	false
 }
 fn cfg_read() {
 	BACKEND = str("helium"); OLLAMA_URL = str("http://127.0.0.1:11434"); OLLAMA_MODEL.clear(); HELIUM_URL.clear(); HELIUM_MODEL.clear(); API_URL.clear(); API_MODEL.clear(); RECENT.clear(); CFG_X.clear();
-	STEPS = getenv_or("AMNI_TOOL_STEPS", "27"); SYS.clear(); PROV = false; WS = home(); D_MODE = str("build"); D_BRAIN = str("auto"); D_BRAID = getenv_or("AMNI_BRAID", "off"); ZOOM = 100;
+	STEPS = getenv_or("AMNI_TOOL_STEPS", "27"); SYS.clear(); PROV = false; WS = home(); D_MODE = str("build"); D_BRAIN = str("auto"); D_BRAID = getenv_or("AMNI_BRAID", "off"); SKIP_UPD.clear(); ZOOM = 100;
 	PLAN_POLICY = plan_policy(); THINK = str("auto"); var legacy byte[>..] = [];
 	var raw byte[>..] = []; CFG_NEW = !read_file(cfg_path(), raw);
 	for ln in split(raw, '\n') { let eq = find(ln, "=", 0); if eq <= 0 { continue; } let k = trim(ln[..eq]); let v = cfg_val(trim(ln[eq + 1..])); if k == "url" { legacy = copy(v); } if !cfg_set(k, v) { CFG_X.append(ln); CFG_X.push('\n'); } }
@@ -130,7 +132,7 @@ fn cfg_kv(o byte[>..]&, k const byte[:], v const byte[:]) { o.append(k); o.appen
 fn cfg_save() {
 	sync_url(); SAVE_T = 0.0; var o byte[>..] = []; var rc byte[>..] = []; for p in RECENT { rc.append(p); rc.push('\n'); }
 	cfg_kv(o, "url", URL); cfg_kv(o, "backend", BACKEND); cfg_kv(o, "ollama_url", OLLAMA_URL); cfg_kv(o, "ollama_model", OLLAMA_MODEL); cfg_kv(o, "helium_url", HELIUM_URL); cfg_kv(o, "helium_model", HELIUM_MODEL); cfg_kv(o, "api_url", API_URL); cfg_kv(o, "api_model", API_MODEL);
-	cfg_kv(o, "steps", STEPS); cfg_kv(o, "system", SYS); cfg_kv(o, "providers", if PROV { "1" } else { "0" }); cfg_kv(o, "workspace", WS); cfg_kv(o, "plan_policy", PLAN_POLICY); cfg_kv(o, "think", THINK); cfg_kv(o, "mode", D_MODE); cfg_kv(o, "brain", D_BRAIN); cfg_kv(o, "braid", D_BRAID); cfg_kv(o, "zoom", str(ZOOM)); cfg_kv(o, "recent", rc); o.append(CFG_X);
+	cfg_kv(o, "steps", STEPS); cfg_kv(o, "system", SYS); cfg_kv(o, "providers", if PROV { "1" } else { "0" }); cfg_kv(o, "workspace", WS); cfg_kv(o, "plan_policy", PLAN_POLICY); cfg_kv(o, "think", THINK); cfg_kv(o, "mode", D_MODE); cfg_kv(o, "brain", D_BRAIN); cfg_kv(o, "braid", D_BRAID); if SKIP_UPD.len > 0 { cfg_kv(o, "skip_update", SKIP_UPD); } cfg_kv(o, "zoom", str(ZOOM)); cfg_kv(o, "recent", rc); o.append(CFG_X);
 	let p = cfg_path(); make_dirs(parent_dir(p)); write_file_atomic(p, o); SAVED = clock();
 }
 let ENV_SKIP = " AMNI_LLM_URL AMNI_CTX_ID AMNI_STREAM_FILE AMNI_TOOL_STEPS AMNI_SYSTEM AMNI_PROVIDERS_ENABLED AMNI_WORKDIR AMNI_PLAN_POLICY AMNI_LLM_MODEL AMNI_LLM_KEY AMNI_LLM_KEY_HANDLE AMNI_BACKEND AMNI_SPINE AMNI_SPINE_MODE AMNI_BRAIN AMNI_BRAID AMNI_MODE AMNI_TERM_AUTO AMNI_LESSON_CTX ";
@@ -232,6 +234,17 @@ fn job_done(kind int, tag const byte[:], o const byte[:], rc int) {
 	if kind == 8 { var p byte[>..] = []; for ln in split(o, '\n') { let t = trim(ln); if t.len > 0 { p = str(t); } } if rc == 0 && p.len > 0 && is_dir(p) { hub::tr_add_dir(p); ed_set(HTE, hub::TR_OUT_NAME); } }
 	if kind == 9 { probe(); if rc == 0 { toast(str("Equipped ", tag, " on Vulkan GPU"), "", ""); } else { toast(str("Could not start ", tag), "Model Hub", "hub:0"); } }
 	if kind == 10 { CHAL_AT = -1; load_notes(); if rc == 0 { toast("Braid 2nd-seat challenge complete", "", ""); } else { toast(str("Braid challenge failed: ", clean_label(cut_utf8(o, 110))), "", ""); } }
+	if kind == 11 {
+		if rc == 0 {
+			updater::ST = 5;
+			let _v = updater::app_ver(EXE_DIR);
+			if UPD_AUTO_R && !RUNNING && !SHOT { restart_self(); return; }
+			toast(str("Updated to Amni-AI v", tag, ". Ready to restart."), "Restart now", "updrestart");
+		} else {
+			updater::ST = 7;
+			updater::ERR_MSG = clean_label(cut_utf8(if trim(o).len > 0 { trim(o) } else { "Update failed" }, 140));
+		}
+	}
 }
 fn index_files() { if FIDX_WS != WS && !busy(6) { var a = parts(WS); job(6, WS, "cd \"$1\" || exit 1; (git ls-files -co --exclude-standard 2>/dev/null || find . -maxdepth 4 -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null) | head -n 20000", a); } }
 fn set_ws(p const byte[:]) {
@@ -1255,8 +1268,77 @@ fn composer(cx f32, cy f32, cw f32, ch f32) {
 }
 fn status_line() int, byte[>..] { if BACKEND == "helium" && D_BRAIN == "mini" { return if MH_ST == 2 { 2 } else if MH_ST == 0 { 0 } else { 1 }, str(if MH_ST == 2 { "Adam Mini is offline" } else { "Adam Mini is ready" }); } let nm = if BACKEND == "helium" { helium_engine_label() } else { backend_name() }; if busy(7) || EP_ST == 0 { return 0, if BACKEND == "helium" { str("Waking ", nm) } else { str("Connecting to ", nm) }; } if EP_ST == 1 { return 1, str(nm, " is ready"); } return 2, str(nm, " is offline"); }
 fn dot(x f32, y f32, st int) { if st == 0 { spin(x - 4.0, y - 4.0, 16.0, C_ACCENT); } else { ui::fill_circle(G, rr(x, y, 8.0, 8.0), col(if st == 1 { C_ADD } else { C_ERR })); } }
-fn hero(x f32, w f32, cx f32, cw f32, ch f32) {
-	let st, sl = status_line(); let nof = WS == home(); let tot = 52.0 + 18.0 + 38.0 + 8.0 + 24.0 + 26.0 + ch + 22.0 + 3.0 * 44.0; var y = max((HF - tot) * 0.45, 60.0); let mid = x + w * 0.5;
+fn restart_self() {
+	if SID.len > 0 { putenv2("AMNI_DESKTOP_SESSION", SID); }
+	if RUNNING { stop_turn(); }
+	if TSH_ON { c_kill(TSH.pid as i32, 15); }
+	if SHOT { return; }
+	gfx::close();
+	var appimg byte[>..] = [];
+	let target = if env("APPIMAGE", appimg) && appimg.len > 0 && file_exists(appimg) { copy(appimg) } else if file_exists(str(EXE_DIR, "/amni-ai-desktop")) { str(EXE_DIR, "/amni-ai-desktop") } else { str("/proc/self/exe") };
+	var hold byte[>..][>..] = [];
+	hold.push(cz(target));
+	for i in 1..arg_count() { var a byte[>..] = []; arg(i, a); hold.push(cz(a)); }
+	var av byte[>..] = [];
+	for hh in hold { put64(av, ffi::ptr(hh[..])); }
+	put64(av, 0);
+	var ex = cz(target);
+	d_execv(ffi::ptr(ex[..]), ffi::ptr(av[..]));
+}
+fn start_update(auto_r bool) {
+	if busy(11) || updater::NEW_VER.len == 0 { return; }
+	UPD_AUTO_R = auto_r;
+	updater::ST = 4;
+	updater::ERR_MSG.clear();
+	var a byte[>..][>..] = [];
+	if !job(11, updater::NEW_VER, updater::install_script(updater::NEW_VER, EXE_DIR), a) {
+		updater::ST = 7;
+		updater::ERR_MSG = str("Could not launch updater process");
+	}
+}
+fn upd_bar(cx f32, y f32, cw f32) {
+	let st = updater::ST;
+	let bd = if st == 5 { C_ADD } else if st == 7 { C_ERR } else { C_ACCENT };
+	let bg = if st == 5 { C_ADDBG } else if st == 7 { C_DELBG } else { C_PANEL2 };
+	box(rr(cx, y, cw, 44.0), 11.0, bg, bd);
+	var rx = cx + cw - 10.0;
+	if st == 3 {
+		if ibtn("x", rx - 28.0, y + 8.0, 28.0, "Remind me later", false) { updater::HIDE_SESSION = true; DIRTY = 3; }
+		rx -= 34.0;
+		let gw = btnw("Update & Restart");
+		if btn_id(rx - gw, y + 7.0, gw, 30.0, "Update & Restart", "upd_go", 1) { act("updgo"); }
+		rx -= gw + 8.0;
+		if cw >= 570.0 {
+			let nw = btnw("What's new");
+			if btn_id(rx - nw, y + 7.0, nw, 30.0, "What's new", "upd_notes", 0) { act("updnotes"); }
+			rx -= nw + 8.0;
+		}
+		ico("dl", cx + 14.0, y + 13.0, 18.0, C_ASOFT);
+		var lx = cx + 40.0;
+		let hd = str("Amni-AI v", updater::NEW_VER, " is available");
+		lx += tx(lx, y, 44.0, fit(hd, F_SEMI, max(rx - lx - 10.0, 90.0)), F_SEMI, C_TEXT) + 10.0;
+		if rx - lx > 80.0 { tx(lx, y, 44.0, fit(str("v", updater::CUR_VER, " installed \xc2\xb7 ", updater::NOTES), F_SMALL, rx - lx - 8.0), F_SMALL, C_SOFT); }
+	} else if st == 4 {
+		spin(cx + 14.0, y + 13.0, 18.0, C_ACCENT);
+		tx(cx + 42.0, y, 44.0, fit(str("Installing Amni-AI v", updater::NEW_VER, " (verifying SHA256)..."), F_SEMI, cw - 57.0), F_SEMI, C_TEXT);
+	} else if st == 5 {
+		let rw = btnw("Restart now");
+		if btn_id(rx - rw, y + 7.0, rw, 30.0, "Restart now", "upd_restart", 1) { act("updrestart"); }
+		rx -= rw + 10.0;
+		ico("check", cx + 14.0, y + 13.0, 18.0, C_ADD);
+		tx(cx + 40.0, y, 44.0, fit(str("Amni-AI v", updater::NEW_VER, " installed! Click Restart now to switch."), F_SEMI, rx - cx - 44.0), F_SEMI, C_TEXT);
+	} else if st == 7 {
+		if ibtn("x", rx - 28.0, y + 8.0, 28.0, "Dismiss", false) { updater::HIDE_SESSION = true; updater::ST = 0; }
+		rx -= 34.0;
+		let dw = btnw("Download");
+		if btn_id(rx - dw, y + 7.0, dw, 30.0, "Download", "upd_dl", 0) { act("updnotes"); }
+		rx -= dw + 10.0;
+		ico("warn", cx + 14.0, y + 13.0, 18.0, C_ERR);
+		tx(cx + 40.0, y, 44.0, fit(str("Update error: ", updater::ERR_MSG), F_BODY, max(rx - cx - 44.0, 80.0)), F_BODY, C_ERR);
+	}
+}
+fn hero(x f32, w f32, cx f32, cw f32, ch f32, top_y f32 = 50.0) {
+	let st, sl = status_line(); let nof = WS == home(); let tot = 52.0 + 18.0 + 38.0 + 8.0 + 24.0 + 27.0 + ch + 22.0 + 3.0 * 44.0; var y = max((HF + top_y - 50.0 - tot) * 0.45, top_y + 14.0); let mid = x + w * 0.5;
 	if HAS_LOGO { ui::draw_image(G, rr(snp(mid - 26.0), snp(y), 52.0, 52.0), LOGO, ui::rgb(255, 255, 255)); } y += 70.0; tc(cx, y, cw, 38.0, "What should we work on?", F_BIG, C_TEXT); y += 46.0;
 	let s2 = if st == 1 { str(sl, if BACKEND == "helium" { " \xc2\xb7 runs on this computer" } else { "" }) } else { copy(sl) }; let sw = tw(F_BODY, s2); if st == 2 && BACKEND == "helium" { let bw = btnw("Start Adam"); let x0 = mid - (sw + 18.0 + bw + 14.0) * 0.5; dot(x0, y + 8.0, st); tx(x0 + 18.0, y, 24.0, s2, F_BODY, C_SOFT); if btn(x0 + sw + 32.0, y - 3.0, bw, 30.0, "Start Adam", 1) { start_adam(); } } else { let x0 = mid - (sw + 18.0) * 0.5; dot(x0, y + 8.0, st); tx(x0 + 18.0, y, 24.0, s2, F_BODY, C_SOFT); }
 	y += 50.0; composer(cx, y, cw, ch); y += ch + 22.0; if CKIND > 0 { let _n, up = pop_geo(y - ch - 22.0, ch); if !up { return; } }
@@ -1264,8 +1346,12 @@ fn hero(x f32, w f32, cx f32, cw f32, ch f32) {
 	for i in 0..t.len { let p = split(t[i], ':'); let r = rr(cx, y + i as f32 * 44.0, cw, 42.0); let hv = hov(r); if tap(r, p[1]) { if p[3] == "folder" { pick_folder(); } else { ed_set(CE, p[4]); FOC = 1; if nof { act("send"); } } } if hv { box(r, 10.0, C_PANEL, -1); } ico(p[0], cx + 14.0, r.y + 12.0, 18.0, if hv { C_ASOFT } else { C_DIM }); let a = tx(cx + 46.0, r.y, 42.0, fit(p[1], F_BODY, cw - 60.0), F_BODY, if hv { C_TEXT } else { C_SOFT }); if a + 60.0 + tw(F_SMALL, p[2]) < cw - 20.0 { tr(cx + cw - 14.0, r.y, 42.0, p[2], F_SMALL, C_DIM); } }
 }
 fn chat(x f32, w f32) {
-	let cw = min(760.0, w - 48.0); let cx = snp(x + (w - cw) * 0.5); let ch = composer_h(cw); prep(); groups(); if BL.len == 0 && !here() && ERR.len == 0 { hero(x, w, cx, cw, ch); return; }
-	let cy = HF - ch - 18.0; transcript(x, 50.0, w, cy - 58.0, cx, cw); composer(cx, cy, cw, ch);
+	let cw = min(770.0 - 10.0, w - 48.0); let cx = snp(x + (w - cw) * 0.5); let ch = composer_h(cw); prep(); groups();
+	let ubar = updater::banner_visible(SKIP_UPD);
+	let top_y f32 = if ubar { 104.0 } else { 50.0 };
+	if ubar { upd_bar(cx, 54.0, cw); }
+	if BL.len == 0 && !here() && ERR.len == 0 { hero(x, w, cx, cw, ch, top_y); return; }
+	let cy = HF - ch - 18.0; transcript(x, top_y, w, cy - top_y - 8.0, cx, cw); composer(cx, cy, cw, ch);
 }
 fn head(x f32, w f32) {
 	ui::fill_rect(G, rr(x, 0.0, w, 50.0), 0.0, col(C_BG)); var xx = x + 14.0; if !SIDE_ON || WF < 700.0 { if ibtn("side", xx, 9.0, 32.0, "Show chats (Ctrl B)", false) { SIDE_ON = !SIDE_ON; } xx += 36.0; if ibtn("plus", xx, 9.0, 32.0, "New chat (Ctrl N)", false) { act("new"); } xx += 42.0; } else { xx += 8.0; }
@@ -1288,7 +1374,7 @@ fn sidebar(sw f32) {
 		y += 34.0;
 	}
 	scroller(area, tot, SSC, 802); unclip(); if SS.len == 0 { tx(17.0, top + 6.0, 26.0, "Your chats show up here", F_SMALL, C_DIM); }
-	hline(0.0, HF - 53.0, sw - 1.0, C_BORDER); let st, sl = status_line(); let r = rr(8.0, HF - 44.0, sw - 17.0, 35.0); let hv = hov(r); if tap(r, "Settings") { act("settings:0"); } if hv { box(r, 8.0, C_HOV, -1); } dot(20.0, r.y + 13.5, st); tx(42.0, r.y, 35.0, fit(sl, F_SMALL, sw - 100.0), F_SMALL, if hv { C_TEXT } else { C_SOFT }); ico("gear", r.x + r.w - 27.0, r.y + 9.0, 17.0, if hv { C_TEXT } else { C_DIM }); tip(r, "Settings (Ctrl ,)");
+	hline(0.0, HF - 53.0, sw - 1.0, C_BORDER); let st, sl = status_line(); let r = rr(8.0, HF - 44.0, sw - 17.0, 35.0); let hv = hov(r); if tap(r, "Settings") { act("settings:0"); } if hv { box(r, 8.0, C_HOV, -1); } dot(20.0, r.y + 13.5, st); let u_avail = updater::ST == 3; tx(42.0, r.y, 35.0, fit(if u_avail { str("v", updater::NEW_VER, " update ready") } else { sl }, F_SMALL, sw - 100.0), F_SMALL, if u_avail { C_ASOFT } else if hv { C_TEXT } else { C_SOFT }); ico(if u_avail { "dl" } else { "gear" }, r.x + r.w - 27.0, r.y + 9.0, 17.0, if u_avail { C_ASOFT } else if hv { C_TEXT } else { C_DIM }); tip(r, str("Amni-AI v", updater::CUR_VER, " \xc2\xb7 Settings (Ctrl ,)"));
 }
 fn spine_reload() {
 	if clock() - SPJ_T < 1.0 && SPJ_ID == SID { return; } SPJ_T = clock(); SPJ_ID = copy(SID); SPJ_N = 0; SPT.clear(); for i in 0..22 { SPT.push(str("")); } var t byte[>..] = []; if SID.len == 0 || !read_file(str(ctx_dir(), "/", SID, ".spine.jsonl"), t) { return; }
@@ -1353,7 +1439,7 @@ fn panel(x f32, w f32) {
 	if PTAB == 0 { tab_changes(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else if PTAB == 1 { tab_files(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else if PTAB == 2 { tab_term(x + 1.0, 50.0, w - 1.0, HF - 50.0); } else { tab_steps(x + 1.0, 50.0, w - 1.0, HF - 50.0); }
 }
 fn cmds() Mi[>..] {
-	var o Mi[>..] = []; for ln in split("Braid Auto Pair (Squads / Relay)|/braid Ctrl Shift B|braid|braid:toggle;Braid Local Vulkan Squad|/squad|cpu|braid:local;Braid 3-Seat Council|/council|spark|braid:council;Braid Off (Single model)|/single|x|braid:off;Challenge last answer with 2nd seat|/challenge|braid|challengelast;Model Hub & Hugging Face|/models Ctrl M|dl|hub:0;ATEX Train on folder|/train|brain|hub:1;New chat|/new Ctrl N|plus|new;Search chats|/search Ctrl K|search|palette;Choose a project folder|/folder|folder|folder;Build mode|/build|hammer|mode:build;Plan first mode|/plan|map|mode:plan;Ask mode|/ask|chat|mode:ask;Auto mode|/auto|fast|mode:auto;Use Adam, picks for you|/adam|spark|brain:auto;Use Adam Mini|/mini|bolt|brain:mini;Use Adam Glimmer|/glimmer|cpu|brain:large;Show changes|/changes|diff|panel:0;Show files|/files|file|panel:1;Show terminal|/terminal Ctrl J|term|panel:2;Show thinking steps|/steps|steps|panel:3;Copy last answer|/copy|copy|copylast;Stop Adam|/stop Esc|stop|stop;Archive this chat|/archive|archive|archive;Settings|/settings Ctrl ,|gear|settings:0;Edit instructions|/instructions|pencil|settings:2;Keyboard shortcuts|/keys|steps|settings:5;Zoom in|Ctrl +|plus|zoom:+;Zoom out|Ctrl -|search|zoom:-;Open in a system terminal||term|exttui;Remote control in the browser||globe|link:;Holo Studio||globe|link:/xr", ';') { let p = split(ln, '|'); o.push(mi(p[0], p[1], p[2], p[3], false)); } o
+	var o Mi[>..] = []; for ln in split("Check for Amni-AI updates|/update|dl|updcheck;Braid Auto Pair (Squads / Relay)|/braid Ctrl Shift B|braid|braid:toggle;Braid Local Vulkan Squad|/squad|cpu|braid:local;Braid 3-Seat Council|/council|spark|braid:council;Braid Off (Single model)|/single|x|braid:off;Challenge last answer with 2nd seat|/challenge|braid|challengelast;Model Hub & Hugging Face|/models Ctrl M|dl|hub:0;ATEX Train on folder|/train|brain|hub:1;New chat|/new Ctrl N|plus|new;Search chats|/search Ctrl K|search|palette;Choose a project folder|/folder|folder|folder;Build mode|/build|hammer|mode:build;Plan first mode|/plan|map|mode:plan;Ask mode|/ask|chat|mode:ask;Auto mode|/auto|fast|mode:auto;Use Adam, picks for you|/adam|spark|brain:auto;Use Adam Mini|/mini|bolt|brain:mini;Use Adam Glimmer|/glimmer|cpu|brain:large;Show changes|/changes|diff|panel:0;Show files|/files|file|panel:1;Show terminal|/terminal Ctrl J|term|panel:2;Show thinking steps|/steps|steps|panel:3;Copy last answer|/copy|copy|copylast;Stop Adam|/stop Esc|stop|stop;Archive this chat|/archive|archive|archive;Settings|/settings Ctrl ,|gear|settings:0;Edit instructions|/instructions|pencil|settings:2;Keyboard shortcuts|/keys|steps|settings:5;Zoom in|Ctrl +|plus|zoom:+;Zoom out|Ctrl -|search|zoom:-;Open in a system terminal||term|exttui;Remote control in the browser||globe|link:;Holo Studio||globe|link:/xr", ';') { let p = split(ln, '|'); o.push(mi(p[0], p[1], p[2], p[3], false)); } o
 }
 var ACTS byte[>..][>..] = [];
 fn act(a const byte[:]) { ACTS.push(str(a)); DIRTY = 3; }
@@ -1374,6 +1460,10 @@ fn run_act(a const byte[:]) {
 	else if op == "challenge" { let p = split(v, 0x3a as! byte); challenge_run(num_of(p[0]), if p.len > 1 { p[1] } else { "" }); }
 	else if op == "challengelast" { var k = BL.len - 1; while k >= 0 && BL[k].kind != 1 && BL[k].kind != 7 { k--; } if k >= 0 { challenge_run(k, if BL[k].kind == 7 { BL[k].src[..] } else { "" }); } }
 	else if op == "braidfix" { b_braid_fix(num_of(v)); }
+	else if op == "updcheck" { updater::HIDE_SESSION = false; SKIP_UPD.clear(); cfg_save(); updater::check_start(EXE_DIR, true); toast("Checking GitHub Releases for updates...", "", ""); }
+	else if op == "updgo" { updater::HIDE_SESSION = false; start_update(true); }
+	else if op == "updrestart" { restart_self(); }
+	else if op == "updnotes" { let u = if updater::HTML_URL.len > 0 { copy(updater::HTML_URL) } else { str("https://github.com/Amnibro/Amni-Ai/releases/latest") }; run_command(str("setsid -f xdg-open ", desk_shq(u), " >/dev/null 2>&1")); }
 	else if op == "go" { open_link(v); } else if op == "send" { send(); } else if op == "plandec" { plan_decide_ui(v); } else if op == "redo" { let p = split(v, 0x3a as! byte); redo(num_of(p[0]), p[1]); } else if op == "decide" { let p = split(v, 0x3a as! byte); decide(num_of(p[1]), p[0]); }
 	else if op == "copylast" { var i = BL.len - 1; while i >= 0 && BL[i].kind != 1 { i--; } if i >= 0 { clip_put("", BL[i].text); toast("Answer copied", "", ""); } } else if op == "settings" { HUB_ON = false; SEC = num_of(v); SHEET = true; SHSC = 0.0; sheet_load(); } else if op == "exttui" { open_terminal(); } else if op == "link" { run_command(str("setsid -f xdg-open ", desk_shq(remote_url(v)), " >/dev/null 2>&1")); }
 	else if op == "zoom" { let z = split("70,80,90,100,110,125,150,175,200", ','); var k = 3; for i in 0..z.len { if num_of(z[i]) <= ZOOM { k = i; } } k = if v == "+" { min(k + 1, z.len - 1) } else if v == "-" { max(k - 1, 0) } else { 3 }; ZOOM = if v.len > 1 { num_of(v) } else { num_of(z[k]) }; cfg_save(); toast(str("Zoom ", ZOOM, "%"), "", ""); }
@@ -1429,7 +1519,23 @@ fn sheet() {
 		if BACKEND == "ollama" { fld(2, ix, yy, iw, "Address", "http://127.0.0.1:11434"); yy += 78.0; tx(ix, yy, 24.0, if MODELS.len > 0 { "Pick a model" } else if TAGS_ON { "Looking for models" } else { "No models found. Start Ollama and pull one." }, F_SMSB, C_SOFT); yy += 30.0; for i in 0..min(MODELS.len, 17) { let q = rr(ix, yy, iw, 34.0); let hv = hov(q); let on = MODELS[i] == OLLAMA_MODEL; if tap(q, MODELS[i]) { OLLAMA_MODEL = copy(MODELS[i]); ed_set(SED[3], OLLAMA_MODEL); cfg_save(); probe(); } if on || hv { box(q, 8.0, C_HOV, -1); } tx(ix + 12.0, yy, 34.0, fit(MODELS[i], F_MONO, iw - 60.0), F_MONO, if on { C_ASOFT } else { C_SOFT }); if on { ico("check", ix + iw - 28.0, yy + 9.0, 16.0, C_ASOFT); } yy += 36.0; } yy += 12.0; }
 		if BACKEND == "api" { fld(4, ix, yy, iw, "Address", "https://api.example.com"); yy += 78.0; fld(5, ix, yy, iw, "Model name", "model-name"); yy += 78.0; fld(6, ix, yy, iw, "API key", if KEY_SAVED { "Saved. Type a new key to replace it." } else { "Paste your key and press Enter" }); yy += 70.0; if KEY_MSG.len > 0 { tx(ix, yy, 22.0, KEY_MSG, F_SMALL, C_DIM); yy += 26.0; } }
 		if btn(ix, yy, btnw("Test connection"), 34.0, "Test connection", 0) { cfg_save(); apply_backend(); } let bw = btnw("Test connection") + 16.0; dot(ix + bw, yy + 13.0, EP_ST); tx(ix + bw + 20.0, yy, 34.0, if EP_ST == 1 { str("Connected", if EP_MODEL.len > 0 { str(" to ", EP_MODEL) } else { str("") }) } else if EP_ST == 2 { str("No answer from ", active_base()) } else { str("Connecting") }, F_SMALL, C_SOFT); yy += 52.0;
-		tx(ix, yy, 26.0, "Use hosted helpers for web and images", F_BODY, C_TEXT); if tog(ix + iw - 46.0, yy, PROV, "Hosted helpers") { PROV = !PROV; cfg_save(); } yy += 46.0; var bx = ix; for l in split("Remote control=link:|Holo Studio=link:/xr|System terminal=exttui", '|') { let p = split(l, '='); if bx + btnw(p[0]) > ix + iw { bx = ix; yy += 42.0; } if btn(bx, yy, btnw(p[0]), 34.0, p[0], 0) { act(p[1]); } bx += btnw(p[0]) + 8.0; } yy += 46.0;
+		tx(ix, yy, 27.0, "Use hosted helpers for web and images", F_BODY, C_TEXT); if tog(ix + iw - 47.0, yy, PROV, "Hosted helpers") { PROV = !PROV; cfg_save(); } yy += 47.0;
+		tx(ix, yy, 34.0, str("Amni-AI v", updater::CUR_VER), F_SEMI, C_TEXT);
+		if updater::ST == 3 {
+			let uw = btnw(str("Update to v", updater::NEW_VER));
+			if btn_id(ix + iw - uw, yy, uw, 34.0, str("Update to v", updater::NEW_VER), "set_upd_go", 1) { sheet_close(); act("updgo"); return; }
+		} else if updater::ST == 4 {
+			tr(ix + iw, yy, 34.0, "Installing update...", F_SMALL, C_ASOFT);
+		} else if updater::ST == 5 {
+			let rw = btnw("Restart now");
+			if btn_id(ix + iw - rw, yy, rw, 34.0, "Restart now", "set_upd_rst", 1) { act("updrestart"); return; }
+		} else {
+			let cw_u = btnw(if updater::ST == 1 { "Checking..." } else { "Check for updates" });
+			if btn_id(ix + iw - cw_u, yy, cw_u, 34.0, if updater::ST == 1 { "Checking..." } else { "Check for updates" }, "set_upd_chk", 0) && updater::ST != 1 { updater::check_start(EXE_DIR, true); }
+			if updater::ST == 2 { tr(ix + iw - cw_u - 14.0, yy, 34.0, "Up to date", F_SMALL, C_ADD); }
+		}
+		yy += 48.0;
+		var bx = ix; for l in split("Remote control=link:|Holo Studio=link:/xr|System terminal=exttui", '|') { let p = split(l, '='); if bx + btnw(p[0]) > ix + iw { bx = ix; yy += 42.0; } if btn(bx, yy, btnw(p[0]), 34.0, p[0], 0) { act(p[1]); } bx += btnw(p[0]) + 8.0; } yy += 47.0;
 	}
 	if SEC == 5 { for l in split("New chat=Ctrl N|Search chats and commands=Ctrl K|Toggle Braid multi-seat=Ctrl Shift B|Model Hub=Ctrl M|Switch mode=Shift Tab|Stop Adam=Esc|New line=Shift Enter|Add file or @seat=@|Commands=/|Show or hide chats=Ctrl B|Terminal=Ctrl J|Changes=Ctrl Shift G|Files=Ctrl Shift E|Save file=Ctrl S|Focus the message box=Ctrl L|Settings=Ctrl ,|Zoom=Ctrl + and Ctrl -", '|') { let p = split(l, '='); tx(ix, yy, 34.0, p[0], F_BODY, C_SOFT); let kw = tw(F_SMSB, p[1]) + 18.0; box(rr(ix + iw - kw, yy + 5.0, kw, 24.0), 7.0, C_PANEL2, C_BORDER2); tc(ix + iw - kw, yy + 5.0, kw, 24.0, p[1], F_SMSB, C_SOFT); hline(ix, yy + 35.0, iw, C_BORDER); yy += 37.0; } }
 	scroller(area, yy - y0 + 28.0, SHSC, 808); unclip();
@@ -1725,6 +1831,7 @@ fn polls() {
 	if hub::hf_poll() { DIRTY = 3; }
 	if hub::dl_poll() { DIRTY = 3; if hub::DL_DONE_PATH.len > 0 { let p = copy(hub::DL_DONE_PATH); let tt = copy(hub::DL_DONE_TITLE); let nh = hub::DL_DONE_NATIVE; hub::DL_DONE_PATH.clear(); equip_gguf(p, tt, nh); } }
 	if hub::tr_poll() { DIRTY = 3; if hub::TR_STAGE == 5 { toast("ATEX training complete! Ready to equip.", "Equip", "hubequip"); } }
+	if updater::poll(EXE_DIR, LIVE) { DIRTY = 3; }
 	let tl = TOUT.len; term_poll(); if TOUT.len != tl || SBUF.len != was { DIRTY = 3; }
 	if NOW - SS_T > 2.0 { scan_sessions(); DIRTY = max(DIRTY, 1); } if NOW - PEND_T > 1.0 { refresh_pending(); } if here() || NOW - CTX_T > 0.5 || LOFF == 0 { CTX_T = NOW; load_ctx(); } if SAVE_T > 0.0 && NOW - SAVE_T > 0.7 { cfg_save(); DIRTY = 3; }
 }
@@ -1751,14 +1858,14 @@ fn play(script const byte[:], rt gfx::Texture) int {
 		else if k == "c" || k == "m" || k == "cc" || k == "ccc" { let p = split(v, ','); MX = num_of(p[0]) as f32; MY = num_of(p[1]) as f32; draw(rt); if k != "m" { MPRESS = true; MDOWN = true; MCLK = k.len; draw(rt); clear_input(); MREL = true; MDOWN = false; draw(rt); } }
 		else if k == "d" { let p = split(v, ','); MX = num_of(p[0]) as f32; MY = num_of(p[1]) as f32; draw(rt); MPRESS = true; MDOWN = true; MCLK = 1; draw(rt); clear_input(); MX = num_of(p[2]) as f32; MY = num_of(p[3]) as f32; draw(rt); MREL = true; MDOWN = false; draw(rt); }
 		else if k == "wh" { WHL = if v[0] == '-' { 0.0 - num_of(v[1..]) as f32 } else { num_of(v) as f32 }; draw(rt); } else if k == "w" { let t0 = clock(); while clock() - t0 < num_of(v) as real / 1000.0 { polls(); draw(rt); clear_input(); sleep_ms(14); } }
-		else if k == "r" { let t0 = clock(); while clock() - t0 < num_of(v) as real && (RUNNING || HELPING || busy(2) || busy(3) || busy(4) || busy(6) || busy(8) || busy(9) || busy(10) || hub::HF_ON || hub::DL_ON || hub::TR_ON || EP_ON && EP_ST == 0) { polls(); draw(rt); clear_input(); sleep_ms(14); } polls(); if RUNNING { print("assert fail: still running"); bad++; } } else if k == "z" { ZOOM = num_of(v); }
+		else if k == "r" { let t0 = clock(); while clock() - t0 < num_of(v) as real && (RUNNING || HELPING || busy(2) || busy(3) || busy(4) || busy(6) || busy(8) || busy(9) || busy(10) || busy(11) || updater::REQ_ON || hub::HF_ON || hub::DL_ON || hub::TR_ON || EP_ON && EP_ST == 0) { polls(); draw(rt); clear_input(); sleep_ms(14); } polls(); if RUNNING { print("assert fail: still running"); bad++; } } else if k == "z" { ZOOM = num_of(v); }
 		else if k == "s" { clear_input(); draw(rt); draw(rt); draw(rt); let _p = gfx::save_png(rt, v); bad += audit(v); } else if k == "j" { state(v); } else if k == "a" { act(v); draw(rt); }
 		clear_input(); draw(rt);
 	}
 	bad
 }
 fn main() {
-	appimage_env(); putenv2("SDL_APP_ID", "amni-ai-desktop"); EXE_DIR = exe_dir(); cfg_read(); NOW = clock(); if SID.len == 0 { reset_chat(); }
+	appimage_env(); putenv2("SDL_APP_ID", "amni-ai-desktop"); EXE_DIR = exe_dir(); let _av = updater::app_ver(EXE_DIR); cfg_read(); NOW = clock(); if SID.len == 0 { reset_chat(); }
 	var shot byte[>..] = []; env("AMNI_DESKTOP_SHOT", shot); var script byte[>..] = []; env("AMNI_DESKTOP_DO", script); SHOT = shot.len > 0 || script.len > 0; LIVE = !SHOT;
 	var sz byte[>..] = []; if env("AMNI_DESKTOP_SIZE", sz) { let xk = find(sz, "x", 0); if xk > 0 { W = num_of(sz[..xk]); H = num_of(sz[xk + 1..]); } }
 	if SHOT { if !gfx::open_headless(64, 64) { print("amni-ai-desktop: no GPU device"); exit(1); } } else if !gfx::open("Amni-AI", W, H, 81) { print("amni-ai-desktop: cannot open a window: ", gfx::error()[..]); exit(1); }
@@ -1776,7 +1883,7 @@ fn main() {
 	gfx::text_input(true); var blink = -1; var lw = 0; var lh = 0;
 	while gfx::frame() {
 		polls(); gather(); rescale(gfx::display_scale()); let ss = gfx::screen_size(); if ss.x as int != lw || ss.y as int != lh { lw = ss.x as int; lh = ss.y as int; DIRTY = 3; } WF = lw as f32 / ZS; HF = lh as f32 / ZS; W = WF as int; H = HF as int;
-		let b = (NOW * 1.9) as int; if b != blink && gfx::focused() { blink = b; DIRTY = max(DIRTY, 1); } if RUNNING || HELPING || EP_ON || hub::HF_ON || hub::DL_ON || hub::TR_ON || busy(2) || busy(3) || busy(4) || busy(7) || busy(8) || busy(9) || busy(10) || MDOWN || (TIPN.len > 0 && NOW - TIP_T < 0.7) || NOW - CPT < 1.7 || NOW - TOAST_T < 5.4 { DIRTY = max(DIRTY, 1); }
+		let b = (NOW * 1.9) as int; if b != blink && gfx::focused() { blink = b; DIRTY = max(DIRTY, 1); } if RUNNING || HELPING || EP_ON || updater::REQ_ON || updater::ST == 4 || hub::HF_ON || hub::DL_ON || hub::TR_ON || busy(2) || busy(3) || busy(4) || busy(7) || busy(8) || busy(9) || busy(10) || busy(11) || MDOWN || (TIPN.len > 0 && NOW - TIP_T < 0.7) || NOW - CPT < 1.7 || NOW - TOAST_T < 5.4 { DIRTY = max(DIRTY, 1); }
 		if DIRTY > 0 { draw(gfx::screen()); sleep_ms(if RUNNING { 20 } else { 7 }); } else { sleep_ms(14); }
 	}
 	if RUNNING { stop_turn(); } if TSH_ON { c_kill(TSH.pid as i32, 15); } gfx::close();
