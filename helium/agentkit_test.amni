@@ -41,6 +41,8 @@ import agentkit.approval;
 import agentkit.planboard;
 import agentkit.know;
 import agentkit.research;
+import agentkit.kit_tools;
+import spine;
 import crypto.hash;
 var PASS = 0;
 var FAILS = 0;
@@ -690,11 +692,67 @@ fn test_plan_compact() {
 	let f2 = ctx_compress(c2, 60, 3) { p, t => str("") };
 	check("failed summary does not fold or drop turns", f2 == 0 && SUM_FAILED && c2.upto == 1 && c2.sum.len == 0);
 }
+fn test_fullstack() {
+	let ws = str(tb(), "/fswork");
+	make_dirs(str(ws, "/src"));
+	write_file(str(ws, "/src/core.gold"), "use std\ninto core.he\n```he\ncalc(x int) int:\n\tx + 1\n```\n");
+	write_file(str(ws, "/src/core.he"), "calc(x int) int:\n\tx + 1\n");
+	var o byte[>..] = [];
+	check("gold guard blocks direct .he edit", !kt_file_edit(ws, "src/core.he", "x + 1", "x + 2", false, o) && contains(o[..], "generated from") && contains(o[..], "core.gold"));
+	check("gold guard blocks direct .he write", !kt_file_write(ws, "src/core.he", "bad", o) && contains(o[..], "core.gold"));
+	check("gold edit succeeds with build hint", kt_file_edit(ws, "src/core.gold", "L4: calc(x int) int:\nL5: \tx + 1", "L4: calc(x int) int:\nL5: \tx + 7", false, o) && contains(o[..], "gold build"));
+	var gf byte[>..] = []; read_file(str(ws, "/src/core.gold"), gf);
+	check("line prefix stripped cleanly on edit", contains(gf[..], "\tx + 7") && !contains(gf[..], "L4:"));
+	check("workspace confinement blocks outside edit", !kt_file_write(ws, str(tb(), "/outside.txt"), "nope", o) && contains(o[..], "outside active workspace"));
+	var big byte[>..] = [];
+	for i in 0..4500 { big.append("filler_line_for_large_helium_gold_module_padding_012345789\n"); }
+	big.append("fn deep_tail_needle_777() int { 7 }\n");
+	write_file(str(ws, "/src/huge.gold"), big[..]);
+	check("huge file >128KiB searched past cutoff", big.len > 200000 && kt_file_search(ws, "deep_tail_needle_777", "", ".gold", o) && contains(o[..], "4501:"));
+	check("single file search supported", kt_file_search(ws, "deep_tail_needle_777", "src/huge.gold", "", o) && contains(o[..], "4501:"));
+	check("file_read shows truncation range footer", kt_file_read(ws, "src/huge.gold", 1, 15, o) && contains(o[..], "[showing L1-15 of 4501 lines"));
+	check("multi-segment safe terminal is low risk", risk_of("pwd; ls -la") == "low" && risk_of("HC=/opt/hc hcn build") == "low" && risk_of("gold lint src/core.gold") == "low");
+	check("mixed pipeline keeps medium risk", risk_of("ls; python run.py") == "medium" && risk_of("sed -i 's/a/b/' x") == "medium");
+	var pfiles byte[>..][>..] = [];
+	plan_scan(ws, "FOO=bar grep -rn 'a.*b' src/core.gold 2>/dev/null", pfiles);
+	check("plan_scan ignores env regex and 2>/dev/null", pfiles.len == 1 && ends_with(pfiles[0][..], "src/core.gold"));
+	var defs byte[>..][>..] = []; var refs byte[>..][>..] = [];
+	ci_scan("calc(x int) int:\n\thelper(x)\n", defs, refs);
+	check("codeintel scans helium shorthand def", ci_has(defs, "calc") && ci_has(refs, "helper"));
+	var rmo byte[>..] = [];
+	check("repomap indexes .gold and .he", rm_build(ws, 1000, rmo) && contains(rmo[..], "core.he"));
+	var rs byte[>..] = []; var nx byte[>..] = [];
+	check("judge_parse ignores earlier thinking braces", judge_parse("Thinking about {foo: 1} first.\n{\"done\":true,\"reason\":\"verified build\",\"next\":\"\"}", rs, nx) && rs == "verified build");
+	if kt_atex_bin().len > 0 {
+		check("atex_where finds symbol in workspace", kt_atex_where(ws, "deep_tail_needle_777", "", o) && contains(o[..], "huge.gold"));
+		check("atex_remember and recall roundtrip", kt_atex_remember(ws, "arch_note", "Merc-ATEX lossless ring active", o) && kt_atex_recall(ws, "manual::arch_note", "", "", o) && contains(o[..], "Merc-ATEX lossless ring active"));
+		check("merc_stream builds active window", kt_merc_stream("fstest", "GOAL: surgery", "edited core.gold and verified t_words pass", "core.gold t_words", 257, 5, o) && contains(o[..], "[SINK]"));
+	}
+	var sp = Spine{}; check("open auto spine", spine_open("autosp", sp));
+	var tr byte[>..] = [];
+	spine_auto_ground(sp, "Fix calc in src/core.gold and run tests", ws, "build", "FILES: core.gold", tr);
+	check("O(1) sphere spine grounds steps 1-12", sp.done.len == 12 && contains(spine_all(sp), "S2 sphere concept cell") && contains(spine_all(sp), ".gold sources detected"));
+	spine_auto_verify(sp, "Fix calc in src/core.gold and run tests", "file_edit(core.gold); terminal(gold build);", 1, 1, false, false, false, "Fixed and verified.", tr);
+	check("O(1) sphere spine verifies steps 13-22", sp.done.len == 22 && sp.review == "ship");
+}
+fn test_look() {
+	let b = kt_look_body("what does \"EXIT\" say?\nand where", "image/jpeg", "QUJD", true); var d = json::Doc{}; let root, e = json::parse(b[..], d);
+	let ms = json::member(d, root, "messages"); let c = json::member(d, json::element(d, ms, 1), "content");
+	check("picture request is well formed", e.len == 0 && jstr(d, json::member(d, json::element(d, c, 0), "text")) == "what does \"EXIT\" say?\nand where" && contains(b[..], "data:image/jpeg;base64,QUJD") && contains(b[..], "enable_thinking"));
+	check("picture request for other hosts stays plain", !contains(kt_look_body("x", "image/png", "QQ==", false)[..], "enable_thinking"));
+	var out byte[>..] = []; check("picture tool refuses a missing file", !kt_vision("http://127.0.0.1:9/v1/chat/completions", "/tmp", "/tmp/nope-77.png", "", out, "http://127.0.0.1:9", "http://127.0.0.1:9") && contains(out[..], "cannot read image"));
+	run_command("ffmpeg -nostdin -y -v error -f lavfi -i color=c=red:s=2000x1000 -frames:v 1 /tmp/look-77.png >/dev/null 2>&1");
+	var s byte[>..] = []; check("pictures are shrunk before they are sent", kt_scaled("/tmp/look-77.png", 575, s) && s.len > 111 && s.len < 77000 && starts_with(s[..], "/9j/"));
+	check("picture tool is honest when nobody can look", !kt_vision("http://127.0.0.1:9/v1/chat/completions", "/tmp", "/tmp/look-77.png", "what is this?", out, "http://127.0.0.1:9", "http://127.0.0.1:9") && contains(out[..], "could not see it"));
+}
 fn test_mini() {
 	check("mini takes math", mini_fit("what is 17*23?") == 1 && mini_sum("what is 12 x 12?") == "12 * 12" && mini_sum("room 12") == "");
 	check("mini takes lookups", mini_fit("What is photosynthesis?") == 2 && mini_fit("who was Albert Einstein?") == 2 && mini_fit("define gravity") == 2);
 	check("mini leaves coding to the big model", mini_fit("what is docker") == 0 && mini_fit("what is git?") == 0 && mini_fit("fix the bug in calc.py") == 0 && mini_fit("what does calc.py do?") == 0);
 	check("mini leaves context questions alone", mini_fit("what is the capital of france") == 0 && mini_fit("what is @file:a.txt") == 0 && mini_fit("") == 0);
+	check("mini gets sums and sizes said out loud", mini_fit("What is 17% of 2340?") == 3 && mini_fit("how many feet in a mile") == 3 && mini_fit("convert 5.5 ft to m") == 3 && mini_fit("can you make a plate 4x3x1/4 in with 1/4 in holes please") == 3 && mini_fit("build an M6x20 bolt") == 3);
+	check("mini leaves screen layout alone", mini_fit("make a panel 400x300 in the sidebar") == 0 && mini_fit("create 3 files for the login page") == 0 && mini_fit("design a grid with 12 columns") == 0 && mini_fit("can you make the case 12x12") == 0 && !mini_unit("fix line 12 in my file") && mini_unit("a box 4 in wide") && mini_unit("5'10\" and 12\""));
+	check("mini tool answers read cleanly", mini_clean("Mini Adam \xc2\xb7 15% of 80 = 12", "15% of 80", "calc") == "15% of 80 = **12**" && mini_clean("Mini Adam \xc2\xb7 97 is prime.", "is 97 prime", "prime") == "97 is prime." && mini_clean("Mini Adam \xc2\xb7 Built plate 4x3x0.25in = 101.6x76.2x6.35mm. Files: STL, saved as plate.stl", "build plate", "build", "/tmp/parts/plate.stl") == "Built plate 4x3x0.25in = 101.6x76.2x6.35mm. Files: STL, saved as `/tmp/parts/plate.stl`");
 	check("tasks are told apart from questions", task_like("fix the failing test in calc.py") && !task_like("why is the sky blue?"));
 }
 fn test_honest() {
@@ -875,6 +933,8 @@ fn main() {
 	test_browser();
 	test_video();
 	test_mini();
+	test_look();
+	test_fullstack();
 	print("agentkit tests: ", PASS, " passed, ", FAILS, " failed");
 	flush_stdout();
 	if FAILS > 0 { c_exit(1); }

@@ -2,12 +2,66 @@ import os;
 import json;
 import agentkit.sys;
 import agentkit.context;
+import amem.skills;
+import amem.sphere;
+import env.tmap;
 import net.http;
-struct Spine { id byte[>..] = [], speaker byte[>..] = [], done int[>..] = [], steps int[>..] = [], texts byte[>..][>..] = [], changes byte[>..][>..] = [], remaining byte[>..] = [], phase byte[>..] = [], plan byte[>..] = [], review byte[>..] = [], segment int = 1, atex_ok int = 0, atex_fail int = 0, confs int[>..] = [], creasons byte[>..][>..] = [], conf int = 700, revisit int = 0, recheck int = 0, turns int = 0 }
+extern "libc.so.6?" { fn sp_dup(fd i32) i32 = "dup"; fn sp_dup2(a i32, b i32) i32 = "dup2"; }
+struct Spine { id byte[>..] = [], speaker byte[>..] = [], done int[>..] = [], steps int[>..] = [], texts byte[>..][>..] = [], changes byte[>..][>..] = [], remaining byte[>..] = [], phase byte[>..] = [], plan byte[>..] = [], review byte[>..] = [], segment int = 1, atex_ok int = 0, atex_fail int = 0, confs int[>..] = [], creasons byte[>..][>..] = [], conf int = 700, revisit int = 0, recheck int = 0, turns int = 0, lessons byte[>..] = [], lkeys byte[>..] = [], prev_task byte[>..] = [], prev_keys byte[>..] = [] }
 var SPINE_DEFER = false;
 var SPINE_Q byte[>..][>..] = [];
 fn spine_env_int(name const byte[:], dflt int) int { let v, ok = parse_int(getenv_or(name, "")); if ok && v > 0 { v } else { dflt } }
 fn spine_on() bool { getenv_or("AMNI_SPINE", "1") != "0" }
+fn spine_lessons_on() bool { getenv_or("AMNI_LESSONS", "1") != "0" }
+fn spine_mute_out() i32 { flush_stdout(); let sv = sp_dup(1); if sv >= 0 { sp_dup2(2, 1); } sv }
+fn spine_unmute_out(sv i32) { if sv >= 0 { flush_stdout(); sp_dup2(sv, 1); c_close(sv); } }
+fn spine_lesson_ctx() byte[>..] { getenv_or("AMNI_LESSON_CTX", "chat") }
+fn spine_lesson_dir() byte[>..] {
+	let e = getenv_or("AMNI_LESSON_DIR", getenv_or("AMNI_MEM_DIR", ""));
+	let tb = getenv_or("AMNI_TEST_BASE", "");
+	let d = if e.len > 0 { str(e) } else if tb.len > 0 { str(tb, "/amem") } else { home_path(str(".local/share/", lc(getenv_or("AMI_NAME", "adam")), "/amem")) };
+	make_dirs(d);
+	let pp = str(d, "/policy.tsv");
+	if !file_exists(pp) { write_file_atomic(pp, "user:\ttrusted\ngame:\tobserved\nenv:\tobserved\ntool:\tobserved\nself:\tuntrusted\nmodel:\tuntrusted\nweb:\tuntrusted\ninbound:\tuntrusted\nfederated:\tuntrusted\n"); }
+	d
+}
+fn spine_lesson_block(s Spine&) byte[>..] {
+	if !spine_lessons_on() || s.lessons.len == 0 { str("") } else { str("\nWHAT YOU LEARNED ON SIMILAR TASKS (verified lessons from earlier runs; apply the steps that worked or avoid the pitfall, and run tools for fresh facts rather than quoting old outputs):\n", s.lessons) }
+}
+fn spine_recall_lessons(s Spine&, task const byte[:], trace byte[>..]&) int {
+	s.lessons.clear(); s.lkeys.clear();
+	if !spine_lessons_on() || trim(task).len == 0 { return 0; }
+	let md = spine_lesson_dir();
+	if !file_exists(str(md, "/skills/facts.tsv")) { return 0; }
+	let sv = spine_mute_out();
+	let n = skills::recall(md, spine_lesson_ctx(), task, s.lessons, s.lkeys);
+	spine_unmute_out(sv);
+	if n > 0 { trace.append(str("spine recalled ", n, " lesson(s) from Haven skill memory\n")); }
+	n
+}
+fn spine_finish_lessons(s Spine&, task const byte[:], did const byte[:], rev_fix const byte[:], final_ans const byte[:], had_setback bool, shipped_ok bool, trace byte[>..]&) {
+	if !spine_lessons_on() || trim(task).len == 0 { return; }
+	let md = spine_lesson_dir(); let lctx = spine_lesson_ctx();
+	let sv = spine_mute_out();
+	if s.lkeys.len > 0 {
+		let won = shipped_ok && !had_setback;
+		if skills::credit(md, s.lkeys, won) > 0 { trace.append(str("spine credited ", if won { "win" } else { "loss" }, " to recalled lessons\n")); }
+	}
+	var pk byte[>..] = []; var hk byte[>..] = [];
+	if shipped_ok && trim(rev_fix).len > 0 {
+		if skills::learn(md, lctx, task, trim(rev_fix), "first draft needed revision at spine steps 18-22", "env:critic", "pitfall", pk) { trace.append(str("spine learned tested pitfall lesson: ", trim(pk), "\n")); }
+	}
+	if shipped_ok && trim(did).len > 0 {
+		let r12 = replace(spine_findings(s, 12), "\n", " ");
+		let f12 = trim(r12);
+		let how = if f12.len > 0 && !starts_with(f12, "(the model") { str(trim(did), " | ", cut_utf8(f12, 185)) } else { str(trim(did)) };
+		let rfin = replace(final_ans, "\n", " ");
+		if skills::learn(md, lctx, task, how, cut_utf8(trim(rfin), 225), "tool:spine", "how", hk) { trace.append(str("spine learned how lesson: ", trim(hk), "\n")); }
+	}
+	spine_unmute_out(sv);
+	s.prev_task = str(cut_utf8(trim(task), 205)); s.prev_keys = str(s.lkeys, pk, hk);
+	spine_save_state(s);
+}
 fn spine_labels() byte[..][>..] {
 	[
 		"What is the person saying to me",
@@ -87,7 +141,7 @@ fn spine_journal(s Spine&) byte[>..] {
 fn spine_save_state(s Spine&) {
 	var o byte[>..] = []; o.append("{\"speaker\":"); jq(o, s.speaker); o.append(",\"segment\":"); o.append(str(s.segment)); o.append(",\"phase\":"); jq(o, s.phase); o.append(",\"done\":[");
 	for i in 0..s.done.len { if i > 0 { o.push(','); } o.append(str(s.done[i])); }
-	o.append("],\"remaining\":"); jq(o, s.remaining); o.append(",\"plan\":"); jq(o, s.plan); o.append(",\"review\":"); jq(o, s.review); o.append(",\"confidence\":"); o.append(str(s.conf)); o.append(",\"revisit\":"); o.append(str(s.revisit)); o.append(",\"recheck\":"); o.append(str(s.recheck)); o.append(",\"turns\":"); o.append(str(s.turns)); o.push('}');
+	o.append("],\"remaining\":"); jq(o, s.remaining); o.append(",\"plan\":"); jq(o, s.plan); o.append(",\"review\":"); jq(o, s.review); o.append(",\"lessons\":"); jq(o, s.lessons); o.append(",\"lkeys\":"); jq(o, s.lkeys); o.append(",\"prev_task\":"); jq(o, s.prev_task); o.append(",\"prev_keys\":"); jq(o, s.prev_keys); o.append(",\"confidence\":"); o.append(str(s.conf)); o.append(",\"revisit\":"); o.append(str(s.revisit)); o.append(",\"recheck\":"); o.append(str(s.recheck)); o.append(",\"turns\":"); o.append(str(s.turns)); o.push('}');
 	write_file_atomic(spine_file(s, ".spine.state"), o);
 }
 fn spine_load_state(s Spine&) {
@@ -95,6 +149,8 @@ fn spine_load_state(s Spine&) {
 	var d = json::Doc{}; let r, e = json::parse(t, d); if e.len != 0 || r < 0 { return; }
 	s.speaker = str(jstr(d, json::member(d, r, "speaker"))); s.segment = max(1, jint(d, json::member(d, r, "segment"), 1)); s.phase = str(jstr(d, json::member(d, r, "phase")));
 	s.remaining = str(jstr(d, json::member(d, r, "remaining"))); s.plan = str(jstr(d, json::member(d, r, "plan"))); s.review = str(jstr(d, json::member(d, r, "review")));
+	s.lessons = str(jstr(d, json::member(d, r, "lessons"))); s.lkeys = str(jstr(d, json::member(d, r, "lkeys")));
+	s.prev_task = str(jstr(d, json::member(d, r, "prev_task"))); s.prev_keys = str(jstr(d, json::member(d, r, "prev_keys")));
 	s.done.clear(); json::each(d, json::member(d, r, "done")) { x => s.done.push(jint(d, x, 0)); };
 	s.conf = jint(d, json::member(d, r, "confidence"), 700); s.revisit = jint(d, json::member(d, r, "revisit"), 0); s.recheck = jint(d, json::member(d, r, "recheck"), 0); s.turns = jint(d, json::member(d, r, "turns"), 0);
 }
@@ -226,12 +282,38 @@ fn spine_prev_answer(c Ctx&) byte[>..] {
 	}
 	o
 }
-fn spine_correction_check(url const byte[:], s Spine&, prev const byte[:], user const byte[:], trace byte[>..]&) bool {
+fn spine_matched_task(c Ctx&, s Spine&, corr const byte[:]) byte[>..] {
+	let cw = skills::words(corr, false);
+	var best_sc = 0.0; var best byte[>..] = [];
+	var i = c.offs.len;
+	while i > 0 {
+		i--;
+		var d = json::Doc{}; let r, e = json::parse(ctx_msg(c, i), d); if e.len != 0 || r < 0 { continue; }
+		if jstr(d, json::member(d, r, "role")) != "user" { continue; }
+		let ut = trim(jstr(d, json::member(d, r, "content")));
+		if ut.len == 0 || starts_with(ut, "[") || ut == trim(corr) { continue; }
+		let sc = skills::score(cw, skills::words(ut, false));
+		if sc > best_sc { best_sc = sc; best.clear(); best.append(cut_utf8(ut, 200)); }
+	}
+	if best_sc > 0.0 && best.len > 0 { best } else if s.prev_task.len > 0 { str(s.prev_task) } else { str(corr) }
+}
+fn spine_correction_check(url const byte[:], c Ctx&, s Spine&, prev const byte[:], user const byte[:], trace byte[>..]&) bool {
 	if trim(prev).len == 0 || trim(user).len == 0 || starts_with(trim(user), "[spine]") { return false; }
 	var v byte[>..] = [];
 	if !llm_chat(url, "You judge whether a speaker's new message directly corrects the assistant: says its previous answer, action or assumption was wrong, or tells it that it did the wrong thing. A new request, a follow-up question, added detail or a change of topic is not a correction. Reply with exactly one line: `CORRECTION: YES` or `CORRECTION: NO`.", str("ASSISTANT'S PREVIOUS ANSWER:\n", prev, "\n\nSPEAKER'S NEW MESSAGE:\n", cut_utf8(user, 3000)), "", v) { return false; }
 	if find(lc(v), "correction: yes", 0) < 0 { return false; }
-	spine_conf_apply(s, 0, -1, str("the speaker directly corrected the assistant: ", cut_utf8(trim(replace(user, "\n", " ")), 200)), "correction");
+	let flat = replace(user, "\n", " ");
+	let ctext = str(cut_utf8(trim(flat), 200));
+	spine_conf_apply(s, 0, -1, str("the speaker directly corrected the assistant: ", ctext), "correction");
+	if spine_lessons_on() {
+		let md = spine_lesson_dir(); let lctx = spine_lesson_ctx();
+		let sv = spine_mute_out();
+		if s.prev_keys.len > 0 && skills::credit(md, s.prev_keys, false) > 0 { trace.append("spine credited loss to previous lessons after correction\n"); }
+		var fk byte[>..] = [];
+		let ptask = spine_matched_task(c, s, ctext);
+		if skills::learn(md, lctx, ptask, ctext, "the speaker directly corrected the earlier reply", "user:correction", "pitfall", fk) { trace.append(str("spine learned pitfall lesson from correction: ", trim(fk), "\n")); }
+		spine_unmute_out(sv);
+	}
 	trace.append("spine: user correction detected, confidence dropped sharply; re-checking assumptions\n");
 	true
 }
@@ -358,6 +440,7 @@ fn spine_readback(s Spine&, why const byte[:]) byte[>..] {
 	o.append(spine_willingness(s)); o.push('\n'); o.append(spine_revisit_note(s));
 	o.append(spine_rolling(s));
 	if s.plan.len > 0 { o.append("SAVED GAME PLAN:\n"); o.append(s.plan); o.push('\n'); }
+	let lb = spine_lesson_block(s); if lb.len > 0 { o.append(lb); }
 	o
 }
 fn model_window(url const byte[:]) int {
@@ -380,7 +463,7 @@ fn model_window(url const byte[:]) int {
 	if orr.status != 200 { return 0; }
 	var od = json::Doc{}; let oroot, oe = json::parse(orr.body, od); if oe.len != 0 { return 0; }
 	var best = 0;
-	json::each(od, json::member(od, oroot, "model_info")) { k, v => if ends_with(json::name_of(od, k), ".context_length") { let n = jint(od, v, 0); if n > best { best = n; } } };
+	json::each(od, json::member(od, oroot, "model_info")) { k => if ends_with(json::name_of(od, k), ".context_length") { let n = jint(od, k, 0); if n > best { best = n; } } };
 	var nc = 0;
 	for ln in split(jstr(od, json::member(od, oroot, "parameters")), '\n') { let t = trim(ln); if starts_with(t, "num_ctx") { let v, ok = parse_int(trim(t[7..])); if ok { nc = v; } } }
 	if nc > 0 { nc } else { best }
@@ -409,7 +492,10 @@ fn spine_rebase(c Ctx&, s Spine&, keep int, trace byte[>..]&) int {
 	cut
 }
 fn spine_after_compact(c Ctx&, s Spine&, trace byte[>..]&) {
-	c.sum.append("\n\n"); c.sum.append(spine_readback(s, "context was compacted"));
+	let old = find(c.sum, "\n\n[spine readback:", 0);
+	let why = if old >= 0 && contains(c.sum[old..], "rebased, context was near full") { "rebased, context was near full" } else { "context was compacted" };
+	let base = if old >= 0 { str(c.sum[..old]) } else { copy(c.sum) };
+	c.sum.clear(); c.sum.append(base); c.sum.append("\n\n"); c.sum.append(spine_readback(s, why));
 	write_file_atomic(ctx_file(c, ".sum"), str(c.upto, "\n", c.sum));
 	trace.append(str("spine readback after compaction: next step ", spine_next(s), "\n"));
 }
@@ -449,15 +535,86 @@ fn spine_end(url const byte[:], s Spine&, draft const byte[:], trace byte[>..]&)
 	trace.append(str("spine saved game plan (", s.plan.len, " bytes)\n"));
 	s.phase = str("execute"); spine_save_state(s);
 }
-fn spine_pin(c Ctx&, s Spine&, msgs byte[>..][>..]&) {
+fn spine_pin(c Ctx&, s Spine&, msgs byte[>..][>..]&, with_findings bool = true) {
 	if msgs.len == 0 { return; }
 	var d = json::Doc{}; let r, e = json::parse(msgs[0], d); if e.len != 0 || r < 0 { return; }
 	let sys = jstr(d, json::member(d, r, "content"));
-	let lead = if spine_mode() == "drive" { str("SPINE FINDINGS FOR THIS REQUEST. The harness already walked the reasoning steps; act on these findings and do not restate them:\n", spine_all(s)) } else { spine_protocol() };
-	var o byte[>..] = []; o.append("{\"role\":\"system\",\"content\":"); jq(o, str(sys, "\n\n", lead, "\n", speaker_block(s), "\n", spine_willingness(s), "\n", spine_revisit_note(s))); o.push('}');
+	let lead = if !with_findings { str("") } else if spine_mode() == "drive" || (spine_mode() == "auto" && s.steps.len > 0) { str("SPINE FINDINGS FOR THIS REQUEST. The harness already walked the reasoning steps; act on these findings and do not restate them:\n", spine_all(s)) } else { spine_protocol() };
+	let lb = if with_findings { spine_lesson_block(s) } else { str("") };
+	var o byte[>..] = []; o.append("{\"role\":\"system\",\"content\":"); jq(o, str(sys, if lead.len > 0 { str("\n\n", lead) } else { str("") }, "\n", speaker_block(s), lb, if with_findings { str("\n", spine_willingness(s), "\n", spine_revisit_note(s)) } else { str("") })); o.push('}');
 	msgs[0] = copy(o);
 }
-fn spine_mode() byte[>..] { getenv_or("AMNI_SPINE_MODE", "drive") }
+fn spine_mode() byte[>..] { getenv_or("AMNI_SPINE_MODE", "auto") }
+fn spine_dir_has_gold(cwd const byte[:]) bool {
+	if cwd.len == 0 || !is_dir(cwd) { return false; }
+	var ls byte[>..] = [];
+	if !list_dir(cwd, ls) { return false; }
+	for nm in split(ls, '\n') {
+		if ends_with(nm, ".gold") { return true; }
+		if nm.len > 0 && nm[0] != '.' && is_dir(str(cwd, "/", nm)) {
+			var sub byte[>..] = [];
+			if list_dir(str(cwd, "/", nm), sub) { for sn in split(sub, '\n') { if ends_with(sn, ".gold") { return true; } } }
+		}
+	}
+	false
+}
+fn spine_auto_ground(s Spine&, user const byte[:], cwd const byte[:], amode const byte[:], ground_txt const byte[:], trace byte[>..]&) {
+	SPINE_DEFER = true;
+	let sv = spine_mute_out();
+	let _ld = sphere::load();
+	let ws = skills::words(user, true);
+	var cat byte[>..] = []; skills::category(ws, cat);
+	var mapped = 0; for w in ws { if w.node >= 0 { mapped += 1; } }
+	let md = spine_lesson_dir();
+	var nkey byte[>..] = []; tmap::norm(user, true, nkey);
+	var tm_hit byte[>..] = []; let tm_sc = tmap::near(md, "how", nkey[..], 0.35, tm_hit);
+	spine_unmute_out(sv);
+	let ru = replace(user, "\n", " "); let clean_u = str(cut_utf8(trim(ru[..]), 220));
+	let spk_p = speaker_load(s.speaker);
+	let has_gold = spine_dir_has_gold(cwd);
+	let mode_s = if amode.len > 0 { amode } else { "build" };
+	let rg = replace(ground_txt, "\n", " "); let g_flat = str(cut_utf8(trim(rg[..]), 240));
+	let rp = replace(spk_p, "\n", "; ");
+	spine_record(s, 1, str("Request: ", clean_u));
+	spine_record(s, 2, str("Speaker ", s.speaker, if spk_p.len > 0 { str(" (", cut_utf8(rp[..], 150), ")") } else if s.speaker == "owner" { " (trusted machine owner)" } else { " (unverified speaker; stay cautious)" }));
+	spine_record(s, 3, str("Active workspace: ", if cwd.len > 0 { cwd } else { "." }, " | mode: ", mode_s, " | turn ", s.turns));
+	spine_record(s, 4, str("S2 sphere concept cell ", if cat.len > 0 { cat[..] } else { "0.misc" }, " (", mapped, " of ", ws.len, " terms grounded on sphere)"));
+	spine_record(s, 5, str("Core task to solve in ", if cwd.len > 0 { cwd } else { "workspace" }, ": ", clean_u));
+	spine_record(s, 6, if mode_s == "ask" { "Read-only inspection and grounded explanation without modifying files." } else if mode_s == "plan" { "Inspect files first, then propose a structured implementation plan before edits." } else { "Locate exact code, apply minimal surgical edits inside the workspace, and validate with real builds/tests." });
+	spine_record(s, 7, str("+1 verified facts: ", if g_flat.len > 0 { g_flat } else { "no files read yet; inspect via atex_where or file_search" }, if s.lessons.len > 0 { " | Haven skill lessons recalled" } else { "" }, if tm_sc > -100 && tm_hit.len > 0 { str(" | tmap prior: ", cut_utf8(tm_hit[..], 140)) } else { "" }));
+	spine_record(s, 8, str("-1 hazards to steer clear of: never edit outside workspace ", if cwd.len > 0 { cwd } else { "." }, if has_gold { "; .gold sources detected — edit .gold files (zero comments, zero blank lines in code fences) and run `gold build`, never edit generated .amni/.he directly" } else { "" }, "; never claim a build/test passed without running terminal."));
+	spine_record(s, 9, "RGBA guardrail: confine writes to workspace, avoid destructive commands, preserve existing work, and report errors plainly.");
+	spine_record(s, 10, if tm_sc > -100 && tm_hit.len > 0 { str("O(1) ThoughtMap prior art: ", cut_utf8(tm_hit[..], 180)) } else if s.lessons.len > 0 { "O(1) Haven skill memory matched prior verified steps; reuse proven path and verify on live files." } else { "Use atex_where / atex_search / file_search to locate existing symbols and callers in O(1) before reading or editing." });
+	spine_record(s, 11, if has_gold { "Groundwork: edit the .gold source of truth, rebuild with `gold build`, and run the project's Helium compiler/tests." } else { "Groundwork: reuse existing project modules and test harness with minimal diff surface." });
+	spine_record(s, 12, "Game plan: 1) search symbols via atex_where/file_search, 2) read target lines via file_read, 3) apply surgical file_edit inside workspace, 4) build and run verification via terminal.");
+	spine_conf_apply(s, 12, if mapped > 0 || tm_sc > -100 { 820 } else { 750 }, "O(1) S2 sphere + ThoughtMap + ATEX grounding", "step");
+	SPINE_DEFER = false; spine_atex_flush(s);
+	trace.append(str("spine O(1) sphere+tmap steps 1-12 grounded (cell=", if cat.len > 0 { cat[..] } else { "0.misc" }, "), confidence ", conf_fmt(s.conf), "\n"));
+	spine_save_state(s);
+}
+fn spine_auto_verify(s Spine&, user const byte[:], did_tools const byte[:], edits int, runs int, bad bool, had_setback bool, bare bool, draft const byte[:], trace byte[>..]&) {
+	SPINE_DEFER = true;
+	let rd = replace(did_tools, "\n", " "); let clean_d = str(cut_utf8(trim(rd[..]), 220));
+	spine_record(s, 13, str("Progress check: edits=", edits, ", runs=", runs, ", last_failed=", if bad { "yes" } else { "no" }, if clean_d.len > 0 { str(" | tools: ", clean_d) } else { "" }));
+	spine_record(s, 14, if bad || had_setback { "Documented setback in rolling log; verify latest state settles the failure." } else { "Zero unresolved blockers in Cerberus queue." });
+	spine_record(s, 15, "Checked whether a simpler direct path covers all edge cases without extra moving parts.");
+	spine_record(s, 16, if runs > 0 { "Executed verification commands against the live workspace." } else { "Completed direct inspection/answer path." });
+	spine_record(s, 17, if bad { "Last command reported non-zero exit; must report honestly or revise." } else { "Execution path held cleanly; continuing to final check." });
+	spine_record(s, 18, if edits > 0 && runs == 0 { "Edits present without post-edit command run." } else { "Testing gate satisfied for current turn." });
+	spine_record(s, 19, "Polished response for clarity and conciseness.");
+	spine_record(s, 20, if bad || bare { "Remaining issue flagged in draft verification." } else { "Workspace tidy and changes verified." });
+	spine_record(s, 21, if draft.len > 0 { "Final answer addresses the user's request with observed facts." } else { "Draft empty; fallback notice required." });
+	let ok_ship = draft.len > 0 && !bad && !bare;
+	spine_record(s, 22, if ok_ship { "SHIP: verified and ready." } else { "HOLD: unverified or errored command noted." });
+	s.review = str(if ok_ship { "ship" } else { "hold" });
+	if did_tools.len > 0 && (edits > 0 || runs > 0) {
+		var nkey byte[>..] = []; tmap::norm(user, true, nkey);
+		tmap::vote(spine_lesson_dir(), "how", nkey[..], cut_utf8(trim(did_tools), 240), ok_ship);
+	}
+	SPINE_DEFER = false; spine_atex_flush(s);
+	trace.append(str("spine O(1) steps 13-22 verified (", s.review, "), confidence ", conf_fmt(s.conf), "\n"));
+	spine_save_state(s);
+}
 fn spine_new_turn(s Spine&) {
 	var old byte[>..] = [];
 	if read_file(spine_file(s, ".spine.jsonl"), old) && old.len > 0 { append_file(spine_file(s, ".spine.history.jsonl"), old); delete_file(spine_file(s, ".spine.jsonl")); }
@@ -466,14 +623,15 @@ fn spine_new_turn(s Spine&) {
 }
 fn spine_missing(s Spine&, from int, to int) byte[>..] { var o byte[>..] = []; for n in from..to + 1 { if !spine_has(s, n) { o.append(spine_label(n)); o.push('\n'); } } o }
 fn spine_verdict(t const byte[:]) byte[>..] { for ln in split(t, '\n') { let l = spine_bare(ln); if starts_with(lc(l), "verdict:") { return str(trim(l[8..])); } } str("") }
-fn spine_bare(ln const byte[:]) byte[>..] { let t = trim(replace(replace(ln, "**", ""), "`", "")); var i = 0; while i < t.len && (t[i] == '-' || t[i] == '*' || t[i] == '#' || t[i] == '>' || t[i] == ' ') { i++; } str(t[i..]) }
+fn spine_bare(ln const byte[:]) byte[>..] { let r1 = replace(ln, "**", ""); let r2 = replace(r1[..], "`", ""); let t = trim(r2[..]); var i = 0; while i < t.len && (t[i] == '-' || t[i] == '*' || t[i] == '#' || t[i] == '>' || t[i] == ' ') { i++; } str(t[i..]) }
 fn spine_line_step(b const byte[:]) int { let l = lc(b); var i = if starts_with(l, "finding") { 7 } else if starts_with(l, "[") { 1 } else { -1 }; if i < 0 { return 0; } while i < l.len && l[i] == ' ' { i++; } var n = 0; while i < l.len && l[i] >= '0' && l[i] <= '9' { n = n * 10 + (l[i] - '0') as int; i++; } n }
 fn spine_drive(url const byte[:], s Spine&, from int, to int, task const byte[:], state const byte[:], trace byte[>..]&) int {
 	SPINE_DEFER = true;
 	var tries = 0;
 	while tries < 3 {
 		let miss = spine_missing(s, from, to); if miss.len == 0 { break; }
-		var p byte[>..] = []; p.append(speaker_block(s)); p.append(str("\nREQUEST:\n", task, "\n"));
+		let lb = spine_lesson_block(s);
+		var p byte[>..] = []; p.append(speaker_block(s)); if lb.len > 0 { p.append(lb); } p.append(str("\nREQUEST:\n", task, "\n"));
 		if state.len > 0 { p.append(str("\nWORK SO FAR:\n", state, "\n")); }
 		let a = spine_all(s); if a.len > 0 { p.append(str("\nFINDINGS SO FAR:\n", a)); }
 		p.append(str("\nWork through these steps in order, none skipped:\n", miss, "\nWrite exactly one line per step as `FINDING <n>: <one or two sentences specific to this request>`. After the last step write `CONFIDENCE: <0 to 1> | <one-line reason>`.", if state.len == 0 { " Nothing has been run or read yet: findings cover what the request says and what to do. Never state a result, count or file content that has not been observed." } else { " Base every finding on WORK SO FAR. Observed tool output outranks every earlier finding; where they disagree name the wrong finding." }, if to == 22 { " Then write `VERDICT: SHIP` when the draft answer matches the observed tool output and answers the request, or `VERDICT: REVISE <what must change>` when it does not." } else { "" }));

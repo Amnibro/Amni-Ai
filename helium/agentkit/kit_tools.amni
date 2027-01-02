@@ -17,6 +17,41 @@ fn kt_resolve(cwd const byte[:], p const byte[:]) byte[>..] {
 	if cwd.len > 0 { str(cwd, "/", t) } else { str(t) }
 }
 fn kt_bad_path(p const byte[:]) bool { contains(p, "/../") || ends_with(p, "/..") || p == ".." }
+fn kt_norm_dir(p const byte[:]) byte[>..] {
+	var e = p.len;
+	while e > 1 && p[e - 1] == '/' { e -= 1; }
+	str(p[..e])
+}
+fn kt_in_workspace(cwd const byte[:], full const byte[:]) bool {
+	if getenv_or("AMNI_ALLOW_OUTSIDE", "0") == "1" || trim(cwd).len == 0 { return true; }
+	let nc = kt_norm_dir(trim(cwd));
+	let nf = kt_norm_dir(trim(full));
+	if nc == "/" || nc == "." { return true; }
+	nf == nc || starts_with(nf[..], str(nc, "/")[..])
+}
+fn kt_gold_sibling(full const byte[:]) byte[>..] {
+	if ends_with(full, ".amni") { return str(full[..full.len - 5], ".gold"); }
+	if ends_with(full, ".he") { return str(full[..full.len - 3], ".gold"); }
+	str("")
+}
+fn kt_has_ln_pfx(ln const byte[:]) int {
+	if ln.len < 4 || ln[0] != 'L' || !isdigit(ln[1]) { return -1; }
+	var i = 1;
+	while i < ln.len && isdigit(ln[i]) { i += 1; }
+	if i + 1 < ln.len && ln[i] == ':' && ln[i + 1] == ' ' { i + 2 } else { -1 }
+}
+fn kt_strip_ln_pfx(s const byte[:], all_must bool) byte[>..], bool {
+	var o byte[>..] = []; var any = false; var first = true;
+	for ln in split(s, '\n') {
+		if !first { o.push('\n'); }
+		first = false;
+		let cut = kt_has_ln_pfx(ln);
+		if cut > 0 { o.append(ln[cut..]); any = true; }
+		else if all_must && trim(ln).len > 0 { return str(s), false; }
+		else { o.append(ln); }
+	}
+	return o, any;
+}
 fn kt_file_read(cwd const byte[:], path const byte[:], s_line int, e_line int, out byte[>..]&) bool {
 	out.clear();
 	if trim(path).len == 0 || kt_bad_path(path) { out.append("invalid path"); return false; }
@@ -25,14 +60,18 @@ fn kt_file_read(cwd const byte[:], path const byte[:], s_line int, e_line int, o
 	if !read_file(full[..], raw) { out.append(str("cannot read ", full)); return false; }
 	let lo = if s_line > 0 { s_line } else { 1 };
 	let hi = if e_line >= lo { e_line } else { lo + 199 };
-	var ln_no = 0; var shown = 0;
-	for ln in split(raw[..], '\n') {
+	let trimmed_raw = if raw.len > 0 && raw[raw.len - 1] == '\n' { raw[..raw.len - 1] } else { raw[..] };
+	var total = if trimmed_raw.len > 0 { 1 } else { 0 };
+	for ch in trimmed_raw { if ch == '\n' { total += 1; } }
+	var ln_no = 0; var shown = 0; var last_shown = 0;
+	for ln in split(trimmed_raw, '\n') {
 		ln_no += 1;
 		if ln_no < lo { continue; }
 		if ln_no > hi || out.len >= 17777 { break; }
-		out.append(str("L", ln_no, ": ", ln, "\n")); shown += 1;
+		out.append(str("L", ln_no, ": ", ln, "\n")); shown += 1; last_shown = ln_no;
 	}
-	if shown == 0 { out.append(str("empty range (file has ", ln_no, " lines)")); }
+	if shown == 0 { out.append(str("empty range (file has ", total, " lines)")); }
+	else if lo > 1 || last_shown < total { out.append(str("[showing L", lo, "-", last_shown, " of ", total, " lines", if last_shown < total { str("; pass start_line=", last_shown + 1, " to read more") } else { str("") }, "]\n")); }
 	true
 }
 fn kt_file_write(cwd const byte[:], path const byte[:], content const byte[:], out byte[>..]&) bool {
@@ -40,28 +79,65 @@ fn kt_file_write(cwd const byte[:], path const byte[:], content const byte[:], o
 	if getenv_or("AMNI_PLAN", "0") == "1" { out.append("plan mode: file_write blocked until plan approved"); return false; }
 	if trim(path).len == 0 || kt_bad_path(path) { out.append("invalid path"); return false; }
 	let full = kt_resolve(cwd, path);
+	if !kt_in_workspace(cwd, full[..]) { out.append(str("blocked: ", full, " is outside active workspace ", cwd)); return false; }
+	let gs = kt_gold_sibling(full[..]);
+	if gs.len > 0 && file_exists(gs[..]) && getenv_or("AMNI_ALLOW_GEN_EDIT", "0") != "1" { out.append(str("blocked: ", full, " is generated from ", gs, "; edit ", gs, " instead (zero comments, zero blank lines in code fences) and run `gold build ", gs, "`")); return false; }
 	make_dirs(parent_dir(full[..]));
 	if !write_file_atomic(full[..], content) { out.append(str("failed writing ", full)); return false; }
-	out.append(str("wrote ", content.len, " bytes to ", full)); true
+	out.append(str("wrote ", content.len, " bytes to ", full, if ends_with(full[..], ".gold") { str(" (run `gold build ", full, "` to sync target)") } else { str("") })); true
 }
 fn kt_file_edit(cwd const byte[:], path const byte[:], old_s const byte[:], new_s const byte[:], rep_all bool, out byte[>..]&) bool {
 	out.clear();
 	if getenv_or("AMNI_PLAN", "0") == "1" { out.append("plan mode: file_edit blocked until plan approved"); return false; }
 	if trim(path).len == 0 || kt_bad_path(path) || old_s.len == 0 { out.append("path and old_string required"); return false; }
 	let full = kt_resolve(cwd, path);
+	if !kt_in_workspace(cwd, full[..]) { out.append(str("blocked: ", full, " is outside active workspace ", cwd)); return false; }
+	let gs = kt_gold_sibling(full[..]);
+	if gs.len > 0 && file_exists(gs[..]) && getenv_or("AMNI_ALLOW_GEN_EDIT", "0") != "1" { out.append(str("blocked: ", full, " is generated from ", gs, "; edit ", gs, " instead (zero comments, zero blank lines in code fences) and run `gold build ", gs, "`")); return false; }
 	var raw byte[>..] = [];
 	if !read_file(full[..], raw) { out.append(str("cannot read ", full)); return false; }
-	let first = find(raw[..], old_s, 0);
+	var use_old = str(old_s); var use_new = str(new_s);
+	var first = find(raw[..], use_old[..], 0);
+	if first < 0 {
+		let so, ok_o = kt_strip_ln_pfx(old_s, false);
+		if ok_o && so.len > 0 {
+			let f2 = find(raw[..], so[..], 0);
+			if f2 >= 0 {
+				use_old = copy(so); first = f2;
+				let sn, ok_n = kt_strip_ln_pfx(new_s, true);
+				if ok_n { use_new = copy(sn); }
+			}
+		}
+	}
 	if first < 0 { out.append("old_string not found"); return false; }
-	let second = find(raw[..], old_s, first + old_s.len);
+	let second = find(raw[..], use_old[..], first + use_old.len);
 	if second >= 0 && !rep_all { out.append("old_string matches multiple places; pass replace_all=true or more context"); return false; }
-	let updated = if rep_all { replace(raw[..], old_s, new_s) } else { str(raw[..first], new_s, raw[first + old_s.len..]) };
+	let updated = if rep_all { replace(raw[..], use_old[..], use_new[..]) } else { str(raw[..first], use_new[..], raw[first + use_old.len..]) };
 	if !write_file_atomic(full[..], updated[..]) { out.append(str("failed writing ", full)); return false; }
-	out.append(str("edited ", full, " (", raw.len, " -> ", updated.len, " bytes)")); true
+	out.append(str("edited ", full, " (", raw.len, " -> ", updated.len, " bytes)", if ends_with(full[..], ".gold") { str(" (run `gold build ", full, "` to sync target)") } else { str("") })); true
 }
-fn kt_skip_dir(nm const byte[:]) bool { nm == ".git" || nm == "node_modules" || nm == "target" || nm == "build_pure" || nm == "__pycache__" || nm == ".cache" }
+fn kt_skip_dir(nm const byte[:]) bool { nm == ".git" || nm == "node_modules" || nm == "target" || nm == "build_pure" || nm == "__pycache__" || nm == ".cache" || nm == ".atex" }
+fn kt_search_one(full const byte[:], pat_low const byte[:], hits int&, out byte[>..]&) {
+	if hits >= 97 || out.len >= 15777 { return; }
+	if pat_low.len == 0 { out.append(str(full, "\n")); hits += 1; return; }
+	var raw byte[>..] = [];
+	if !read_file_range(full, 0, 8777777, raw) || raw.len == 0 { return; }
+	var is_bin = false;
+	for k in 0..min(raw.len, 512) { if raw[k] == 0 { is_bin = true; break; } }
+	if is_bin { return; }
+	var ln_no = 0;
+	let trimmed_raw = if raw.len > 0 && raw[raw.len - 1] == '\n' { raw[..raw.len - 1] } else { raw[..] };
+	for ln in split(trimmed_raw, '\n') {
+		ln_no += 1;
+		if contains(lc(ln)[..], pat_low) {
+			out.append(str(full, ":", ln_no, ": ", cut_utf8(trim(ln), 220), "\n"));
+			hits += 1;
+			if hits >= 97 || out.len >= 15777 { return; }
+		}
+	}
+}
 fn kt_walk_search(dir const byte[:], pat_low const byte[:], ext const byte[:], depth int, hits int&, out byte[>..]&) {
-	if depth > 7 || hits >= 55 || out.len >= 12000 { return; }
+	if depth > 9 || hits >= 97 || out.len >= 15777 { return; }
 	var names byte[>..] = [];
 	if !list_dir(dir, names) { return; }
 	for nm in split(names[..], '\n') {
@@ -69,31 +145,138 @@ fn kt_walk_search(dir const byte[:], pat_low const byte[:], ext const byte[:], d
 		let full = str(dir, "/", nm);
 		if is_dir(full[..]) { kt_walk_search(full[..], pat_low, ext, depth + 1, hits, out); continue; }
 		if ext.len > 0 && !ends_with(nm, ext) { continue; }
-		if pat_low.len == 0 { out.append(str(full, "\n")); hits += 1; continue; }
-		var raw byte[>..] = [];
-		if !read_file_range(full[..], 0, 131072, raw) || raw.len == 0 { continue; }
-		var is_bin = false;
-		for k in 0..min(raw.len, 512) { if raw[k] == 0 { is_bin = true; break; } }
-		if is_bin { continue; }
-		var ln_no = 0;
-		for ln in split(raw[..], '\n') {
-			ln_no += 1;
-			if contains(lc(ln)[..], pat_low) {
-				out.append(str(full, ":", ln_no, ": ", cut_utf8(trim(ln), 177), "\n"));
-				hits += 1;
-				if hits >= 55 || out.len >= 12000 { return; }
-			}
-		}
+		kt_search_one(full[..], pat_low, hits, out);
+		if hits >= 97 || out.len >= 15777 { return; }
 	}
 }
 fn kt_file_search(cwd const byte[:], pattern const byte[:], rel_path const byte[:], ext const byte[:], out byte[>..]&) bool {
 	out.clear();
 	let base = kt_resolve(cwd, rel_path);
-	if kt_bad_path(rel_path) || !is_dir(base[..]) { out.append(str("directory not found: ", base)); return false; }
+	if kt_bad_path(rel_path) { out.append(str("invalid path: ", base)); return false; }
 	var hits = 0;
-	kt_walk_search(base[..], lc(trim(pattern))[..], trim(ext), 0, hits, out);
+	let pat = lc(trim(pattern));
+	if file_exists(base[..]) && !is_dir(base[..]) {
+		kt_search_one(base[..], pat[..], hits, out);
+		if hits == 0 { out.append("no matches"); }
+		return true;
+	}
+	if !is_dir(base[..]) { out.append(str("directory not found: ", base)); return false; }
+	kt_walk_search(base[..], pat[..], trim(ext), 0, hits, out);
 	if hits == 0 { out.append("no matches"); }
 	true
+}
+fn kt_atex_bin() byte[>..] {
+	let e = getenv_or("AMNI_ATEX", "");
+	if e.len > 0 && file_exists(e[..]) { return e; }
+	for p in ["/home/anmire/.local/bin/atex", "/home/anmire/ai/Language/amnitex/dist/atex-linux-x64"] { if file_exists(p) { return str(p); } }
+	str("")
+}
+fn kt_merc_dir() byte[>..] {
+	let d = getenv_or("AMNI_MERC_DIR", str(ctx_root(), "/merc"));
+	make_dirs(d);
+	d
+}
+fn kt_atex_run(cmd_args const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let ab = kt_atex_bin();
+	if ab.len == 0 { return false; }
+	let tf = str(term_dir(), "/.atex-", time_ns(), ".out");
+	let rc = run_command(str(shq(ab[..]), " ", cmd_args, " > ", shq(tf[..]), " 2>/dev/null"));
+	read_file_range(tf[..], 0, 15777, out);
+	delete_file(tf[..]);
+	rc == 0 && trim(out[..]).len > 0
+}
+fn kt_proj_atex(cwd const byte[:]) byte[>..] {
+	if cwd.len > 0 && is_dir(str(cwd, "/.atex")[..]) { return str(cwd, "/.atex"); }
+	let key = if cwd.len > 0 { cwd } else { "." };
+	let pd = str(kt_merc_dir(), "/proj-", fnv(key));
+	make_dirs(pd);
+	let stamp = str(pd, "/.ready");
+	if !file_exists(stamp[..]) && cwd.len > 0 && is_dir(cwd) && cwd != getenv_or("HOME", "") && cwd != "/" {
+		var tmp byte[>..] = [];
+		let _ok = kt_atex_run(str("init ", shq(cwd), " --atex-dir ", shq(pd[..])), tmp);
+		write_file_atomic(stamp[..], cwd);
+	}
+	pd
+}
+fn kt_atex_search(cwd const byte[:], query const byte[:], exact bool, page int, out byte[>..]&) bool {
+	out.clear();
+	let tq = trim(query);
+	if tq.len == 0 { out.append("query required"); return false; }
+	let pd = kt_proj_atex(cwd);
+	let pg = if page > 0 { page } else { 1 };
+	if kt_atex_run(str("search ", shq(tq), if exact { " --exact" } else { "" }, " --k 9 --max-chars 5777 --page ", pg, " --atex-dir ", shq(pd[..])), out) && !starts_with(trim(out[..]), "(no ") { return true; }
+	kt_file_search(cwd, tq, "", "", out)
+}
+fn kt_atex_where(cwd const byte[:], query const byte[:], path_pfx const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let tq = trim(query);
+	if tq.len == 0 { out.append("query required"); return false; }
+	let pd = kt_proj_atex(cwd);
+	let pf = trim(path_pfx);
+	if kt_atex_run(str("where ", shq(tq), " --k 12", if pf.len > 0 { str(" --path ", shq(pf)) } else { str("") }, " --atex-dir ", shq(pd[..])), out) && !starts_with(trim(out[..]), "(no ") { return true; }
+	kt_file_search(cwd, tq, pf, "", out)
+}
+fn kt_atex_recall(cwd const byte[:], key const byte[:], query const byte[:], lines const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let tk = trim(key);
+	if tk.len == 0 { out.append("key required"); return false; }
+	let pd = kt_proj_atex(cwd);
+	let tq = trim(query); let tl = trim(lines);
+	let flags = str(if tq.len > 0 { str(" --query ", shq(tq)) } else { str("") }, if tl.len > 0 { str(" --lines ", shq(tl)) } else { str("") }, " --max-chars 7777");
+	if kt_atex_run(str("recall ", shq(tk), flags, " --atex-dir ", shq(pd[..])), out) && !starts_with(trim(out[..]), "(not found)") { return true; }
+	let md = kt_merc_dir();
+	if kt_atex_run(str("recall ", shq(tk), flags, " --atex-dir ", shq(md[..])), out) && !starts_with(trim(out[..]), "(not found)") { return true; }
+	if out.len == 0 { out.append(str("entry not found: ", tk)); }
+	false
+}
+fn kt_atex_remember(cwd const byte[:], key const byte[:], text const byte[:], out byte[>..]&) bool {
+	out.clear();
+	let tk = trim(key); let tt = trim(text);
+	if tk.len == 0 || tt.len == 0 { out.append("key and text required"); return false; }
+	let pd = kt_proj_atex(cwd);
+	if kt_atex_run(str("remember ", shq(tk), " --text ", shq(cut_utf8(tt, 9777)), " --atex-dir ", shq(pd[..])), out) { return true; }
+	kt_mem_put(tk, tt, "agent", out)
+}
+fn kt_merc_terms(q const byte[:]) byte[>..] {
+	let tail = if q.len > 280 { q[q.len - 280..] } else { q };
+	var o byte[>..] = []; var cur byte[>..] = []; var seen byte[>..][>..] = [];
+	for i in 0..tail.len + 1 {
+		let c = if i < tail.len { tail[i] } else { ' ' };
+		if isalnum(c) || c == '_' { cur.push(c); continue; }
+		if cur.len >= 3 {
+			let wl = lc(cur[..]);
+			var skip = wl == "the" || wl == "and" || wl == "for" || wl == "with" || wl == "what" || wl == "which" || wl == "from" || wl == "that" || wl == "this" || wl == "into";
+			for sw in seen { if sw == wl { skip = true; break; } }
+			if !skip && o.len + cur.len + 1 <= 180 {
+				seen.push(copy(wl));
+				if o.len > 0 { o.push(' '); }
+				o.append(cur[..]);
+			}
+		}
+		cur.clear();
+	}
+	o
+}
+fn kt_merc_stream(cid const byte[:], sink const byte[:], chunk const byte[:], query const byte[:], budget_tok int, k_ev int, out byte[>..]&) bool {
+	out.clear();
+	if getenv_or("AMNI_MERC_STREAM", "1") == "0" || kt_atex_bin().len == 0 { return false; }
+	var sid byte[>..] = [];
+	for c in cid { if (isalnum(c) || c == '_' || c == '-') && sid.len < 48 { sid.push(c); } }
+	if sid.len == 0 { sid.append("merc"); }
+	let md = kt_merc_dir();
+	var tf byte[>..] = [];
+	if chunk.len > 0 {
+		tf = str(term_dir(), "/.mxs-", time_ns(), ".txt");
+		if !write_file(tf[..], chunk) { tf.clear(); }
+	}
+	let qt = kt_merc_terms(query);
+	let uq = if qt.len >= 3 { qt[..] } else { cut_utf8(trim(query), 180) };
+	let bud = max(97, budget_tok);
+	let kv = max(2, k_ev);
+	let ok = kt_atex_run(str("stream ", shq(sid[..]), if sink.len > 0 { str(" --sink ", shq(cut_utf8(sink, 900))) } else { str("") }, if tf.len > 0 { str(" --file ", shq(tf[..])) } else if chunk.len > 0 { str(" --text ", shq(cut_utf8(chunk, 4000))) } else { str("") }, if uq.len > 0 { str(" --query ", shq(uq)) } else { str("") }, " --budget ", bud, " --k ", kv, " --atex-dir ", shq(md[..])), out);
+	if tf.len > 0 { delete_file(tf[..]); }
+	ok && out.len > 0
 }
 fn kt_eq_ci(a const byte[:], b const byte[:]) bool { if a.len != b.len { return false; } for i in 0..a.len { if lower(a[i]) != lower(b[i]) { return false; } } true }
 fn kt_find_ci(hay const byte[:], needle const byte[:], from int) int {
@@ -361,24 +544,42 @@ fn kt_todo(cid const byte[:], act const byte[:], items_json const byte[:], out b
 	if read_file(p[..], raw) && raw.len > 0 { out.append(raw[..]); } else { out.append("[]"); }
 	true
 }
-fn kt_vision(url const byte[:], cwd const byte[:], path const byte[:], prompt const byte[:], out byte[>..]&) bool {
+fn kt_look_body(q const byte[:], mime const byte[:], b64 const byte[:], home bool) byte[>..] {
+	var body byte[>..] = [];
+	body.append("{\"messages\":[{\"role\":\"system\",\"content\":\"You look at pictures for another assistant that cannot see them. Answer the question first in one or two sentences. Then copy all readable text exactly, name the objects, characters or memes, and explain what is happening. Describe people by what you can see. Leave out anything you cannot see and say which parts are unclear.\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":"); jq(body, q);
+	body.append("},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:"); body.append(mime); body.append(";base64,"); body.append(b64); body.append("\"}}]}],\"max_tokens\":777");
+	if home { body.append(",\"temperature\":0.1,\"chat_template_kwargs\":{\"enable_thinking\":false}"); }
+	body.push('}'); body
+}
+fn kt_scaled(full const byte[:], side int, out byte[>..]&) bool {
+	let t = str(term_dir(), "/.look-", time_ns(), ".jpg"); var raw byte[>..] = []; out.clear();
+	run_command(str("ffmpeg -nostdin -y -v error -i ", shq(full), " -vf \"scale='min(", side, ",iw)':'min(", side, ",ih)':force_original_aspect_ratio=decrease\" -frames:v 1 -q:v 3 ", shq(t), " >/dev/null 2>&1"));
+	if read_file(t[..], raw) && raw.len > 0 { base64::encode(out, raw[..]); }
+	delete_file(t[..]); out.len > 0
+}
+fn kt_vision(url const byte[:], cwd const byte[:], path const byte[:], prompt const byte[:], out byte[>..]&, deep_at const byte[:] = "", fast_at const byte[:] = "") bool {
 	out.clear();
 	if trim(path).len == 0 || kt_bad_path(path) { out.append("image path required"); return false; }
 	let full = kt_resolve(cwd, path);
 	var raw byte[>..] = [];
-	if !read_file(full[..], raw) || raw.len == 0 || raw.len > 8000000 { out.append(str("cannot read image ", full)); return false; }
-	let low = lc(full[..]);
-	let mime = if ends_with(low[..], ".png") { "image/png" } else if ends_with(low[..], ".webp") { "image/webp" } else { "image/jpeg" };
-	var b64 byte[>..] = []; base64::encode(b64, raw[..]);
-	let q = if trim(prompt).len > 0 { trim(prompt) } else { "Describe this image concisely and note any text or details." };
-	var body byte[>..] = [];
-	body.append("{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":"); jq(body, q);
-	body.append("},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:"); body.append(mime); body.append(";base64,"); body.append(b64[..]); body.append("\"}}]}],\"max_tokens\":777}");
-	var d = json::Doc{}; var m = -1; var err byte[>..] = [];
-	if !llm_post(url, body[..], d, m, err) {
-		out.append(str("image loaded (", raw.len, " bytes, ", mime, "); current model endpoint does not support multimodal vision (", cut_utf8(err[..], 177), ")"));
-		return false;
+	if !read_file(full[..], raw) || raw.len == 0 || raw.len > 33000000 { out.append(str("cannot read image ", full)); return false; }
+	let low = lc(full[..]); var mime = if ends_with(low[..], ".png") { "image/png" } else if ends_with(low[..], ".webp") { "image/webp" } else { "image/jpeg" };
+	var big byte[>..] = []; if kt_scaled(full[..], 1400, big) { mime = "image/jpeg"; } else if raw.len > 8000000 { out.append(str("cannot read image ", full)); return false; } else { base64::encode(big, raw[..]); }
+	let q = if trim(prompt).len > 0 { cut_utf8(trim(prompt), 400) } else { "What is in this picture?" };
+	var d = json::Doc{}; var m = -1; var err byte[>..] = []; var key byte[>..] = []; llm_key(key);
+	SIDE = true; var got = llm_try(url, key[..], llm_model(kt_look_body(q, mime, big[..], contains(url, "//127.0.0.1:")))[..], d, m, err); SIDE = false;
+	if !got {
+		for deep in [true, false] {
+			var small byte[>..] = []; if !deep && !kt_scaled(full[..], 575, small) { continue; }
+			var d2 = json::Doc{}; let own = if deep { deep_at } else { fast_at }; let at = if own.len > 0 { str(own) } else { getenv_or(if deep { "AMI_VISION_URL" } else { "AMI_VISION_FAST_URL" }, if deep { "http://127.0.0.1:8798" } else { "http://127.0.0.1:8799" }) };
+			let r = net::http_json("POST", str(at, "/v1/chat/completions"), "", kt_look_body(q, if deep { mime } else { "image/jpeg" }, if deep { big[..] } else { small[..] }, true), if deep { 177000 } else { 37000 });
+			if r.status != 200 { continue; }
+			let root, e = json::parse(r.body, d2); let ans = trim(jstr(d2, json::member(d2, json::member(d2, json::element(d2, json::member(d2, root, "choices"), 0), "message"), "content")));
+			if e.len == 0 && ans.len > 0 { out.append(ans); return true; }
+		}
+		SIDE = true; got = llm_post(url, kt_look_body(q, mime, big[..], false), d, m, err); SIDE = false;
 	}
+	if !got { out.append(str("Nobody could look at this picture: the current model cannot see images and the local picture readers did not answer (", cut_utf8(err[..], 177), "). Tell the user you could not see it.")); return false; }
 	let ans = jstr(d, json::member(d, m, "content"));
 	out.append(if ans.len > 0 { ans } else { "(no vision output)" }); true
 }

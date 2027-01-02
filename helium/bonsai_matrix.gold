@@ -1,0 +1,160 @@
+use std
+into bonsai_matrix.amni
+```amni
+import os;
+import gpu;
+import lutgpu;
+namespace bonsai_matrix;
+const U = 3;
+const F = 4;
+const H = 5;
+const B = 2;
+const MA = 15;
+const MB = 16;
+const MC = 17;
+var words u32[>..] = [];
+var constants u32[>..] = [];
+var kvs int[>..] = [];
+var next_id = 57;
+var insertion = 0;
+fn fresh() int { let n = next_id; next_id += 1; n }
+fn op(code int, a int = -1, b int = -1, c int = -1, d int = -1, e int = -1, f int = -1, g int = -1, h int = -1, i int = -1, j int = -1) {
+	let at = words.len; words.push(0);
+	for x in [a,b,c,d,e,f,g,h,i,j] { if x < 0 { break; } words.push(x as! u32); }
+	words[at] = (((words.len-at) << 16) | code) as! u32;
+}
+fn val(code int, ty int, a int = -1, b int = -1, c int = -1, d int = -1, e int = -1) int {
+	let r = fresh(); op(code,ty,r,a,b,c,d,e); r
+}
+fn literal(code int, id int, s const byte[:]) {
+	let at = words.len; words.push(0);
+	if id > 0 { words.push(id as u32); }
+	for i in (s.len/4+1) {
+		var v = 0;
+		for j in 4 { if 4*i+j < s.len { v |= (s[4*i+j] as int) << (8*j); } }
+		words.push(v as! u32);
+	}
+	words[at] = (((words.len-at) << 16) | code) as! u32;
+}
+fn u(x int) int {
+	for i in (kvs.len/2) { if kvs[i*2] == x { return kvs[i*2+1]; } }
+	let r = fresh(); kvs.push(x); kvs.push(r);
+	for n in [262187,U,r,x] { constants.push(n as! u32); }
+	r
+}
+fn add(x int, y int) int { val(128,U,x,y) }
+fn mul(x int, y int) int { val(132,U,x,y) }
+fn off(x int, y int) int { if y == 0 { x } else { add(x,u(y)) } }
+fn sh(x int, y int) int { val(194,U,x,u(y)) }
+fn dest(x int) int { val(65,26,28,u(0),x) }
+fn uni(i int) int { val(61,U,val(65,22,23,u(i))) }
+fn start(wg int, shared int) {
+	words.clear(); constants.clear(); kvs.clear(); next_id = 57;
+	for x in [0x07230203,0x00010300,0,0,0] { words.push(x as! u32); }
+	for x in [1,9,61,5345,6022] { op(17,x); }
+	literal(10,0,"SPV_KHR_vulkan_memory_model");
+	literal(10,0,"SPV_KHR_cooperative_matrix");
+	literal(11,7,"GLSL.std.450");
+	op(14,0,3);
+	op(15,5,40,0x6e69616d,0,31,32,33,34,35);
+	op(16,40,17,wg,1,1);
+	op(71,31,11,29); op(71,32,11,26); op(71,33,11,40); op(71,34,11,41); op(71,35,11,36);
+	op(71,18,6,4); op(71,19,6,4);
+	for t in [20,21,24] { op(71,t,2); op(72,t,0,35,0); }
+	for i in 5 { op(72,20,i+1,35,4*(i+1)); }
+	for i in 3 { let id = if i == 0 { 23 } else { 26+i }; op(71,id,34,0); op(71,id,33,i); }
+	op(71,27,24);
+	op(19,1); op(20,B); op(21,U,32,0); op(22,F,32); op(22,H,16); op(23,6,U,3); op(23,8,F,2); op(23,9,H,2);
+	op(33,10,1); op(21,44,32,1);
+	insertion = words.len;
+	op(4456,MA,H,u(3),u(16),u(16),u(0));
+	op(4456,MB,H,u(3),u(16),u(16),u(1));
+	op(4456,MC,F,u(3),u(16),u(16),u(2));
+	op(29,18,U); op(29,19,F); op(30,20,U,U,U,U,U,U); op(30,21,18); op(30,24,19);
+	op(32,22,2,U); op(32,25,12,U); op(32,26,12,F);
+	op(32,11,2,20); op(32,12,12,21); op(32,13,12,24); op(32,14,1,U); op(32,29,1,6);
+	op(59,11,23,2); op(59,12,27,12); op(59,13,28,12);
+	for i in [31,33,34,35] { op(59,14,i,1); }
+	op(59,29,32,1);
+	op(28,36,U,u(shared)); op(32,37,4,36); op(32,38,4,U); op(59,37,39,4);
+	op(43,F,41,0); op(44,MC,42,41);
+	op(54,1,40,0,10); op(248,43);
+}
+fn finish(out u32[>..]&) {
+	op(253); op(56); words[3] = next_id as u32;
+	out.clear(); out.append(words[..insertion]); out.append(constants[..]); out.append(words[insertion..]);
+}
+fn times(x int, v int) int { if v == 1 { x } else { mul(x,u(v)) } }
+fn make(out u32[>..]&, ty int, nr int, nt int, rm int, tm int) {
+	let wg = nr*nt*32;
+	let rows = nr*rm*16;
+	let tokens = nt*tm*16;
+	start(wg,4);
+	let group = val(81,U,val(61,6,32),0);
+	let wave = val(61,U,33);
+	let nrow = uni(0); let cols = uni(1); let count = uni(2);
+	let ytiles = val(134,U,nrow,u(rows));
+	let tokenTile = val(134,U,group,ytiles);
+	let tiles = val(134,U,count,u(tokens));
+	let head = val(134,U,tokenTile,tiles);
+	let row = times(val(137,U,group,ytiles),rows);
+	let tok = times(val(137,U,tokenTile,tiles),tokens);
+	let wo = if ty == 0 { uni(3) } else { add(uni(3),sh(mul(sh(head,2),mul(cols,nrow)),1)) };
+	let xo = if ty == 0 { uni(4) } else { add(uni(4),sh(mul(head,mul(cols,count)),1)) };
+	let stride = if ty == 2 { u(4096) } else { nrow };
+	let yo = if ty == 0 { uni(5) } else { add(uni(5),mul(head,if ty == 2 { nrow } else { mul(count,nrow) })) };
+	let r = times(val(137,U,wave,u(nr)),rm*16);
+	let t = times(val(134,U,wave,u(nr)),tm*16);
+	let first = u(0); let end = cols;
+	let header = fresh(); let body = fresh(); let tail = fresh(); let done = fresh(); let inc = fresh();
+	var acc int[64] = [0;64]; var step int[64] = [0;64];
+	for i in rm*tm { step[i] = fresh(); }
+	op(249,header); op(248,header);
+	let k = val(245,U,first,43,inc,tail);
+	for i in rm*tm { acc[i] = val(245,MC,42,43,step[i],tail); }
+	let take = val(176,B,k,end);
+	op(246,done,tail,0); op(250,take,body,done); op(248,body);
+	let xi = add(xo,times(add(add(tok,t),mul(sh(k,4),count)),8));
+	let wi0 = add(wo,times(add(add(row,r),mul(sh(k,4),nrow)),8));
+	var left int[8] = [0;8]; var right int[8] = [0;8];
+	for i in tm { left[i] = val(4457,MA,val(65,25,27,u(0),off(xi,i*128)),u(0),u(8),2,16); }
+	for j in rm { right[j] = val(4457,MB,val(65,25,27,u(0),off(wi0,j*128)),u(1),u(8),2,16); }
+	for i in tm { for j in rm { let p = i*rm+j; op(4459,MC,step[p],left[i],right[j],acc[p]); } }
+	op(249,tail); op(248,tail); op(128,U,inc,k,u(16)); op(249,header);
+	op(248,done);
+	let dst = add(add(yo,add(row,r)),mul(add(tok,t),stride));
+	for i in tm { for j in rm { op(4458,dest(add(off(dst,j*16),times(stride,i*16))),acc[i*rm+j],u(0),stride); } }
+	finish(out);
+}
+var packed u32[>..] = [];
+var large u32[>..] = [];
+var shader u32[>..] = [];
+var score u32[>..] = [];
+var value u32[>..] = [];
+fn initialize() bool {
+	if shader.len > 0 { return true; }
+	if !lutgpu::matrix_init() { return false; }
+	packed.resize((12800+1024)*4096/2+1024*12800/2,0);
+	if !gpu::keep(bytes_of(packed[..])) { return false; }
+	make(shader,0,4,2,4,4);
+	make(large,0,1,4,2,8);
+	make(score,1,2,2,4,4);
+	make(value,2,2,2,4,4);
+	true
+}
+fn dispatch(spv const u32[:], id int, rows u32, cols u32, count u32, wo u32, xo u32, yo u32, groups u32, width u32, buf f32[:]) {
+	var un byte[>..] = [];
+	for q in [rows,cols,count,wo,xo,yo] { un.append(bytes_of(q)); }
+	if !gpu::begin_group(bytes_of(spv),id,2,32) { exit(23); }
+	gpu::arg(bytes_of(packed[..]),false); gpu::arg(bytes_of(buf),true);
+	if !gpu::go(groups*width,un,width) { exit(24); }
+}
+fn multiply(rows u32, cols u32, count u32, yo u32, buf f32[:]) {
+	if count%512 == 0 { dispatch(large[..],8751757,rows,cols,count,0,rows*cols/2,yo,(rows/32)*(count/512),128,buf); return; }
+	dispatch(shader[..],8751751,rows,cols,count,0,rows*cols/2,yo,(rows/256)*(count/128),256,buf);
+}
+fn attention(count u32, keys u32, yo u32, weighted bool, buf f32[:]) {
+	if weighted { dispatch(value[..],8751753,128,keys,count,keys*512,keys*1024,yo,32*(count/128),128,buf); }
+	else { dispatch(score[..],8751752,keys,128,count,0,keys*1024,yo,32*(count/128)*(keys/128),128,buf); }
+}
+```

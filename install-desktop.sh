@@ -34,12 +34,14 @@ elif [ -z "$SRC" ]; then
   if [ -f "$DIR/amni-ai-desktop" ]; then SRC="$DIR"; else SRC="$DIR/payload"; fi
 fi
 if [ ! -x "$SRC/amni-ai-desktop" ] || [ ! -x "$SRC/amni-ai-agent" ]; then echo "Payload $SRC is missing amni-ai-desktop or amni-ai-agent."; exit 1; fi
-mkdir -p "$APP/assets" "$APPS"
+mkdir -p "$APP/assets" "$APPS" "$HOME/.local/bin"
 rm -rf "$APP/assets"
 mkdir -p "$APP/assets"
 cp "$SRC/amni-ai-desktop" "$SRC/amni-ai-agent" "$APP/"
 cp -r "$SRC/assets/." "$APP/assets/"
 chmod +x "$APP/amni-ai-desktop" "$APP/amni-ai-agent"
+ln -sfn "$APP/amni-ai-desktop" "$HOME/.local/bin/amni-ai-desktop"
+ln -sfn "$APP/amni-ai-agent" "$HOME/.local/bin/amni-ai"
 for s in 64 128 256 512; do
   mkdir -p "$ICONS/${s}x${s}/apps"
   if [ -f "$SRC/assets/icon-${s}.png" ]; then cp "$SRC/assets/icon-${s}.png" "$ICONS/${s}x${s}/apps/amni-ai-desktop.png"; fi
@@ -54,7 +56,7 @@ Exec=$APP/amni-ai-desktop
 Icon=amni-ai-desktop
 Terminal=false
 Categories=Development;
-Keywords=AI;agent;chat;ollama;helium;
+Keywords=AI;agent;chat;helium;amnitex;vulkan;
 StartupWMClass=amni-ai-desktop
 StartupNotify=true
 ENTRY

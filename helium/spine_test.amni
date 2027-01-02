@@ -115,6 +115,12 @@ fn test_loop_drive() {
 	let ok2 = agent_chat(url, "You are a test assistant.", "now report it again", ms, 30, "loop7", tr2, o2);
 	var s2 = Spine{}; spine_open("loop7", s2);
 	check("a new turn walks a fresh 22 steps and keeps the old journal", ok2 && s2.turns == 2 && s2.done.len == 22 && s2.steps.len < 30 && file_exists(spine_file(s2, ".spine.history.jsonl")));
+	var tr3 byte[>..] = []; var o3 byte[>..] = [];
+	let ok3 = agent_chat(url, "You are a test assistant.", "parse the config file and report the port number", ms, 30, "fresh_conv", tr3, o3);
+	check("a brand-new conversation recalls lessons saved by earlier Spine turns", ok3 && contains(tr3, "spine recalled ") && contains(tr3, "Haven skill memory"));
+	var sf = Spine{}; spine_open("fresh_conv", sf);
+	let want_l = if sc == "revise" { "name the port number" } else { "skills_list" };
+	check("recalled lesson carries verified how or tested revise pitfall into new conversation", contains(sf.lessons, want_l));
 }
 fn test_loop_rebase() {
 	let url = getenv_or("SPINE_TEST_URL", ""); if url.len == 0 { return; }
@@ -178,6 +184,10 @@ fn test_correction_turns() {
 	var s3 = Spine{}; spine_open("corr1", s3);
 	check("direct user correction drops confidence sharply", ok3 && c1 - s3.conf >= 300 && contains(tr3, "user correction detected"));
 	check("direct user correction sends it back to re-check assumptions", s3.recheck == 1 && s3.revisit == 1);
+	check("direct user correction saves a pitfall lesson and credits loss", contains(tr3, "spine learned pitfall lesson from correction"));
+	var sn = Spine{}; spine_open("corr_fresh", sn); var tr4 byte[>..] = [];
+	let rn = spine_recall_lessons(sn, "parse the config file and check the port", tr4);
+	check("new conversation recalls user correction pitfall from Haven skill memory", rn >= 1 && contains(sn.lessons, "9090"));
 }
 fn main() {
 	test_steps();

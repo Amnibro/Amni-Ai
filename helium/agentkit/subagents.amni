@@ -40,9 +40,10 @@ fn sub_run(tasks byte[>..][>..]&, out byte[>..]&) bool {
 	let par = sub_parallel(llm_url(), n);
 	let tok = getenv_or("AMNI_SUB_TOKENS", "1777");
 	let steps = getenv_or("AMNI_SUB_STEPS", "7");
+	let wd = getenv_or("AMNI_WORKDIR", "");
 	var sh byte[>..] = [];
 	sh.append("cat "); sh.append(str(dir, "/", run, ".jobs")); sh.append(" | xargs -P "); sh.append(str(par)); sh.append(" -I{} sh -c 'AMNI_CTX_ID=\"$1\" AMNI_CTX_TOKENS=");
-	sh.append(tok); sh.append(" AMNI_TOOL_STEPS="); sh.append(steps); sh.append(" AMNI_SUB_PARALLEL= ");
+	sh.append(tok); sh.append(" AMNI_TOOL_STEPS="); sh.append(steps); if wd.len > 0 { sh.append(" AMNI_WORKDIR="); sh.append(shq_sub(wd)); } sh.append(" AMNI_SUB_PARALLEL= ");
 	sh.append(shq_sub(bin)); sh.append(" chat \"$(cat "); sh.append(shq_sub(str(dir, "/"))); sh.append("$1.task)\" > "); sh.append(shq_sub(str(dir, "/"))); sh.append("$1.out 2> "); sh.append(shq_sub(str(dir, "/"))); sh.append("$1.err' _ {}");
 	let rc = run_command(sh);
 	out.push('[');

@@ -157,11 +157,30 @@ fn deliver_all(d json::Doc&, targets int, label const byte[:], text const byte[:
 	json::each(d, targets) { t => var e byte[>..] = []; if !deliver_one(d, t, label, text, e) { bad++; report.append(jstr(d, json::member(d, t, "type"))); report.append(": "); report.append(e); report.append("; "); } };
 	bad
 }
+fn judge_brace_end(t const byte[:], s int) int {
+	var depth = 0; var ins = false; var esc = false; var i = s;
+	while i < t.len {
+		let c = t[i];
+		if ins { if esc { esc = false; } else if c == '\\' { esc = true; } else if c == '"' { ins = false; } }
+		else if c == '"' { ins = true; } else if c == '{' { depth++; } else if c == '}' { depth--; if depth == 0 { return i + 1; } }
+		i++;
+	}
+	-1
+}
 fn judge_parse(text const byte[:], reason byte[>..]&, next byte[>..]&) bool {
 	reason.clear(); next.clear();
-	let s = find(text, "{", 0);
+	var best = -1; var best_e = -1; var s = find(text, "{", 0);
+	while s >= 0 {
+		let e = judge_brace_end(text, s);
+		if e > s {
+			var td = json::Doc{}; let tr, te = json::parse(text[s..e], td);
+			if te.len == 0 && json::member(td, tr, "done") >= 0 { best = s; best_e = e; }
+		}
+		s = find(text, "{", s + 1);
+	}
 	var d = json::Doc{};
-	let root, err = json::parse(if s >= 0 { text[s..] } else { text }, d);
+	let slice = if best >= 0 { text[best..best_e] } else { let s0 = find(text, "{", 0); if s0 >= 0 { text[s0..] } else { text } };
+	let root, err = json::parse(slice, d);
 	if err.len != 0 { reason.append("judge reply was not JSON"); return false; }
 	reason.append(jstr(d, json::member(d, root, "reason"))); next.append(jstr(d, json::member(d, root, "next")));
 	let dn, ok = json::as_bool(d, json::member(d, root, "done"));

@@ -49,17 +49,19 @@ fn msg_text(line const byte[:], cap int) byte[>..] {
 }
 fn ctx_from(c Ctx&, from int) int { var t = tok_est(ctx_sys_text(c).len); if c.toks.len > 0 && from > 0 { t += c.toks[0]; } for i in max(from, 1)..c.toks.len { t += c.toks[i]; } t }
 fn ctx_compress<F>(c Ctx&, budget int, keep int) int {
-	var folded = 0;
+	var folded = 0; var k_use = keep;
 	while ctx_tokens(c) > budget {
-		let lim = c.offs.len - keep;
+		let lim = c.offs.len - k_use;
 		var cut = c.upto;
 		while ctx_from(c, cut) > budget && cut < lim { cut++; }
 		while cut > c.upto && c.kinds[cut] == 2 { cut--; }
 		if cut <= c.upto { cut = lim; while cut > c.upto && c.kinds[cut] == 2 { cut--; } }
-		if cut <= c.upto { break; }
+		if cut <= c.upto { if k_use > 2 && c.offs.len - c.upto > 2 { k_use = 2; continue; } break; }
 		var txt byte[>..] = [];
 		for i in c.upto..cut { txt.append(msg_text(ctx_msg(c, i), 1500)); txt.push('\n'); }
-		let ns = F(c.sum, txt);
+		let rb = find(c.sum, "\n\n[spine readback:", 0);
+		let prev = if rb >= 0 { c.sum[..rb] } else { c.sum[..] };
+		let ns = F(prev, txt);
 		if ns.len == 0 { SUM_FAILED = true; break; }
 		ctx_ckpt_save(c);
 		c.sum.clear(); c.sum.append(ns);
@@ -126,10 +128,21 @@ fn project_notes(start const byte[:]) byte[>..] {
 	var d byte[>..] = []; d.append(start);
 	while d.len > 0 { dirs.push(copy(d)); if d == "/" { break; } let p = str(parent_dir(d)); if p.len == 0 || p == d { break; } d.clear(); d.append(p); }
 	let nv = getenv_or("AMNI_CONTEXT_FILES", "AGENTS.md"); if nv == "0" { return str(""); } let names = split(nv, ':');
-	let cap, cok = parse_int(getenv_or("AMNI_CONTEXT_FILES_BYTES", str(max(7000, SPILL_CAP))));
-	var o byte[>..] = [];
-	var k = dirs.len;
-	while k > 0 { k--; for n in names { var t byte[>..] = []; let p = str(dirs[k], if dirs[k] == "/" { "" } else { "/" }, n); if read_file(p, t) && t.len > 0 && o.len < (if cok { cap } else { 7000 }) { o.append("\n\n# "); o.append(p); o.push('\n'); o.append(cut_utf8(t, (if cok { cap } else { 7000 }) - o.len)); } } }
+	let cap, cok = parse_int(getenv_or("AMNI_CONTEXT_FILES_BYTES", str(max(14777, SPILL_CAP))));
+	let lim = if cok && cap > 0 { cap } else { 14777 };
+	var paths byte[>..][>..] = []; var bodies byte[>..][>..] = []; var used = 0;
+	for i in 0..dirs.len {
+		for n in names {
+			var t byte[>..] = []; let p = str(dirs[i], if dirs[i] == "/" { "" } else { "/" }, n);
+			if read_file(p, t) && t.len > 0 && used < lim {
+				let per = if i == 0 { min(lim - used, max(7777, lim / 2)) } else { min(lim - used, 5777) };
+				let chunk = str(cut_utf8(t, per));
+				paths.push(copy(p)); bodies.push(copy(chunk)); used += chunk.len + p.len + 5;
+			}
+		}
+	}
+	var o byte[>..] = []; var k = paths.len;
+	while k > 0 { k--; o.append("\n\n# "); o.append(paths[k]); o.push('\n'); o.append(bodies[k]); }
 	o
 }
 fn ctl_path(id const byte[:]) byte[>..] { str(ctx_root(), "/", id, ".ctl") }
@@ -150,7 +163,7 @@ fn budget_check(b Budget&, step int, note byte[>..]&) bool {
 	let last = step >= b.steps || (b.tokens > 0 && b.used >= b.tokens) || (b.secs > 0 && el >= b.secs);
 	let warn = !b.warned && (step * 10 >= b.steps * 7 || (b.tokens > 0 && b.used * 10 >= b.tokens * 7) || (b.secs > 0 && el * 10 >= b.secs * 7));
 	if last { note.append(str("[budget] This is your final step (step ", step, " of ", b.steps, ", ", b.used, " tokens, ", el, "s). Tools are off: answer now with what you have and say what is left.")); }
-	else if warn { b.warned = true; note.append(str("[budget] Step ", step, " of ", b.steps, " (", b.used, if b.tokens > 0 { str(" of ", b.tokens) } else { str("") }, " tokens, ", el, if b.secs > 0 { str(" of ", b.secs) } else { str("") }, "s). Start wrapping up.")); }
+	else if warn { b.warned = true; note.append(str("[budget] Step ", step, " of ", b.steps, " (", b.used, if b.tokens > 0 { str(" of ", b.tokens) } else { str("") }, " tokens, ", el, if b.secs > 0 { str(" of ", b.secs) } else { str("") }, "s). Start wrapping up: stop broad exploration, apply your concrete edits now if any are needed, and run your build/test check before tools turn off.")); }
 	last
 }
 fn ref_term(c byte) bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || c == ')' || c == '"' || c == '\'' }

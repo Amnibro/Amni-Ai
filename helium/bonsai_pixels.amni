@@ -1,0 +1,143 @@
+import os;
+import math;
+namespace bonsai_pixels;
+fn read16(b const byte[:], i int) u32 { (b[i] as u32)|((b[i+1] as u32)<<8) }
+fn write16(b byte[:], i int, v u32) { b[i]=(v&255) as! byte; b[i+1]=((v>>8)&255) as! byte; }
+fn rint(v f32) int { if v>=0.0 { (v+0.5) as! int } else { (v-0.5) as! int } }
+fn clamp_i(v int, lo int, hi int) int { if v<lo { lo } else if v>hi { hi } else { v } }
+fn tile_bytes(ttype int) int { if ttype==8 { 272 } else if ttype==12 { 144 } else if ttype==13 { 176 } else if ttype==14 { 210 } else { 0 } }
+fn code(b const byte[:], j int, i int) int {
+	if b.len==144 { return ((b[16+(j>>1)*32+i] as int)>>((j&1)*4))&15; }
+	if b.len==176 { return (((b[48+(j>>1)*32+i] as int)>>((j&1)*4))&15)|((((b[16+i] as int)>>j)&1)<<4); }
+	(((b[(j>>2)*64+(j&1)*32+i] as int)>>((j&2)*2))&15)|((((b[128+(j>>2)*32+i] as int)>>((j&3)*2))&3)<<4)
+}
+fn replace_bits(b byte[:], idx int, shift int, mask int, v int) { b[idx]=(((b[idx] as int)&(255-(mask<<shift)))|((v&mask)<<shift)) as! byte; }
+fn digits(b byte[:], j int, i int, q int) {
+	if b.len==144 { replace_bits(b,16+(j>>1)*32+i,(j&1)*4,15,q); return; }
+	if b.len==176 { replace_bits(b,48+(j>>1)*32+i,(j&1)*4,15,q); replace_bits(b,16+i,j,1,q>>4); return; }
+	replace_bits(b,(j>>2)*64+(j&1)*32+i,(j&2)*2,15,q);
+	replace_bits(b,128+(j>>2)*32+i,(j&3)*2,3,q>>4);
+}
+fn scales(b const byte[:], j int, h int, d f32&, bias f32&) {
+	if b.len==144 || b.len==176 {
+		let r=j&3; let a=b[4+r] as int; let m=b[8+r] as int; let z=b[12+r] as int;
+		d=f16_lo(read16(b,0))*((if j<4 { a&63 } else { (z&15)|((a>>6)<<4) }) as f32);
+		bias=f16_lo(read16(b,2))*((if j<4 { m&63 } else { (z>>4)|((m>>6)<<4) }) as f32);
+		return;
+	}
+	let s=b[192+j*2+h] as int;
+	d=f16_lo(read16(b,208))*((if s>127 { s-256 } else { s }) as f32);
+	bias=d*32.0;
+}
+fn unpack(b const byte[:], x f32[:]) {
+	for k in 16 {
+		var d f32=0.0; var bias f32=0.0; scales(b,k>>1,k&1,d,bias);
+		for n in 16 { let q=code(b,k>>1,(k&1)*16+n); x[k*16+n]=if b.len==210 { d*((q-32) as f32) } else { d*(q as f32)-bias }; }
+	}
+}
+fn unpack_tile256(ttype int, raw const byte[:], out f32[:]) {
+	if ttype==8 {
+		for blk in 8 {
+			let off=blk*34; let d=f16_lo(read16(raw,off));
+			for i in 32 { let bv=raw[off+2+i] as int; out[blk*32+i]=d*((if bv>127 { bv-256 } else { bv }) as f32); }
+		}
+		return;
+	}
+	unpack(raw,out);
+}
+fn src_block(index int, count int, width int, output bool, order const int[:]) int {
+	if output { let span=width/order.len; return (index/width)*width+span*order[(index%width)/span]+index%span; }
+	let span=count/order.len; order[index/span]*span+index%span
+}
+fn encode(b byte[:], t int, h u32, clipped int&) bool {
+	if (h&31744)==31744 { print("atlas error nonfinite pixel"); exit(1); }
+	let j=t>>5; let i=t&31;
+	var d f32=0.0; var bias f32=0.0; scales(b,j,i>>4,d,bias);
+	if d==0.0 { clipped+=1; return false; }
+	let target=(f16_lo(h)+bias)/d;
+	let limit f32=if b.len==144 { 15.0 } else if b.len==176 { 31.0 } else { 63.0 };
+	if target< -0.5 || target>limit+0.5 { clipped+=1; }
+	let q=clamp_i(rint(min(max(target,0.0),limit)),0,limit as! int);
+	if q==code(b,j,i) { return false; }
+	digits(b,j,i,q); true
+}
+fn refit_q8(target const f32[:], dirty const bool[:], dst byte[:]) {
+	for blk in 8 {
+		if !dirty[blk] { continue; }
+		var mx f32=0.0;
+		for i in 32 { mx=max(mx,fabs(target[blk*32+i]) as f32); }
+		let dh=std_f32_to_f16(mx/127.0); let d=f16_lo(dh); let off=blk*34;
+		write16(dst,off,dh);
+		for i in 32 { let q=if d==0.0 { 0 } else { clamp_i(rint(target[blk*32+i]/d),-127,127) }; dst[off+2+i]=(q&255) as! byte; }
+	}
+}
+fn refit_qk(target const f32[:], dst byte[:], is_q4 bool) {
+	let limit f32=if is_q4 { 15.0 } else { 31.0 }; let qmax=if is_q4 { 15 } else { 31 };
+	var scw f32[8]=[0.0;8]; var mnw f32[8]=[0.0;8]; var mx_sc f32=0.0; var mx_mn f32=0.0;
+	for j in 8 {
+		var lo=target[j*32]; var hi=lo;
+		for i in 32 { let v=target[j*32+i]; lo=min(lo,v); hi=max(hi,v); }
+		mnw[j]=max(0.0,-lo); scw[j]=(hi+mnw[j])/limit;
+		mx_sc=max(mx_sc,scw[j]); mx_mn=max(mx_mn,mnw[j]);
+	}
+	let dh=std_f32_to_f16(mx_sc/63.0); let dmh=std_f32_to_f16(mx_mn/63.0);
+	let d=f16_lo(dh); let dm=f16_lo(dmh); write16(dst,0,dh); write16(dst,2,dmh);
+	var sc int[8]=[0;8]; var mn int[8]=[0;8];
+	for j in 8 {
+		sc[j]=if d==0.0 { 0 } else { clamp_i(rint(scw[j]/d),0,63) };
+		mn[j]=if dm==0.0 { 0 } else { clamp_i(rint(mnw[j]/dm),0,63) };
+	}
+	for r in 4 {
+		dst[4+r]=((sc[r]&63)|(((sc[r+4]>>4)&3)<<6)) as! byte;
+		dst[8+r]=((mn[r]&63)|(((mn[r+4]>>4)&3)<<6)) as! byte;
+		dst[12+r]=((sc[r+4]&15)|((mn[r+4]&15)<<4)) as! byte;
+	}
+	for t in 256 {
+		let j=t>>5; let de=d*(sc[j] as f32); let bi=dm*(mn[j] as f32);
+		let q=if de==0.0 { 0 } else { clamp_i(rint((target[t]+bi)/de),0,qmax) };
+		digits(dst,j,t&31,q);
+	}
+}
+fn refit_q6(target const f32[:], dst byte[:]) {
+	var ms f32[16]=[0.0;16]; var mx f32=0.0;
+	for s in 16 {
+		var sm f32=0.0;
+		for n in 16 { sm=max(sm,fabs(target[s*16+n]) as f32); }
+		ms[s]=sm/31.0; mx=max(mx,ms[s]);
+	}
+	let dh=std_f32_to_f16(mx/127.0); let d=f16_lo(dh); write16(dst,208,dh);
+	for s in 16 {
+		let sc=if d==0.0 { 0 } else { clamp_i(rint(ms[s]/d),0,127) };
+		dst[192+s]=sc as! byte; let de=d*(sc as f32);
+		for n in 16 {
+			let q=if de==0.0 { 32 } else { clamp_i(rint(target[s*16+n]/de)+32,0,63) };
+			digits(dst,s>>1,(s&1)*16+n,q);
+		}
+	}
+}
+fn pack_tile256(ttype int, target_f16 const u16[:], orig_raw const byte[:], dst_raw byte[:]) bool {
+	let nb=tile_bytes(ttype);
+	if nb==0 || orig_raw.len!=nb || dst_raw.len!=nb || target_f16.len!=256 { print("atlas error bad tile shape"); exit(1); }
+	for i in nb { dst_raw[i]=orig_raw[i]; }
+	var orig f32[256]=[0.0;256]; unpack_tile256(ttype,orig_raw,orig[..]);
+	var tgt f32[256]=[0.0;256]; var dirty_blk bool[8]=[false;8]; var any_dirty=false; var dirty_cnt=0;
+	for i in 256 {
+		let h=target_f16[i] as u32;
+		if (h&31744)==31744 { print("atlas error nonfinite pixel"); exit(1); }
+		tgt[i]=f16_lo(h);
+		if h!=std_f32_to_f16(orig[i]) { any_dirty=true; dirty_cnt+=1; dirty_blk[i>>5]=true; }
+	}
+	if !any_dirty { return false; }
+	if ttype==8 { refit_q8(tgt[..],dirty_blk[..],dst_raw); return true; }
+	var clipped=0;
+	if dirty_cnt<=32 {
+		for i in 256 {
+			let h=target_f16[i] as u32;
+			if h!=std_f32_to_f16(orig[i]) { let _=encode(dst_raw,i,h,clipped); }
+		}
+		if clipped==0 { return true; }
+		for i in nb { dst_raw[i]=orig_raw[i]; }
+	}
+	if ttype==14 { refit_q6(tgt[..],dst_raw); } else { refit_qk(tgt[..],dst_raw,ttype==12); }
+	true
+}

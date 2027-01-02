@@ -1,9 +1,9 @@
-var PLAN_CID byte[>..] = [];
 import os;
 import json;
 import agentkit.sys;
 import agentkit.context;
 import agentkit.terminal;
+var PLAN_CID byte[>..] = [];
 struct Plan { state byte[>..] = [], text byte[>..] = [], why byte[>..] = [], files int = 0, risk int = 0, rev int = 0 }
 fn plan_path(id const byte[:]) byte[>..] { str(ctx_root(), "/", id, ".plan") }
 fn plan_policy() byte[>..] { let p = lc(trim(getenv_or("AMNI_PLAN_POLICY", "worthwhile"))); if p == "always" || p == "skip" { p } else { str("worthwhile") } }
@@ -43,9 +43,11 @@ fn plan_ext_ok(e const byte[:]) bool {
 fn plan_token_path(cwd const byte[:], tok const byte[:], out byte[>..]&) bool {
 	out.clear();
 	var t = str(tok);
+	if t.len > 2 && (t[0] == '1' || t[0] == '2') && t[1] == '>' { t = str(t[2..]); }
 	while t.len > 0 && (t[0] == '\'' || t[0] == '"' || t[0] == '(' || t[0] == '<' || t[0] == '>' || t[0] == '=') { t = str(t[1..]); }
 	while t.len > 0 && (t[t.len - 1] == '\'' || t[t.len - 1] == '"' || t[t.len - 1] == ')' || t[t.len - 1] == ';' || t[t.len - 1] == ',' || t[t.len - 1] == ':') { t = str(t[..t.len - 1]); }
-	if t.len < 2 || t.len > 240 || starts_with(t, "-") || contains(t, "://") || t == "/dev/null" || starts_with(t, "/dev/") { return false; }
+	if t.len < 2 || t.len > 240 || starts_with(t, "-") || starts_with(t, "s/") || contains(t, "://") || t == "/dev/null" || starts_with(t, "/dev/") || is_env_assign(t[..]) { return false; }
+	for ch in t { if ch == '*' || ch == '?' || ch == '[' || ch == ']' || ch == '^' || ch == '$' || ch == '\\' || ch == '{' || ch == '}' || ch == '=' { return false; } }
 	var dots = 0; var digits = 0; var letters = 0;
 	for ch in t { if ch == '.' { dots++; } else if isdigit(ch) { digits++; } else if isalpha(ch) { letters++; } }
 	if dots == t.len || (digits > 0 && letters == 0 && !contains(t, "/")) { return false; }
@@ -148,7 +150,7 @@ fn plan_propose(id const byte[:], args const byte[:], out byte[>..]&) bool {
 	if verdict == 2 { out.append("plan drafted and waiting for the owner to review it in the app. Do not edit files until it is approved."); return true; }
 	out.append(str("plan recorded (", plan_policy(), " review policy, no review needed). Continue with the task.")); true
 }
-fn ask_blocks(mode const byte[:], name const byte[:], risk int) bool { mode == "ask" && (risk > 0 || name == "file_write" || name == "file_edit" || name == "video_make" || name == "skill_propose" || name == "cron_manage" || name == "propose_plan") }
+fn ask_blocks(mode const byte[:], name const byte[:], risk int) bool { mode == "ask" && (risk > 0 || name == "file_write" || name == "file_edit" || name == "atex_remember" || name == "memory_put" || name == "video_make" || name == "skill_propose" || name == "cron_manage" || name == "propose_plan") }
 fn plan_gate(id const byte[:], name const byte[:], args const byte[:], cwd const byte[:], files byte[>..][>..]&, risk int&, out byte[>..]&) int {
 	out.clear();
 	let tr = plan_tool_risk(name, args);

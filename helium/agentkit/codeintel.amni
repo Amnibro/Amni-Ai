@@ -6,16 +6,30 @@ fn ci_defkw(s const byte[:]) bool { s == "fn" || s == "def" || s == "class" || s
 fn ci_mod(s const byte[:]) bool { s == "pub" || s == "static" || s == "async" || s == "export" || s == "public" || s == "private" || s == "final" || s == "mut" }
 fn ci_push(list byte[>..][>..]&, w const byte[:]) { var t byte[>..] = []; t.append(w); list.push(copy(t)); }
 fn ci_scan(src const byte[:], defs byte[>..][>..]&, refs byte[>..][>..]&) {
-	var i = 0; let n = src.len; var pending = false;
+	var i = 0; let n = src.len; var pending = false; var bol = true;
 	while i < n {
 		let c = src[i];
-		if c == '/' && i + 1 < n && src[i + 1] == '/' { while i < n && src[i] != '\n' { i++; } continue; }
-		if c == '#' { while i < n && src[i] != '\n' { i++; } continue; }
+		if c == '/' && i + 1 < n && src[i + 1] == '/' { while i < n && src[i] != '\n' { i++; } bol = true; continue; }
+		if c == '#' { while i < n && src[i] != '\n' { i++; } bol = true; continue; }
 		if c == '/' && i + 1 < n && src[i + 1] == '*' { i += 2; while i + 1 < n && !(src[i] == '*' && src[i + 1] == '/') { i++; } i += 2; continue; }
-		if c == '"' || c == '\'' || c == '`' { let q = c; i++; while i < n && src[i] != q { if src[i] == '\\' { i++; } i++; } i++; continue; }
-		if ci_isid0(c) { let st = i; while i < n && ci_isid(src[i]) { i++; } let w = src[st..i]; if ci_defkw(w) { pending = true; continue; } if ci_mod(w) { continue; } if pending { ci_push(defs, w); pending = false; } else { ci_push(refs, w); } continue; }
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' { i++; continue; }
-		pending = false; i++;
+		if c == '"' || c == '\'' || c == '`' { let q = c; i++; while i < n && src[i] != q { if src[i] == '\\' { i++; } i++; } i++; bol = false; continue; }
+		if ci_isid0(c) {
+			let at_bol = bol; bol = false;
+			let st = i; while i < n && ci_isid(src[i]) { i++; } let w = src[st..i];
+			if ci_defkw(w) { pending = true; continue; }
+			if ci_mod(w) { continue; }
+			var he_def = false;
+			if !pending && at_bol && i < n && src[i] == '(' && w != "if" && w != "for" && w != "while" {
+				var le = i; while le < n && src[le] != '\n' { le++; }
+				let lt = trim(src[i..le]);
+				he_def = ends_with(lt, ":") || ends_with(lt, "{");
+			}
+			if pending || he_def { ci_push(defs, w); pending = false; } else { ci_push(refs, w); }
+			continue;
+		}
+		if c == '\n' { bol = true; pending = false; i++; continue; }
+		if c == ' ' || c == '\t' || c == '\r' { bol = false; i++; continue; }
+		bol = false; pending = false; i++;
 	}
 }
 fn ci_has(list byte[>..][>..]&, name const byte[:]) bool { for e in list { if e[..] == name { return true; } } false }

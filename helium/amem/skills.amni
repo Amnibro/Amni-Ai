@@ -305,9 +305,9 @@ fn recall(base const byte[:], ctx const byte[:], text const byte[:], out byte[>.
 	var scores real[>..] = [];
 	for s in known {
 		var fit = -1.0;
-		if s.ctx[..] == "chat" || s.ctx[..] == ctx {
+		if s.ctx[..] == ctx || (ctx != "desktop" && s.ctx[..] == "chat") {
 			let v = score(ws, s.words);
-			if v >= 0.35 { fit = v * ((s.wins + 1) as real) / ((s.wins + s.losses + 2) as real); }
+			if v >= 0.52 && !(s.words.len < 2 && ws.len > 2 && v < 0.99) { fit = v * ((s.wins + 1) as real) / ((s.wins + s.losses + 2) as real); }
 		}
 		scores.push(fit);
 	}

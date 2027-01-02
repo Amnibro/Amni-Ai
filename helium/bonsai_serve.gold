@@ -1,0 +1,876 @@
+use std
+into bonsai_serve.amni
+```amni
+import os;
+import math;
+import lutgpu;
+import json;
+import ffi;
+import net.sock;
+import bonsai_gguf;
+import bonsai_gpu;
+var g_rng uint = 0x9E3779B97F4A7C15;
+fn next_u64() uint {
+	var x = g_rng;
+	x = x ^ (x >> 12);
+	x = x ^ (x << 25);
+	x = x ^ (x >> 27);
+	g_rng = x;
+	x * 0x2545F4914F6CDD1D
+}
+fn next_f32() f32 { (((next_u64() >> 40) & 0xFFFFFF) as f32) / 16777216.0 }
+fn find_sub(hay const byte[:], ned const byte[:]) int {
+	if ned.len == 0 || ned.len > hay.len { return -1; }
+	for i in (hay.len - ned.len + 1) {
+		var ok = true;
+		for j in ned.len { if hay[i + j] != ned[j] { ok = false; break; } }
+		if ok { return i; }
+	}
+	-1
+}
+fn contains_ci(h const byte[:], n const byte[:]) bool {
+	if n.len == 0 || n.len > h.len { return false; }
+	for i in (h.len - n.len + 1) {
+		var ok = true;
+		for j in n.len {
+			let a = if h[i + j] >= 'A' && h[i + j] <= 'Z' { h[i + j] + 32 } else { h[i + j] };
+			let b = if n[j] >= 'A' && n[j] <= 'Z' { n[j] + 32 } else { n[j] };
+			if a != b { ok = false; break; }
+		}
+		if ok { return true; }
+	}
+	false
+}
+fn parse_clen(hdr const byte[:]) int {
+	var pos = 0;
+	while pos < hdr.len {
+		var e = pos;
+		while e < hdr.len && hdr[e] != '\r' && hdr[e] != '\n' { e++; }
+		let line = hdr[pos..e];
+		if contains_ci(line, "content-length:") {
+			var k = 15;
+			while k < line.len && (line[k] == ' ' || line[k] == '\t') { k++; }
+			let v, ok = parse_int(line[k..]);
+			if ok && v >= 0 { return v; }
+		}
+		pos = e + 1;
+	}
+	0
+}
+fn send_all(fd i32, data const byte[:]) {
+	var sent = 0;
+	while sent < data.len {
+		let n = net::k_send(fd, ffi::ptr(data[sent..]), (data.len - sent) as uint, 0x4000 as i32);
+		if n <= 0 { break; }
+		sent += n;
+	}
+}
+fn send_json(fd i32, status const byte[:], body const byte[:]) {
+	var resp byte[>..] = [];
+	format(resp, "HTTP/1.1 ", status, "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ", body.len, "\r\n\r\n");
+	resp.append(body);
+	send_all(fd, resp[..]);
+}
+fn esc_json(s const byte[:], out byte[>..]&) {
+	for c in s {
+		if c == '"' { out.append("\\\""); }
+		else if c == '\\' { out.append("\\\\"); }
+		else if c == '\n' { out.append("\\n"); }
+		else if c == '\r' { out.append("\\r"); }
+		else if c == '\t' { out.append("\\t"); }
+		else if c < 32 { format(out, "\\u00", "0123456789abcdef"[(c >> 4) as int], "0123456789abcdef"[(c & 15) as int]); }
+		else { out.push(c); }
+	}
+}
+fn build_first_non_ws(g bonsai_gguf::GgufFile&, out u8[>..]&) {
+	let nv = g.vocab_off.len;
+	out.resize(nv, 0);
+	var dec byte[>..] = [];
+	for i in nv {
+		dec.clear();
+		bonsai_gguf::decode_token(g, i, true, dec);
+		if find_sub(dec[..], "<tool_call") >= 0 || find_sub(dec[..], "<|tool_call") >= 0 { out[i] = 1; continue; }
+		for b in dec {
+			if b != ' ' && b != '\t' && b != '\r' && b != '\n' { out[i] = b; break; }
+		}
+	}
+	if g.eos_id >= 0 && g.eos_id < nv { out[g.eos_id] = 2; }
+	if g.im_end_id >= 0 && g.im_end_id < nv { out[g.im_end_id] = 2; }
+}
+fn sample_token(logits const f32[:], seen const u8[:], recent const u8[:], first_ch const u8[:], n_vocab int, temp f32, top_k int, top_p f32, pres_pen f32, rep_pen f32, gram_mode int, saw_non_ws bool) int {
+	let k_use = if temp <= 0.01 || top_k <= 1 { 1 } else if top_k > 64 { 64 } else { top_k };
+	var top_id int[64] = [0; 64];
+	var top_v f32[64] = [-1000000000.0; 64];
+	var min_slot = 0;
+	var min_val f32 = -1000000000.0;
+	for i in n_vocab {
+		let fc = first_ch[i];
+		if gram_mode == 2 && fc == 1 { continue; }
+		if !saw_non_ws && gram_mode != 0 {
+			if fc == 2 { continue; }
+			if gram_mode == 1 && fc == '{' { continue; }
+			if gram_mode == 2 && (fc == '{' || fc == '<') { continue; }
+			if gram_mode == 3 && (fc != '{' && fc != 0) { continue; }
+		}
+		var v = logits[i];
+		if rep_pen > 1.0 && recent[i] != 0 { v = if v > 0.0 { v / rep_pen } else { v * rep_pen }; }
+		if pres_pen > 0.0 && seen[i] != 0 { v = v - pres_pen; }
+		if v <= min_val { continue; }
+		top_id[min_slot] = i;
+		top_v[min_slot] = v;
+		min_slot = 0;
+		min_val = top_v[0];
+		for j in 1..k_use { if top_v[j] < min_val { min_val = top_v[j]; min_slot = j; } }
+	}
+	if k_use == 1 { return top_id[0]; }
+	for a in k_use {
+		for b in (a + 1)..k_use {
+			if top_v[b] > top_v[a] {
+				let tv = top_v[a]; top_v[a] = top_v[b]; top_v[b] = tv;
+				let ti = top_id[a]; top_id[a] = top_id[b]; top_id[b] = ti;
+			}
+		}
+	}
+	let inv_t = 1.0 / temp;
+	let mx = top_v[0];
+	var probs f32[64] = [0.0; 64];
+	var sum f32 = 0.0;
+	for j in k_use {
+		let p = exp(((top_v[j] - mx) * inv_t) as real) as f32;
+		probs[j] = p;
+		sum += p;
+	}
+	if sum <= 0.0 { return top_id[0]; }
+	var cum f32 = 0.0;
+	var keep = k_use;
+	for j in k_use {
+		probs[j] = probs[j] / sum;
+		cum += probs[j];
+		if cum >= top_p && j + 1 < keep { keep = j + 1; break; }
+	}
+	var ksum f32 = 0.0;
+	for j in keep { ksum += probs[j]; }
+	let r = next_f32() * ksum;
+	var acc f32 = 0.0;
+	for j in keep {
+		acc += probs[j];
+		if r <= acc { return top_id[j]; }
+	}
+	top_id[0]
+}
+fn trim_ws(s const byte[:]) const byte[:] {
+	var a = 0; var b = s.len;
+	while a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n') { a++; }
+	while b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n') { b--; }
+	s[a..b]
+}
+fn is_tc_name(s const byte[:]) bool {
+	if s.len == 0 { return false; }
+	for c in s { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') { return false; } }
+	true
+}
+fn json_arg_val(v const byte[:], out byte[>..]&) {
+	let t = trim_ws(v);
+	var vd = json::Doc{}; let vr, ve = json::parse(t, vd);
+	let raw = ve.len == 0 && vr >= 0 && t.len > 0 && (t == "true" || t == "false" || t == "null" || t[0] == '{' || t[0] == '[' || t[0] == '-' || (t[0] >= '0' && t[0] <= '9'));
+	if raw { out.append(t); } else { out.push('"'); esc_json(t, out); out.push('"'); }
+}
+fn parse_spark_tc(raw const byte[:], clean byte[>..]&, tcs byte[>..]&) {
+	clean.clear(); tcs.clear();
+	var pos = 0; var n = 0;
+	while pos < raw.len {
+		let a = find_sub(raw[pos..], "<tool_call>");
+		if a < 0 { clean.append(raw[pos..]); break; }
+		let abs_a = pos + a;
+		clean.append(raw[pos..abs_a]);
+		let body_s = abs_a + 11;
+		let e = find_sub(raw[body_s..], "</tool_call>");
+		let body_e = if e >= 0 { body_s + e } else { raw.len };
+		let next_p = if e >= 0 { body_e + 12 } else { raw.len };
+		let blk = raw[body_s..body_e];
+		let ak0 = find_sub(blk, "<arg_key>");
+		let nm = trim_ws(if ak0 >= 0 { blk[..ak0] } else { blk });
+		if !is_tc_name(nm) { clean.append(raw[abs_a..next_p]); pos = next_p; continue; }
+		var args byte[>..] = []; args.push('{');
+		var kpos = if ak0 >= 0 { ak0 } else { blk.len }; var first = true;
+		while kpos < blk.len {
+			let ks = find_sub(blk[kpos..], "<arg_key>"); if ks < 0 { break; }
+			let kn_s = kpos + ks + 9;
+			let ke = find_sub(blk[kn_s..], "</arg_key>"); if ke < 0 { break; }
+			let kname = trim_ws(blk[kn_s..kn_s + ke]);
+			let vp = kn_s + ke + 10;
+			let vs = find_sub(blk[vp..], "<arg_value>"); if vs < 0 { break; }
+			let vv_s = vp + vs + 11;
+			let ve = find_sub(blk[vv_s..], "</arg_value>");
+			let vv_e = if ve >= 0 { vv_s + ve } else { blk.len };
+			if kname.len > 0 { if !first { args.push(','); } first = false; args.push('"'); esc_json(kname, args); args.push('"'); args.push(':'); json_arg_val(blk[vv_s..vv_e], args); }
+			kpos = if ve >= 0 { vv_e + 12 } else { blk.len };
+		}
+		args.push('}');
+		if n > 0 { tcs.push(','); }
+		format(tcs, "{\"index\":", n, ",\"id\":\"call_", n, "\",\"type\":\"function\",\"function\":{\"name\":\""); esc_json(nm, tcs); tcs.append("\",\"arguments\":\""); esc_json(args[..], tcs); tcs.append("\"}}");
+		n++; pos = next_p;
+	}
+	let tw = trim_ws(clean[..]); let tlen = tw.len; var tmp byte[>..] = []; tmp.append(tw); clean.clear(); clean.append(tmp[..tlen]);
+}
+fn append_tc_entry(n int&, nm const byte[:], args const byte[:], tcs byte[>..]&) {
+	if n > 0 { tcs.push(','); }
+	format(tcs, "{\"index\":", n, ",\"id\":\"call_", n, "\",\"type\":\"function\",\"function\":{\"name\":\""); esc_json(nm, tcs); tcs.append("\",\"arguments\":\""); esc_json(args[..], tcs); tcs.append("\"}}");
+	n++;
+}
+fn parse_fn_block(blk const byte[:], n int&, tcs byte[>..]&) bool {
+	let fs = find_sub(blk, "<function=");
+	if fs < 0 { return false; }
+	var cur = fs; var any = false;
+	while cur >= 0 && cur < blk.len {
+		let ns = cur + 10;
+		let ne_rel = find_sub(blk[ns..], ">");
+		if ne_rel < 0 { break; }
+		let ne = ns + ne_rel;
+		let nm = trim_ws(blk[ns..ne]);
+		let fe_rel = find_sub(blk[ne + 1..], "</function>");
+		let fe = if fe_rel >= 0 { ne + 1 + fe_rel } else { blk.len };
+		if is_tc_name(nm) {
+			var args byte[>..] = []; args.push('{'); var first = true;
+			var ppos = ne + 1;
+			while ppos < fe {
+				let ps_rel = find_sub(blk[ppos..fe], "<parameter=");
+				if ps_rel < 0 { break; }
+				let ks = ppos + ps_rel + 11;
+				let ke_rel = find_sub(blk[ks..fe], ">");
+				if ke_rel < 0 { break; }
+				let ke = ks + ke_rel;
+				let kname = trim_ws(blk[ks..ke]);
+				let vs = ke + 1;
+				let ve_rel = find_sub(blk[vs..fe], "</parameter>");
+				let ve = if ve_rel >= 0 { vs + ve_rel } else { fe };
+				if kname.len > 0 {
+					if !first { args.push(','); }
+					first = false; args.push('"'); esc_json(kname, args); args.push('"'); args.push(':'); json_arg_val(blk[vs..ve], args);
+				}
+				ppos = if ve_rel >= 0 { ve + 12 } else { fe };
+			}
+			args.push('}');
+			append_tc_entry(n, nm, args[..], tcs);
+			any = true;
+		}
+		let next_from = if fe_rel >= 0 { fe + 11 } else { blk.len };
+		let nx = if next_from < blk.len { find_sub(blk[next_from..], "<function=") } else { -1 };
+		cur = if nx >= 0 { next_from + nx } else { -1 };
+	}
+	any
+}
+fn parse_json_tc_block(blk const byte[:], n int&, tcs byte[>..]&) bool {
+	let t = trim_ws(blk);
+	if t.len < 2 || t[0] != '{' { return false; }
+	var d = json::Doc{}; let r, err = json::parse(t, d);
+	if err.len != 0 || r < 0 { return false; }
+	let nm, okn = json::as_string(d, json::member(d, r, "name"));
+	if !okn || !is_tc_name(nm) { return false; }
+	var am = json::member(d, r, "arguments");
+	if am < 0 { am = json::member(d, r, "args"); }
+	var args byte[>..] = [];
+	if am < 0 { args.append("{}"); }
+	else if json::kind(d, am) == json::K_STR { let sv, oks = json::as_string(d, am); if oks { args.append(sv); } else { args.append("{}"); } }
+	else { bonsai_gguf::emit_json_node(d, am, args); }
+	append_tc_entry(n, nm, args[..], tcs);
+	true
+}
+fn parse_any_tc(raw const byte[:], clean byte[>..]&, tcs byte[>..]&) {
+	if find_sub(raw, "<arg_key>") >= 0 && find_sub(raw, "<function=") < 0 { parse_spark_tc(raw, clean, tcs); return; }
+	clean.clear(); tcs.clear();
+	var pos = 0; var n = 0;
+	while pos < raw.len {
+		let a_tc = find_sub(raw[pos..], "<tool_call>");
+		let a_fn = find_sub(raw[pos..], "<function=");
+		let use_tc = a_tc >= 0 && (a_fn < 0 || a_tc <= a_fn);
+		let rel = if use_tc { a_tc } else { a_fn };
+		if rel < 0 { clean.append(raw[pos..]); break; }
+		let abs_a = pos + rel;
+		clean.append(raw[pos..abs_a]);
+		if use_tc {
+			let bs = abs_a + 11;
+			let e = find_sub(raw[bs..], "</tool_call>");
+			let be = if e >= 0 { bs + e } else { raw.len };
+			let np = if e >= 0 { be + 12 } else { raw.len };
+			let blk = raw[bs..be];
+			if !parse_fn_block(blk, n, tcs) && !parse_json_tc_block(blk, n, tcs) {
+				var sc byte[>..] = []; var st byte[>..] = [];
+				parse_spark_tc(raw[abs_a..np], sc, st);
+				if st.len > 0 { if tcs.len > 0 { tcs.push(','); } tcs.append(st[..]); n++; } else { clean.append(raw[abs_a..np]); }
+			}
+			pos = np;
+		} else {
+			let bs = abs_a;
+			let e = find_sub(raw[bs..], "</function>");
+			let np = if e >= 0 { bs + e + 11 } else { raw.len };
+			if !parse_fn_block(raw[bs..np], n, tcs) { clean.append(raw[bs..np]); }
+			pos = np;
+		}
+	}
+	let tw = trim_ws(clean[..]); let tlen = tw.len; var tmp byte[>..] = []; tmp.append(tw); clean.clear(); clean.append(tmp[..tlen]);
+}
+fn send_sse_chat(fd i32, r_slice const byte[:], clean_c const byte[:], tcs const byte[:], fr const byte[:], p_tok int, c_tok int) {
+	var out byte[>..] = [];
+	out.append("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+	if r_slice.len > 0 {
+		out.append("data: {\"id\":\"chatcmpl-helium\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"");
+		esc_json(r_slice, out); out.append("\"},\"finish_reason\":null}]}\n\n");
+	}
+	if clean_c.len > 0 || (r_slice.len == 0 && tcs.len == 0) {
+		out.append("data: {\"id\":\"chatcmpl-helium\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"");
+		esc_json(clean_c, out); out.append("\"},\"finish_reason\":null}]}\n\n");
+	}
+	if tcs.len > 0 {
+		out.append("data: {\"id\":\"chatcmpl-helium\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[");
+		out.append(tcs); out.append("]},\"finish_reason\":null}]}\n\n");
+	}
+	out.append("data: {\"id\":\"chatcmpl-helium\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"");
+	out.append(fr); out.append("\"}],\"usage\":{\"prompt_tokens\":");
+	format(out, p_tok, ",\"completion_tokens\":", c_tok, "}}\n\ndata: [DONE]\n\n");
+	send_all(fd, out[..]);
+}
+fn check_stops(out byte[>..]&, stops byte[>..][>..]&) bool {
+	for st in stops {
+		if st.len > 0 && out.len >= st.len {
+			let idx = find_sub(out[..], st[..]);
+			if idx >= 0 { out.resize(idx, 0); return true; }
+		}
+	}
+	false
+}
+fn json_balanced_done(s const byte[:]) bool {
+	var depth = 0; var saw_open = false; var in_str = false; var esc = false;
+	for c in s {
+		if in_str {
+			if esc { esc = false; }
+			else if c == '\\' { esc = true; }
+			else if c == '"' { in_str = false; }
+			continue;
+		}
+		if c == '"' { in_str = true; }
+		else if c == '{' { depth++; saw_open = true; }
+		else if c == '}' { depth--; if saw_open && depth == 0 { return true; } }
+	}
+	false
+}
+struct GenOpts { slot int = 0, max_tok int = 1024, temp f32 = 0.55, top_k int = 40, top_p f32 = 0.95, pres_pen f32 = 0.0, rep_pen f32 = 1.05, rep_last_n int = 128, cache_prompt bool = true, gram_mode int = 0 }
+struct GenStats { prompt_n int = 0, cache_n int = 0, prompt_ms real = 0.0, gen_n int = 0, gen_ms real = 0.0, truncated bool = false }
+fn propose(ids const i32[:], rare bool, left int, proposal i32[>..]&) bool {
+	proposal.clear();
+	let n = ids.len;
+	if left < 3 || n < 8 { return false; }
+	var best = 1; var at = 0; var hits = 0; var single = -1;
+	var i = n-4;
+	while i >= 1 {
+		if ids[i] == ids[n-1] {
+			if rare { single = if single == -1 { i } else { -2 }; }
+			if ids[i-1] != ids[n-2] { i -= 1; continue; }
+			hits += 1;
+			var m = 2;
+			while m < 17 && m <= i && ids[i-m] == ids[n-1-m] { m += 1; }
+			if m > best { best = m; at = i; if best == 17 { break; } }
+		}
+		i -= 1;
+	}
+	let unique = best == 1 && single >= 0;
+	if unique { at = single; best = 2; }
+	if best > 1 { proposal.append(ids[at..min(n,at+min(if best == 2 && hits < 3 { 4 } else { 8 },left))]); }
+	unique
+}
+fn generate_from_ids(g bonsai_gguf::GgufFile&, e bonsai_gpu::Engine&, first_ch const u8[:], ids const i32[:], opts GenOpts&, stops byte[>..][>..]&, out byte[>..]&, st GenStats&) {
+	out.clear();
+	if ids.len == 0 { return; }
+	let s = if opts.slot == 1 { 1 } else { 0 };
+	let t0 = clock();
+	let want_lg = opts.max_tok != 0;
+	let c_hit = bonsai_gpu::eval_tokens(e, s, ids, opts.cache_prompt, want_lg);
+	st.cache_n = c_hit;
+	st.prompt_n = ids.len - c_hit;
+	st.prompt_ms = (clock() - t0) * 1000.0;
+	if opts.max_tok == 0 { return; }
+	let max_gen = if opts.max_tok < 0 { min(2048, e.max_ctx - ids.len - 4) } else { min(opts.max_tok, e.max_ctx - ids.len - 4) };
+	if max_gen <= 0 { return; }
+	var seen u8[>..] = []; seen.resize(e.n_vocab, 0);
+	var recent u8[>..] = []; recent.resize(e.n_vocab, 0);
+	var ring i32[>..] = [];
+	let rwin = if opts.rep_last_n > 0 { opts.rep_last_n } else { 0 };
+	var saw_non_ws = false;
+	var pos = ids.len;
+	let lookup = e.wide && (opts.temp <= 0.01 || opts.top_k <= 1) && opts.gram_mode == 0 && max_gen > 4 && !lutgpu::env_set("HELIUM_NO_LOOKUP");
+	let penalize = opts.pres_pen > 0.0 || opts.rep_pen > 1.0;
+	var history i32[>..] = []; var draft i32[>..] = []; var accepted = 0; var retry = 0; var weak = false;
+	if lookup { history.append(ids); }
+	let tg0 = clock();
+	var cur = sample_token(e.logits[..], seen[..], recent[..], first_ch, e.n_vocab, opts.temp, opts.top_k, opts.top_p, opts.pres_pen, opts.rep_pen, opts.gram_mode, saw_non_ws);
+	var hit_stop = false;
+	for step in max_gen {
+		if cur == g.eos_id || cur == g.im_end_id { hit_stop = true; break; }
+		seen[cur] = 1;
+		if rwin > 0 {
+			ring.push(cur as! i32);
+			recent[cur] = recent[cur] + 1;
+			if ring.len > rwin {
+				let old = ring[ring.len - rwin - 1] as int;
+				if old >= 0 && old < e.n_vocab && recent[old] > 0 { recent[old] = recent[old] - 1; }
+			}
+		}
+		if !saw_non_ws && first_ch[cur] != 0 { saw_non_ws = true; }
+		bonsai_gguf::decode_token(g, cur, true, out);
+		st.gen_n++;
+		if check_stops(out, stops) { hit_stop = true; break; }
+		if opts.gram_mode == 3 && json_balanced_done(out[..]) { hit_stop = true; break; }
+		if cur == 248059 { hit_stop = true; break; }
+		if step + 1 < max_gen {
+			if lookup {
+				history.push(cur as! i32);
+				if accepted >= draft.len || draft[accepted] != cur {
+					if weak && accepted == 1 { retry = step+7; }
+					let rare = step >= retry && g.vocab_len[cur] >= 3 && first_ch[cur] != 0;
+					weak = propose(history[..],rare,max_gen-step-1,draft);
+					accepted = 0;
+					if draft.len == 0 { draft.push(cur as! i32); }
+					bonsai_gpu::forward_batch(e,s,draft[..],pos,true,true,penalize);
+				}
+			}
+			if opts.cache_prompt { e.cached_ids[s].push(cur as! i32); }
+			if lookup && accepted < draft.len {
+				let at = (bonsai_gpu::OFF_LOGITS as int)+accepted*e.n_vocab;
+				cur = if penalize { sample_token(e.act[at..at+e.n_vocab],seen[..],recent[..],first_ch,e.n_vocab,opts.temp,opts.top_k,opts.top_p,opts.pres_pen,opts.rep_pen,opts.gram_mode,saw_non_ws) } else { bonsai_gpu::argmax_logit(e,accepted) };
+				accepted += 1;
+			} else {
+				let direct = e.wide && !penalize && opts.gram_mode == 0 && (opts.temp <= 0.01 || opts.top_k <= 1);
+				bonsai_gpu::forward_token(e,s,cur,pos,true,direct);
+				cur = if direct { bonsai_gpu::argmax_logit(e,0) } else { sample_token(e.logits[..], seen[..], recent[..], first_ch, e.n_vocab, opts.temp, opts.top_k, opts.top_p, opts.pres_pen, opts.rep_pen, opts.gram_mode, saw_non_ws) };
+			}
+			pos++;
+		}
+	}
+	st.gen_ms = (clock() - tg0) * 1000.0;
+	st.truncated = !hit_stop && st.gen_n >= max_gen;
+}
+fn parse_query_action(rline const byte[:], slot_out int&, act_out byte[>..]&) {
+	slot_out = 0; act_out.clear();
+	let si = find_sub(rline, "/slots/");
+	if si >= 0 && si + 7 < rline.len {
+		let d = rline[si + 7];
+		if d >= '0' && d <= '9' { slot_out = (d - '0') as int; }
+	}
+	let ai = find_sub(rline, "action=");
+	if ai >= 0 {
+		var p = ai + 7;
+		while p < rline.len && rline[p] != ' ' && rline[p] != '&' { act_out.push(rline[p]); p++; }
+	}
+}
+fn run_selfcheck(model_path const byte[:], lora_path const byte[:]) int {
+	let t0 = clock();
+	var g = bonsai_gguf::GgufFile{};
+	if !bonsai_gguf::open_gguf(model_path, g, true) { print("FAIL open model"); return 1; }
+	var lr = bonsai_gguf::GgufFile{};
+	let has_lr = lora_path.len > 0 && bonsai_gguf::open_gguf(lora_path, lr, false);
+	var e = bonsai_gpu::Engine{};
+	if !bonsai_gpu::init_engine(e, g, lr, has_lr, 4096) { print("FAIL init_engine"); return 1; }
+	var first_ch u8[>..] = []; build_first_non_ws(g, first_ch);
+	print("SELFCHECK model loaded in ", clock() - t0, " s | arch=", g.arch, " layers=", e.n_layer, " embd=", e.n_embd, " lora_scale=", e.lora_scale);
+	var opts = GenOpts { slot: 0, max_tok: 16, temp: 0.0, top_k: 1, top_p: 1.0, pres_pen: 0.0, rep_pen: 1.0, rep_last_n: 0, cache_prompt: true, gram_mode: 0 };
+	var stops byte[>..][>..] = [];
+	var out1 byte[>..] = []; var st1 = GenStats{};
+	var ids1 i32[>..] = []; bonsai_gguf::encode(g, "Hello, world! 1 + 1 =", true, ids1);
+	generate_from_ids(g, e, first_ch[..], ids1[..], opts, stops, out1, st1);
+	print("P1 prefill_ms=", st1.prompt_ms, " gen_ms_tok=", st1.gen_ms / (max(st1.gen_n, 1) as real), " out=", out1);
+	var ids2 i32[>..] = [];
+	let p2_txt = if g.is_spark { "<｜start▁of▁sentence｜><|System|>\nYou are Adam. Reply with just the number.<｜end▁of▁sentence｜><｜start▁of▁sentence｜><|User|>What is 2 + 2?<｜end▁of▁sentence｜><｜start▁of▁sentence｜><|Bot|></think>" } else if g.is_granite { "<|im_start|>system\nYou are Adam. Reply with just the number.<|im_end|>\n<|im_start|>user\nWhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n<think></think>" } else { "<|im_start|>system\nYou are Adam.<|im_end|>\n<|im_start|>user\nWhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" };
+	bonsai_gguf::encode(g, p2_txt, true, ids2);
+	var out2 byte[>..] = []; var st2 = GenStats{};
+	generate_from_ids(g, e, first_ch[..], ids2[..], opts, stops, out2, st2);
+	print("P2 prefill_ms=", st2.prompt_ms, " out=", out2);
+	if find_sub(out2[..], "4") < 0 { print("FAIL expected '4' in output, got: ", out2); return 1; }
+	var bp byte[>..] = [];
+	bp.append(if g.is_spark { "<｜start▁of▁sentence｜><|System|>\nYou are Adam.<｜end▁of▁sentence｜><｜start▁of▁sentence｜><|User|>" } else { "<|im_start|>system\nYou are Adam.<|im_end|>\n<|im_start|>user\n" });
+	for bi in 40 { bp.append("The quick brown fox jumps over the lazy dog near the river bank in spring. "); }
+	bp.append(if g.is_spark { "Summarize in one short sentence.<｜end▁of▁sentence｜><｜start▁of▁sentence｜><|Bot|></think>" } else if g.is_granite { "Summarize in one short sentence.<|im_end|>\n<|im_start|>assistant\n<think></think>" } else { "Summarize in one short sentence.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" });
+	var idsb i32[>..] = []; bonsai_gguf::encode(g, bp[..], true, idsb);
+	var bopts = GenOpts { slot: 0, max_tok: 32, temp: 0.0, top_k: 1, top_p: 1.0, pres_pen: 0.0, rep_pen: 1.0, rep_last_n: 0, cache_prompt: false, gram_mode: 0 };
+	var outb byte[>..] = []; var stb = GenStats{};
+	generate_from_ids(g, e, first_ch[..], idsb[..], bopts, stops, outb, stb);
+	let ptps = if stb.prompt_ms > 0.0 { ((stb.prompt_n as real) * 1000.0) / stb.prompt_ms } else { 0.0 };
+	let dtps = if stb.gen_ms > 0.0 { ((stb.gen_n as real) * 1000.0) / stb.gen_ms } else { 0.0 };
+	print("BENCH n=", stb.prompt_n, " prefill_ms=", stb.prompt_ms, " prefill_tok_s=", ptps, " gen_n=", stb.gen_n, " decode_tok_s=", dtps, " out=", outb);
+	print("SELFCHECK PASS");
+	0
+}
+fn parse_sample_opts(d json::Doc&, root int, is_granite bool, is_spark bool, opts GenOpts&) {
+	opts.temp = if is_spark { 0.4 } else if is_granite { 0.55 } else { 0.7 };
+	opts.top_k = if is_spark { 32 } else if is_granite { 40 } else { 20 };
+	opts.top_p = if is_spark { 0.92 } else if is_granite { 0.95 } else { 0.8 };
+	opts.pres_pen = if is_granite || is_spark { 0.0 } else { 0.4 };
+	opts.rep_pen = 1.05;
+	opts.rep_last_n = 128;
+	let sl_v, oks = json::as_i64(d, json::member(d, root, "id_slot")); if oks { opts.slot = sl_v as int; }
+	let tp_v, oktp = json::as_f64(d, json::member(d, root, "temperature")); if oktp { opts.temp = tp_v as f32; }
+	let tk_v, oktk = json::as_i64(d, json::member(d, root, "top_k")); if oktk { opts.top_k = tk_v as int; }
+	let tpp_v, oktpp = json::as_f64(d, json::member(d, root, "top_p")); if oktpp { opts.top_p = tpp_v as f32; }
+	let pp_v, okpp = json::as_f64(d, json::member(d, root, "presence_penalty")); if okpp { opts.pres_pen = pp_v as f32; }
+	let rp_v, okrp = json::as_f64(d, json::member(d, root, "repeat_penalty")); if okrp { opts.rep_pen = rp_v as f32; }
+	let rln_v, okrln = json::as_i64(d, json::member(d, root, "repeat_last_n")); if okrln { opts.rep_last_n = rln_v as int; }
+	let cp_v, okcp = json::as_bool(d, json::member(d, root, "cache_prompt")); if okcp { opts.cache_prompt = cp_v; }
+	if opts.temp <= 0.01 && !okpp { opts.pres_pen = 0.0; }
+	if opts.temp <= 0.01 && !okrp { opts.rep_pen = 1.0; }
+}
+fn parse_completion(g bonsai_gguf::GgufFile&, d json::Doc&, root int, opts GenOpts&, stops byte[>..][>..]&, ids i32[>..]&) {
+	opts = GenOpts { slot: 0, max_tok: -1, temp: 0.55, top_k: 40, top_p: 0.95, pres_pen: 0.0, rep_pen: 1.05, rep_last_n: 128, cache_prompt: true, gram_mode: 0 };
+	parse_sample_opts(d, root, g.is_granite, g.is_spark, opts);
+	let np_v, oknp = json::as_i64(d, json::member(d, root, "n_predict")); if oknp { opts.max_tok = np_v as int; }
+	let gm_s, okgm = json::as_string(d, json::member(d, root, "grammar"));
+	if okgm && gm_s.len > 0 {
+		if find_sub(gm_s, "[^{<") >= 0 { opts.gram_mode = 2; }
+		else if find_sub(gm_s, "[^{") >= 0 { opts.gram_mode = 1; }
+	}
+	let st_m = json::member(d, root, "stop");
+	if st_m >= 0 {
+		for si in json::count(d, st_m) {
+			let sv, oksv = json::as_string(d, json::element(d, st_m, si));
+			if oksv && sv.len > 0 { let sp = stops.push([]); sp.append(sv); }
+		}
+	}
+	let pr_m = json::member(d, root, "prompt");
+	let pr_s, okps = json::as_string(d, pr_m);
+	if okps {
+		bonsai_gguf::encode(g, pr_s, true, ids);
+	} else if json::count(d, pr_m) > 0 {
+		for ti in json::count(d, pr_m) {
+			let tv, oktv = json::as_i64(d, json::element(d, pr_m, ti));
+			if oktv { ids.push(tv as! i32); }
+		}
+	}
+}
+fn send_completion(cfd i32, slot int, st GenStats&, out const byte[:], size int, prefix int) {
+	let tps = if st.gen_ms > 0.0 { ((max(st.gen_n-1,0) as real) * 1000.0) / st.gen_ms } else { 0.0 };
+	print("[bonsai_serve slot=", slot, " /completion] prompt_n=", st.prompt_n, " cache_n=", st.cache_n, " prompt_ms=", st.prompt_ms, " gen_n=", st.gen_n, " tok_s=", tps);
+	flush_stdout();
+	var jb byte[>..] = [];
+	jb.append("{\"content\":\""); esc_json(out[..], jb);
+	format(jb, "\",\"stop\":true,\"id_slot\":", slot, ",\"tokens_evaluated\":", st.prompt_n, ",\"tokens_cached\":", st.cache_n, ",\"timings\":{\"prompt_n\":", st.prompt_n, ",\"cache_n\":", st.cache_n, ",\"prompt_ms\":", st.prompt_ms, ",\"predicted_n\":", st.gen_n, ",\"predicted_ms\":", st.gen_ms, "}");
+	if size > 1 { format(jb,",\"batch_size\":",size,",\"shared_tokens\":",prefix); }
+	jb.push('}');
+	send_json(cfd, "200 OK", jb[..]);
+}
+fn ready(fd i32, ms i32) bool {
+	var p i32[2] = [fd,1];
+	net::k_poll(ffi::ptr(bytes_of(p[..])),1,ms) == 1 && (p[1]&1) != 0
+}
+fn compatible(d json::Doc&, root int, o GenOpts&, ids const i32[:], n_vocab int, ctx int) bool {
+	let stream, ok = json::as_bool(d,json::member(d,root,"stream"));
+	if (ok && stream) || o.slot != 0 || o.cache_prompt || !(o.temp <= 0.01) || o.pres_pen != 0.0 || o.rep_pen != 1.0 || o.gram_mode != 0 || o.max_tok < 1 || ids.len <= 128 || o.max_tok > ctx-ids.len-4 || json::member(d,root,"grammar") >= 0 || json::member(d,root,"stop") >= 0 { return false; }
+	for id in ids { if id < 0 || (id as int) >= n_vocab { return false; } }
+	true
+}
+fn run_group(g bonsai_gguf::GgufFile&, e bonsai_gpu::Engine&, sfd i32, cfd i32, pending i32&, first const i32[:], limit int) bool {
+	if !ready(sfd,2) { return false; }
+	var packet byte[>..] = []; packet.resize(131072,0);
+	var prompts i32[>..][8] = [[],[],[],[],[],[],[],[]];
+	var output byte[>..][8] = [[],[],[],[],[],[],[],[]];
+	var clients i32[8] = [0;8]; var limits int[8] = [0;8];
+	prompts[0].append(first); clients[0] = cfd; limits[0] = limit;
+	var prefix = first.len-1; var longest = first.len;
+	var last = first.len+limit-1; var size = 1; var rows = 1;
+	while size < 8 {
+		if size > 1 && !ready(sfd,1) { break; }
+		pending = net::k_accept4(sfd,0,0,0);
+		if pending < 0 || !ready(pending,3) { break; }
+		let n = net::k_recv(pending,ffi::ptr(packet[..]),packet.len as uint,0x42);
+		if n <= 0 { break; }
+		let hdr = find_sub(packet[..n],"\r\n\r\n");
+		let le = find_sub(packet[..n],"\r\n");
+		if hdr < 0 || le <= 0 || !contains_ci(packet[..le],"POST /completion ") || parse_clen(packet[..hdr]) != n-hdr-4 { break; }
+		var d = json::Doc{}; let root, err = json::parse(packet[hdr+4..n],d);
+		if err.len != 0 || root < 0 { break; }
+		var opts = GenOpts{}; var stops byte[>..][>..] = [];
+		parse_completion(g,d,root,opts,stops,prompts[size]);
+		let ids = prompts[size][..];
+		if !compatible(d,root,opts,ids,e.n_vocab,e.max_ctx) { break; }
+		let cap = min(prefix,ids.len-1);
+		var same = 0; while same < cap && ids[same] == first[same] { same += 1; }
+		let lanes = if size < 2 { 2 } else if size < 4 { 4 } else { 8 };
+		let end = max(last,ids.len+opts.max_tok-1);
+		let length = max(longest,ids.len);
+		if same < 128 || length-same > 128 || end-same > (e.max_ctx-same)/lanes { break; }
+		var read = 0;
+		while read < n {
+			let got = net::k_recv(pending,ffi::ptr(packet[read..]),(n-read) as uint,0x40);
+			if got <= 0 { break; }
+			read += got;
+		}
+		if read < n { net::k_close(pending); pending = -1; break; }
+		clients[size] = pending; pending = -1; limits[size] = opts.max_tok;
+		last = end; longest = length; prefix = same; rows = lanes; size += 1;
+	}
+	if size == 1 { return false; }
+	var tokens i32[8] = [0;8]; var counts int[8] = [0;8];
+	var done bool[8] = [false;8]; var start real[8] = [0.0;8];
+	var active = size; let t0 = clock();
+	let _ = bonsai_gpu::eval_tokens(e,0,first[..prefix],false,false);
+	for pos in prefix..last {
+		for r in size { if pos < prompts[r].len { tokens[r] = prompts[r][pos]; } }
+		bonsai_gpu::forward_batch(e,0,tokens[..rows],pos,true,true,false,true,prefix);
+		let now = clock();
+		for r in size {
+			if done[r] || pos+1 < prompts[r].len { continue; }
+			if counts[r] == 0 { start[r] = now; }
+			let cur = bonsai_gpu::argmax_logit(e,r);
+			let stop = cur == g.eos_id || cur == g.im_end_id;
+			if !stop { bonsai_gguf::decode_token(g,cur,true,output[r]); counts[r] += 1; tokens[r] = cur as! i32; }
+			if stop || counts[r] >= limits[r] || cur == 248059 {
+				var st = GenStats { prompt_n: prompts[r].len, cache_n: 0, prompt_ms: (start[r]-t0)*1000.0, gen_n: counts[r], gen_ms: (now-start[r])*1000.0 };
+				send_completion(clients[r],0,st,output[r][..],size,prefix);
+				if r > 0 { net::k_close(clients[r]); }
+				done[r] = true; active -= 1;
+			}
+		}
+		if active == 0 { break; }
+	}
+	true
+}
+fn main() {
+	let av = args();
+	var model_path byte[>..] = [];
+	var lora_path byte[>..] = [];
+	var slot_dir byte[>..] = [];
+	var alias byte[>..] = [];
+	var port = 8807;
+	var max_ctx = 8192;
+	var selfcheck = false;
+	var i = 1;
+	while i < av.len {
+		let a = av[i];
+		if (a == "-m" || a == "--model") && i + 1 < av.len { model_path.clear(); model_path.append(av[i + 1]); i += 2; continue; }
+		if a == "--lora" && i + 1 < av.len { lora_path.clear(); lora_path.append(av[i + 1]); i += 2; continue; }
+		if a == "--port" && i + 1 < av.len { let p, ok = parse_int(av[i + 1]); if ok { port = p; } i += 2; continue; }
+		if (a == "-c" || a == "--ctx-size") && i + 1 < av.len { let c, ok = parse_int(av[i + 1]); if ok { max_ctx = c; } i += 2; continue; }
+		if a == "--alias" && i + 1 < av.len { alias.clear(); alias.append(av[i + 1]); i += 2; continue; }
+		if a == "--slot-save-path" && i + 1 < av.len { slot_dir.clear(); slot_dir.append(av[i + 1]); i += 2; continue; }
+		if a == "--selfcheck" { selfcheck = true; i++; continue; }
+		i++;
+	}
+	if slot_dir.len == 0 {
+		var env_sd byte[>..] = [];
+		if env("LLAMA_ARG_SLOT_SAVE_PATH", env_sd) && env_sd.len > 0 { slot_dir.append(env_sd); }
+		else { env("HOME", slot_dir); slot_dir.append("/.local/share/ami-atex/kv/bonsai"); }
+	}
+	make_dir(slot_dir[..]);
+	if model_path.len == 0 {
+		env("HOME", model_path);
+		model_path.append("/ai/models/granite8b-v8-ablit-wc-q5_k_m.gguf");
+	}
+	if selfcheck { exit(run_selfcheck(model_path[..], lora_path[..])); }
+	let t0 = clock();
+	var g = bonsai_gguf::GgufFile{};
+	if !bonsai_gguf::open_gguf(model_path[..], g, true) { print("bonsai_serve: failed to open GGUF ", model_path); exit(1); }
+	var lr = bonsai_gguf::GgufFile{};
+	let has_lr = lora_path.len > 0 && bonsai_gguf::open_gguf(lora_path[..], lr, false);
+	if alias.len == 0 {
+		alias.append(if g.is_spark { "Spark-X2.6-4B-ATEX-Mipmap (Amni-Ai Helium Vulkan)" } else if g.is_granite { if g.n_embd >= 4096 { "Granite-4.2-8B (Amni-Ai Helium Vulkan)" } else { "Granite-4.2-3B (Amni-Ai Helium Vulkan)" } } else if g.n_layer >= 60 { "Ternary-Bonsai-2.5-27B-Q2_0 (Amni-Ai Helium Vulkan)" } else { "Ternary-Bonsai-2-9B-Q2_0 (Amni-Ai Helium Vulkan)" });
+	}
+	var e = bonsai_gpu::Engine{};
+	if !bonsai_gpu::init_engine(e, g, lr, has_lr, max_ctx) { print("bonsai_serve: Vulkan GPU init failed"); exit(1); }
+	var first_ch u8[>..] = []; build_first_non_ws(g, first_ch);
+	let sfd = net::k_socket(2 as i32, 1 as i32, 0 as i32);
+	if sfd < 0 { print("bonsai_serve: socket failed"); exit(1); }
+	var one byte[>..] = [1, 0, 0, 0];
+	net::k_setsockopt(sfd, 1 as i32, 2 as i32, ffi::ptr(one[..]), 4 as u32);
+	var sa byte[>..] = []; sa.resize(16, 0);
+	sa[0] = 2; sa[1] = 0; sa[2] = ((port >> 8) & 255) as! byte; sa[3] = (port & 255) as! byte;
+	sa[4] = 127; sa[5] = 0; sa[6] = 0; sa[7] = 1;
+	if net::k_bind(sfd, ffi::ptr(sa[..]), 16 as u32) < 0 { print("bonsai_serve: bind failed on port ", port); exit(1); }
+	if net::k_listen(sfd, 32 as i32) < 0 { print("bonsai_serve: listen failed"); exit(1); }
+	print("bonsai_serve (100% Native Helium Vulkan Engine) ready in ", clock() - t0, " s on http://127.0.0.1:", port, " | arch=", g.arch, " | alias=", alias, " | layers=", e.n_layer, " | ctx=", max_ctx, " | lora=", has_lr);
+	flush_stdout();
+	var rx_tmp byte[>..] = []; rx_tmp.resize(16384, 0);
+	var pending i32 = -1;
+	var mode byte[>..] = [];
+	let group_ok = e.wide && env("HELIUM_SHARED_BATCH",mode) && mode[..] == "1";
+	while true {
+		let cfd = if pending >= 0 { pending } else { net::k_accept4(sfd, 0 as uint, 0 as uint, 0 as i32) };
+		pending = -1;
+		if cfd < 0 { continue; }
+		var req byte[>..] = [];
+		var hdr_end = -1;
+		var need = 0;
+		while true {
+			let n = net::k_recv(cfd, ffi::ptr(rx_tmp[..]), 16384 as uint, 0 as i32);
+			if n <= 0 { break; }
+			req.append(rx_tmp[..n]);
+			if hdr_end < 0 {
+				hdr_end = find_sub(req[..], "\r\n\r\n");
+				if hdr_end >= 0 { need = parse_clen(req[..hdr_end]); }
+			}
+			if hdr_end >= 0 && req.len >= hdr_end + 4 + need { break; }
+			if req.len > 4194304 { break; }
+		}
+		if hdr_end < 0 { net::k_close(cfd); continue; }
+		let le = find_sub(req[..], "\r\n");
+		let rline = if le > 0 { req[..le] } else { req[..hdr_end] };
+		let rbody = if hdr_end + 4 <= req.len { req[hdr_end + 4..] } else { "" };
+		if contains_ci(rline, "GET /health") {
+			send_json(cfd, "200 OK", "{\"status\":\"ok\",\"engine\":\"amni-helium-vulkan\"}");
+		} else if contains_ci(rline, "GET /v1/models") {
+			var jb byte[>..] = [];
+			jb.append("{\"object\":\"list\",\"data\":[{\"id\":\""); esc_json(alias[..], jb);
+			jb.append("\",\"object\":\"model\",\"owned_by\":\"amni\"}]}");
+			send_json(cfd, "200 OK", jb[..]);
+		} else if contains_ci(rline, "GET /props") {
+			var dev_sel byte[>..] = []; env("MESA_VK_DEVICE_SELECT", dev_sel);
+			let gpu_nm = if contains_ci(dev_sel[..], "747e") { "AMD Radeon RX 7800 XT (16 GB Vulkan)" } else if contains_ci(dev_sel[..], "7590") { "AMD Radeon RX 9060 XT (16 GB Vulkan)" } else { "AMD Radeon Discrete Vulkan GPU" };
+			let ft_nm = if g.is_spark { "Q8_0 + ATEX Mipmap + F16 KV (Spark Native Helium Vulkan)" } else if g.is_granite { if e.tok_embd.ttype == 8 { "Q8_0 + F16 KV + F16 LoRA (Granite Native Helium Vulkan)" } else if e.tok_embd.ttype == 13 { "Q5_K_M + F16 KV + F16 LoRA (Granite Native Helium Vulkan)" } else if e.tok_embd.ttype == 14 { "Q6_K + F16 KV + F16 LoRA (Granite Native Helium Vulkan)" } else if e.tok_embd.ttype == 12 { "Q4_K_M + F16 KV + F16 LoRA (Granite Native Helium Vulkan)" } else { "F16 + F16 KV + F16 LoRA (Granite Native Helium Vulkan)" } } else { "Q2_0 + prism.hadamard + F16 SWE LoRA (Amni-Ai Native Helium Vulkan)" };
+			var jb byte[>..] = [];
+			jb.append("{\"total_slots\":2,\"model_alias\":\""); esc_json(alias[..], jb);
+			jb.append("\",\"model_path\":\""); esc_json(model_path[..], jb);
+			jb.append("\",\"gpu_device\":\""); esc_json(gpu_nm, jb);
+			jb.append("\",\"model_ftype\":\""); esc_json(ft_nm, jb);
+			jb.append("\",\"build_info\":\"bonsai_serve 1.2 (100% Native Helium Vulkan Compute Engine, zero llama.cpp)\",\"default_generation_settings\":{\"n_ctx\":");
+			format(jb, max_ctx, "}}");
+			send_json(cfd, "200 OK", jb[..]);
+		} else if contains_ci(rline, "POST /tokenize") {
+			var d = json::Doc{}; let root, err = json::parse(rbody, d);
+			if err.len != 0 || root < 0 { send_json(cfd, "400 Bad Request", "{\"error\":\"bad json\"}"); net::k_close(cfd); continue; }
+			let content, okc = json::as_string(d, json::member(d, root, "content"));
+			let ps_m = json::member(d, root, "parse_special");
+			var ps = true;
+			if ps_m >= 0 { let psv, okp = json::as_bool(d, ps_m); if okp { ps = psv; } }
+			var ids i32[>..] = [];
+			if okc { bonsai_gguf::encode(g, content, ps, ids); }
+			var jb byte[>..] = []; jb.append("{\"tokens\":[");
+			for k in ids.len { if k > 0 { jb.push(','); } format(jb, ids[k]); }
+			jb.append("]}");
+			send_json(cfd, "200 OK", jb[..]);
+		} else if contains_ci(rline, "POST /apply-template") {
+			var d = json::Doc{}; let root, err = json::parse(rbody, d);
+			if err.len != 0 || root < 0 { send_json(cfd, "400 Bad Request", "{\"error\":\"bad json\"}"); net::k_close(cfd); continue; }
+			var prompt byte[>..] = [];
+			bonsai_gguf::render_chat(d, root, prompt, g.is_granite, g.is_spark);
+			var jb byte[>..] = []; jb.append("{\"prompt\":\""); esc_json(prompt[..], jb); jb.append("\"}");
+			send_json(cfd, "200 OK", jb[..]);
+		} else if contains_ci(rline, "POST /slots/") {
+			var sl = 0; var act byte[>..] = [];
+			parse_query_action(rline, sl, act);
+			var d = json::Doc{}; let root, err = json::parse(rbody, d);
+			var fname byte[>..] = [];
+			if err.len == 0 && root >= 0 {
+				let fn_s, okf = json::as_string(d, json::member(d, root, "filename"));
+				if okf && fn_s.len > 0 {
+					for c in fn_s { if c != '/' && c != '\\' { fname.push(c); } }
+				}
+			}
+			if fname.len == 0 { format(fname, "slot-", sl, ".bslot"); }
+			var fpath byte[>..] = []; fpath.append(slot_dir[..]); fpath.push('/'); fpath.append(fname[..]); fpath.append(".bslot1");
+			var ok_op = false;
+			if act == "save" { ok_op = bonsai_gpu::save_slot_checkpoint(e, sl, fpath[..]); }
+			else if act == "restore" { ok_op = bonsai_gpu::load_slot_checkpoint(e, sl, fpath[..]); }
+			if ok_op {
+				var jb byte[>..] = [];
+				format(jb, "{\"id_slot\":", sl, ",\"filename\":\""); esc_json(fname[..], jb); format(jb, "\",\"n_tokens\":", e.cached_ids[if sl == 1 { 1 } else { 0 }].len, "}");
+				send_json(cfd, "200 OK", jb[..]);
+			} else {
+				send_json(cfd, "500 Internal Server Error", "{\"error\":\"slot checkpoint missing or invalid\"}");
+			}
+		} else if contains_ci(rline, "POST /completion") {
+			var d = json::Doc{}; let root, err = json::parse(rbody, d);
+			if err.len != 0 || root < 0 { send_json(cfd, "400 Bad Request", "{\"error\":\"bad json\"}"); net::k_close(cfd); continue; }
+			var opts = GenOpts{}; var stops byte[>..][>..] = []; var ids i32[>..] = [];
+			parse_completion(g,d,root,opts,stops,ids);
+			if group_ok && compatible(d,root,opts,ids[..],e.n_vocab,e.max_ctx) && run_group(g,e,sfd,cfd,pending,ids[..],opts.max_tok) { net::k_close(cfd); continue; }
+			if opts.max_tok == 0 && opts.cache_prompt && ids.len > 8 { ids.resize(ids.len - 2, 0); }
+			var out byte[>..] = []; var st = GenStats{};
+			generate_from_ids(g, e, first_ch[..], ids[..], opts, stops, out, st);
+			send_completion(cfd,opts.slot,st,out[..],1,0);
+		} else if contains_ci(rline, "POST /v1/chat/completions") {
+			var d = json::Doc{}; let root, err = json::parse(rbody, d);
+			if err.len != 0 || root < 0 { send_json(cfd, "400 Bad Request", "{\"error\":\"bad json\"}"); net::k_close(cfd); continue; }
+			var opts = GenOpts { slot: 1, max_tok: -1, temp: 0.55, top_k: 40, top_p: 0.95, pres_pen: 0.0, rep_pen: 1.05, rep_last_n: 128, cache_prompt: true, gram_mode: 0 };
+			parse_sample_opts(d, root, g.is_granite, g.is_spark, opts);
+			let mt_v, okmt = json::as_i64(d, json::member(d, root, "max_tokens")); if okmt { opts.max_tok = mt_v as int; }
+			if json::member(d, root, "json_schema") >= 0 { opts.gram_mode = 3; }
+			let rf_m = json::member(d, root, "response_format");
+			if rf_m >= 0 {
+				let rft, okrf = json::as_string(d, json::member(d, rf_m, "type"));
+				if okrf && rft == "json_object" { opts.gram_mode = 3; }
+			}
+			var stops byte[>..][>..] = [];
+			let st_m = json::member(d, root, "stop");
+			if st_m >= 0 {
+				for si in json::count(d, st_m) {
+					let sv, oksv = json::as_string(d, json::element(d, st_m, si));
+					if oksv && sv.len > 0 { let sp = stops.push([]); sp.append(sv); }
+				}
+			}
+			var prompt byte[>..] = [];
+			bonsai_gguf::render_chat(d, root, prompt, g.is_granite, g.is_spark);
+			var ids i32[>..] = [];
+			bonsai_gguf::encode(g, prompt[..], true, ids);
+			let reserve_gen = max(if opts.max_tok > 0 { min(opts.max_tok, e.max_ctx / 3) } else { 512 }, 257);
+			if ids.len >= e.max_ctx - 32 {
+				let keep_budget = max(e.max_ctx - reserve_gen - 32, e.max_ctx / 2);
+				if ids.len > keep_budget {
+					let sink_n = min(257, keep_budget / 4);
+					let tail_n = max(keep_budget - sink_n, 128);
+					var trimmed i32[>..] = [];
+					for ki in sink_n { trimmed.push(ids[ki]); }
+					let t_start = ids.len - tail_n;
+					for ki in t_start..ids.len { trimmed.push(ids[ki]); }
+					ids.clear();
+					for tid in trimmed { ids.push(tid); }
+				}
+			}
+			let s_use = if opts.slot == 1 { 1 } else { 0 };
+			if !e.is_spark && !e.is_granite && opts.cache_prompt && e.pin_ids[s_use].len == 0 {
+				var sys_end = -1;
+				for k in ids.len { if (ids[k] as int) == g.im_end_id && k + 2 < ids.len { sys_end = k + 2; break; } }
+				if sys_end >= 16 {
+					let _ = bonsai_gpu::eval_tokens(e, s_use, ids[..sys_end], true, false);
+					bonsai_gpu::pin_state(e, s_use);
+				}
+			}
+			let has_tools = json::member(d, root, "tools") >= 0 && json::count(d, json::member(d, root, "tools")) > 0;
+			let st_bool, ok_stb = json::as_bool(d, json::member(d, root, "stream"));
+			let want_sse = ok_stb && st_bool;
+			var out byte[>..] = []; var st = GenStats{};
+			generate_from_ids(g, e, first_ch[..], ids[..], opts, stops, out, st);
+			var jb byte[>..] = [];
+			let th_i = find_sub(out[..], "</think>");
+			let raw_c = if th_i >= 0 { var cs = th_i + 8; while cs < out.len && (out[cs] == ' ' || out[cs] == '\n' || out[cs] == '\r') { cs++; } out[cs..] } else { out[..] };
+			var clean_c byte[>..] = []; var tcs byte[>..] = [];
+			if has_tools && (find_sub(raw_c, "<tool_call>") >= 0 || find_sub(raw_c, "<function=") >= 0) { parse_any_tc(raw_c, clean_c, tcs); } else { clean_c.append(raw_c); }
+			let fr = if tcs.len > 0 { "tool_calls" } else if st.truncated { "length" } else { "stop" };
+			let tps = if st.gen_ms > 0.0 { ((st.gen_n as real) * 1000.0) / st.gen_ms } else { 0.0 };
+			print("[bonsai_serve slot=", opts.slot, " /v1/chat/completions] ids_n=", ids.len, " prompt_n=", st.prompt_n, " cache_n=", st.cache_n, " prompt_ms=", st.prompt_ms, " gen_n=", st.gen_n, " tok_s=", tps, " fr=", fr);
+			flush_stdout();
+			var r_s = 0; var r_e = 0;
+			if th_i >= 0 {
+				if out.len >= 7 && out[0..7] == "<think>" { r_s = 7; }
+				while r_s < th_i && (out[r_s] == ' ' || out[r_s] == '\n' || out[r_s] == '\r') { r_s++; }
+				r_e = th_i;
+				while r_e > r_s && (out[r_e - 1] == ' ' || out[r_e - 1] == '\n' || out[r_e - 1] == '\r') { r_e--; }
+			}
+			if want_sse {
+				send_sse_chat(cfd, if th_i >= 0 { out[r_s..r_e] } else { "" }, clean_c[..], tcs[..], fr, st.prompt_n + st.cache_n, st.gen_n);
+			} else {
+				jb.append("{\"id\":\"chatcmpl-helium\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",");
+				if th_i >= 0 {
+					jb.append("\"reasoning_content\":\""); esc_json(out[r_s..r_e], jb);
+					jb.append("\",\"content\":\""); esc_json(clean_c[..], jb);
+				} else {
+					jb.append("\"content\":\""); esc_json(clean_c[..], jb);
+				}
+				jb.push('"');
+				if tcs.len > 0 { jb.append(",\"tool_calls\":["); jb.append(tcs[..]); jb.push(']'); }
+				jb.append("},\"finish_reason\":\""); jb.append(fr); jb.append("\"}],\"usage\":{\"prompt_tokens\":");
+				format(jb, st.prompt_n + st.cache_n, ",\"completion_tokens\":", st.gen_n, "}}");
+				send_json(cfd, "200 OK", jb[..]);
+			}
+		} else {
+			send_json(cfd, "404 Not Found", "{\"error\":\"not found\"}");
+		}
+		net::k_close(cfd);
+	}
+}
+```

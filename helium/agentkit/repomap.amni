@@ -1,8 +1,18 @@
 import os;
 import agentkit.sys;
-fn rm_src(name const byte[:]) bool { ends_with(name, ".amni") || ends_with(name, ".py") || ends_with(name, ".rs") || ends_with(name, ".c") || ends_with(name, ".h") || ends_with(name, ".cpp") || ends_with(name, ".ts") || ends_with(name, ".js") || ends_with(name, ".go") }
-fn rm_kwlen(t const byte[:]) int { if starts_with(t, "pub fn ") { return 7; } if starts_with(t, "fn ") { return 3; } if starts_with(t, "def ") { return 4; } if starts_with(t, "class ") { return 6; } if starts_with(t, "struct ") { return 7; } if starts_with(t, "func ") { return 5; } if starts_with(t, "function ") { return 9; } 0 }
-fn rm_defname(line const byte[:]) byte[>..] { let t = trim(line); let kl = rm_kwlen(t); var o byte[>..] = []; if kl == 0 { return o; } let rest = t[kl..]; var i = 0; while i < rest.len { let c = rest[i]; if c == '(' || c == ' ' || c == '<' || c == '{' || c == ':' || c == '=' { break; } o.push(c); i++; } o }
+fn rm_src(name const byte[:]) bool { ends_with(name, ".amni") || ends_with(name, ".he") || ends_with(name, ".gold") || ends_with(name, ".py") || ends_with(name, ".rs") || ends_with(name, ".c") || ends_with(name, ".h") || ends_with(name, ".cpp") || ends_with(name, ".ts") || ends_with(name, ".js") || ends_with(name, ".go") || ends_with(name, ".kt") || ends_with(name, ".swift") }
+fn rm_kwlen(t const byte[:]) int { if starts_with(t, "pub fn ") { return 7; } if starts_with(t, "recursive fn ") { return 13; } if starts_with(t, "fn ") { return 3; } if starts_with(t, "def ") { return 4; } if starts_with(t, "class ") { return 6; } if starts_with(t, "struct ") { return 7; } if starts_with(t, "func ") { return 5; } if starts_with(t, "function ") { return 9; } 0 }
+fn rm_defname(line const byte[:]) byte[>..] {
+	let t = trim(line); let kl = rm_kwlen(t); var o byte[>..] = [];
+	if kl > 0 { let rest = t[kl..]; var i = 0; while i < rest.len { let c = rest[i]; if c == '(' || c == ' ' || c == '<' || c == '{' || c == ':' || c == '=' { break; } o.push(c); i++; } return o; }
+	if line.len > 2 && line[0] == '`' { var i = 1; while i < line.len && (isalnum(line[i]) || line[i] == '_') { o.push(line[i]); i++; } if o.len > 1 && i < line.len && (line[i] == '(' || line[i] == '`') { return o; } o.clear(); }
+	if line.len > 3 && (isalpha(line[0]) || line[0] == '_') && (ends_with(t, ":") || ends_with(t, "{")) {
+		var i = 0; while i < line.len && (isalnum(line[i]) || line[i] == '_') { o.push(line[i]); i++; }
+		if i < line.len && line[i] == '(' && o != "if" && o != "for" && o != "while" && o != "switch" { return o; }
+		o.clear();
+	}
+	o
+}
 fn rm_count(hay const byte[:], needle const byte[:]) int { if needle.len == 0 { return 0; } var n = 0; var i = 0; while true { let p = find(hay, needle, i); if p < 0 { break; } n++; i = p + needle.len; } n }
 fn rm_walk(dir const byte[:], depth int, files byte[>..][>..]&) { if depth > 7 { return; } var ls byte[>..] = []; if !list_dir(dir, ls) { return; } for nm in split(ls, '\n') { if nm.len == 0 || nm[0] == '.' { continue; } if nm == "node_modules" || nm == "build" || nm == "dist" || nm == "target" { continue; } let p = str(dir, "/", nm); if is_dir(p) { rm_walk(p, depth + 1, files); } else if rm_src(nm) { files.push(copy(p)); } } }
 fn rm_build(dir const byte[:], budget int, out byte[>..]&) bool {

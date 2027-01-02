@@ -421,13 +421,22 @@ fn bot_ptex_dir(bot_name const byte[:], out byte[>..]&) {
 	out.append("/ptex");
 	make_dir(out);
 }
+fn lessons_on() bool { var v byte[>..] = []; !env("AMNI_LESSONS", v) || v != "0" }
 fn mem_dir(bot_name const byte[:], out byte[>..]&) {
-	env("HOME", out); out.append("/.local/share/");
-	for c in bot_name { out.push(low(c)); }
-	make_dir(out); out.append("/amem"); make_dir(out);
+	var ov byte[>..] = [];
+	if (env("AMNI_LESSON_DIR", ov) && ov.len > 0) || (env("AMNI_MEM_DIR", ov) && ov.len > 0) {
+		out.append(ov); make_dir(out);
+	} else {
+		env("HOME", out); out.append("/.local/share/");
+		for c in bot_name { out.push(low(c)); }
+		make_dir(out); out.append("/amem"); make_dir(out);
+	}
 	var pp byte[>..] = []; pp.append(out); pp.append("/policy.tsv");
 	var pol byte[>..] = [];
-	if !file_exists(pp) && read_file("helium/amem/policy.tsv", pol) { write_file(pp, pol); }
+	if !file_exists(pp) {
+		if read_file("helium/amem/policy.tsv", pol) || read_file("amem/policy.tsv", pol) { write_file(pp, pol); }
+		else { write_file(pp, "user:\ttrusted\ngame:\tobserved\nenv:\tobserved\ntool:\tobserved\nself:\tuntrusted\nmodel:\tuntrusted\nweb:\tuntrusted\ninbound:\tuntrusted\nfederated:\tuntrusted\n"); }
+	}
 }
 fn transient_recall(pdir const byte[:], bot_name const byte[:], out byte[>..]&) int {
 	let _ = pdir;
@@ -521,7 +530,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	sys.append("  5) GOAL CHECK: Track progress against the user's goal. When a task needs action, report results only after executing it and observing them.\n");
 	if facts.len > 0 { sys.append("\n\n"); sys.append(facts); }
 	var tmem byte[>..] = [];
-	if transient_recall(pdir, bot_name, tmem) > 0 {
+	if lessons_on() && transient_recall(pdir, bot_name, tmem) > 0 {
 		sys.append("\n\nRECALLED PTEX ADDENDUM MEMORY (verified lessons learned across sessions):\n");
 		sys.append(tmem);
 	}
@@ -542,13 +551,13 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	var md byte[>..] = []; mem_dir(bot_name, md);
 	var sctx byte[>..] = []; if game { sctx.append("game:"); env_game(a, sctx); } else { sctx.append("chat"); }
 	var pq byte[>..] = []; var pa byte[>..] = []; var pk byte[>..] = []; var pc byte[>..] = [];
-	if critic::held(md, speaker, 1777, pc, pq, pa, pk) && critic::followup(env_url, pq, pa, msg) {
+	if lessons_on() && critic::held(md, speaker, 1777, pc, pq, pa, pk) && critic::followup(env_url, pq, pa, msg) {
 		print(bot_name, " [critic: ", speaker, " followed up, the last reply missed]"); flush_stdout();
 		var fl byte[>..] = []; var fk byte[>..] = [];
 		if critic::reflect(env_url, str(speaker, " wrote to you (", bot_name, "): ", pq), "", pa, str("the person had to follow up: ", cut(skills::tidy(msg), 200)), "", fl) { let _ = skills::credit(md, pk, false); if semantic_guard(llm_url, fl) { let _ = skills::learn(md, pc, pq, fl, "the person had to ask again or correct the reply", "env:critic", "pitfall", fk); } } else { print(bot_name, " [critic: review found the last reply was the right call]"); flush_stdout(); }
 	}
 	var skl byte[>..] = []; var rkeys byte[>..] = [];
-	if skills::recall(md, sctx, q, skl, rkeys) > 0 { convo.append("WHAT YOU LEARNED ON SIMILAR TASKS (steps that worked and mistakes to avoid; run the steps again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
+	if lessons_on() && skills::recall(md, sctx, q, skl, rkeys) > 0 { convo.append("WHAT YOU LEARNED ON SIMILAR TASKS (steps that worked and mistakes to avoid; run the steps again for fresh results, never answer from memory of an old result):\n"); convo.append(skl); print(bot_name, " [skills recalled]\n", skl); flush_stdout(); }
 	if game { var lr byte[>..] = []; env_last(a, bot_name, lr); if lr.len > 0 { convo.append(lr); } }
 	var did byte[>..] = []; var dsrc byte[>..] = []; var aend byte[>..] = []; var alog byte[>..] = [];
 	var lurl byte[>..] = [];
@@ -748,6 +757,7 @@ fn llm_reply(a, llm_url const byte[:], env_url const byte[:], llm_base const byt
 	let felt = won || critic::reflect(env_url, str(speaker, " wrote to you (", bot_name, "): ", q), trail, out, wrong, skl, les);
 	print(bot_name, " [critic verdict=", if won { "win" } else if felt { "loss: " } else { "excused by review: " }, wrong, "]"); flush_stdout();
 	env_judged(won, felt);
+	if !lessons_on() { return true; }
 	if rkeys.len > 0 && felt { let _ = skills::credit(md, rkeys, won); }
 	var lk byte[>..] = [];
 	if won && did.len > 0 && dsrc.len > 0 && !contains_ci(tools_log, "self_info") { let _ = skills::learn(md, sctx, q, trim(did), out, dsrc, "how", lk); }

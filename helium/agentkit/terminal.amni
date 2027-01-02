@@ -2,6 +2,7 @@ import os;
 import json;
 import agentkit.sys;
 import agentkit.approval;
+var TERM_CWD byte[>..] = [];
 fn term_dir() byte[>..] { let d = getenv_or("AMNI_TERM_DIR", home_path(".local/share/ami-atex/term")); make_dirs(d); d }
 fn term_session() byte[>..] { getenv_or("AMNI_TERM_SESSION", "default") }
 fn shq(s const byte[:]) byte[>..] { var o byte[>..] = []; o.push('\''); for c in s { if c == '\'' { o.append("'\\''"); } else { o.push(c); } } o.push('\''); o }
@@ -18,14 +19,79 @@ fn word0(cmd const byte[:]) byte[>..] {
 	if c > 0 { var b byte[>..] = []; b.append(w[c..]); return b; }
 	w
 }
+fn is_env_assign(tok const byte[:]) bool {
+	let eq = find(tok, "=", 0);
+	if eq <= 0 { return false; }
+	if !(isalpha(tok[0]) || tok[0] == '_') { return false; }
+	for i in 1..eq { if !(isalnum(tok[i]) || tok[i] == '_') { return false; } }
+	true
+}
+fn seg_prog(seg const byte[:]) byte[>..] {
+	var t = trim(seg);
+	while t.len > 0 && (t[0] == '(' || t[0] == '{') { t = trim(t[1..]); }
+	while t.len > 0 {
+		var i = 0; var q = 0 as! byte;
+		while i < t.len && (q != 0 || (t[i] != ' ' && t[i] != '\t')) {
+			if q != 0 && t[i] == q { q = 0; }
+			else if q == 0 && (t[i] == '\'' || t[i] == '"') { q = t[i]; }
+			i += 1;
+		}
+		let tok = t[..i];
+		if is_env_assign(tok) || tok == "do" || tok == "then" || tok == "else" || tok == "elif" { t = trim(t[i..]); continue; }
+		var e = tok.len;
+		while e > 0 && (tok[e - 1] == ';' || tok[e - 1] == ')') { e -= 1; }
+		let clean = tok[..e];
+		var c = clean.len;
+		while c > 0 && clean[c - 1] != '/' { c -= 1; }
+		return str(if c > 0 { clean[c..] } else { clean });
+	}
+	str("")
+}
+fn cmd_progs(cmd const byte[:], out byte[>..][>..]&) {
+	out.clear();
+	var cur byte[>..] = []; var q = 0 as! byte;
+	for i in 0..cmd.len + 1 {
+		let ch = if i < cmd.len { cmd[i] } else { ';' as! byte };
+		let sep = q == 0 && (ch == ';' || ch == '|' || ch == '&' || ch == '\n');
+		if sep {
+			let p = seg_prog(cur[..]);
+			if p.len > 0 { out.push(copy(p)); }
+			cur.clear();
+		} else {
+			if q != 0 && ch == q { q = 0; }
+			else if q == 0 && (ch == '\'' || ch == '"') { q = ch; }
+			cur.push(ch);
+		}
+	}
+}
+fn cmd_first_prog(cmd const byte[:]) byte[>..] {
+	var ps byte[>..][>..] = []; cmd_progs(cmd, ps);
+	if ps.len > 0 { copy(ps[0]) } else { word0(cmd) }
+}
+fn has_non_devnull_redir(l const byte[:]) bool {
+	var pos = find(l, "> ", 0);
+	while pos >= 0 {
+		let rest = trim(l[pos + 2..]);
+		if !starts_with(rest, "/dev/null") && !starts_with(rest, "&") { return true; }
+		pos = find(l, "> ", pos + 2);
+	}
+	false
+}
 fn has_token(cmd const byte[:], t const byte[:]) bool { let s = str(" ", lc(cmd), " "); contains(s, str(" ", t, " ")) }
 fn risk_of(cmd const byte[:]) byte[>..] {
 	if deny_hit(cmd) { return str("refuse"); }
 	let l = lc(cmd);
-	if contains(l, "sudo ") || contains(l, " rm ") || starts_with(l, "rm ") || contains(l, "mv ") || contains(l, " dd ") || contains(l, "mkfs") || contains(l, "> ") || contains(l, ">>") || contains(l, "git push") || contains(l, "install") || contains(l, "kill") || contains(l, "chmod") || contains(l, "chown") || contains(l, "curl -x") || contains(l, "--delete") || contains(l, "format") { return str("high"); }
-	let p = word0(cmd);
-	for s in split(getenv_or("AMNI_TERM_SAFE", "ls cat pwd echo head tail grep rg find wc stat file date whoami uname hostname which git ps df du tree printf sort uniq cut sed awk basename dirname realpath readlink diff nl column jq"), ' ') { if p == s { return str("low"); } }
-	str("medium")
+	if contains(l, "sudo ") || contains(l, " rm ") || starts_with(l, "rm ") || contains(l, "mv ") || contains(l, " dd ") || contains(l, "mkfs") || has_non_devnull_redir(l) || contains(l, ">>") || contains(l, "git push") || contains(l, "install") || contains(l, "kill") || contains(l, "chmod") || contains(l, "chown") || contains(l, "curl -x") || contains(l, "--delete") || contains(l, "format") { return str("high"); }
+	if contains(l, "sed -i") { return str("medium"); }
+	var ps byte[>..][>..] = []; cmd_progs(cmd, ps);
+	if ps.len == 0 { return str("medium"); }
+	let safe_list = split(getenv_or("AMNI_TERM_SAFE", "ls cat pwd echo head tail grep rg find wc stat file date whoami uname hostname which git ps df du tree printf sort uniq cut sed awk basename dirname realpath readlink diff nl column jq atex gold hc hcn true sleep for if done fi test ["), ' ');
+	for p in ps {
+		var ok = false;
+		for s in safe_list { if p == s { ok = true; break; } }
+		if !ok { return str("medium"); }
+	}
+	str("low")
 }
 fn term_wrap(backend const byte[:], cmd const byte[:], out byte[>..]&) bool {
 	out.clear();
@@ -38,13 +104,27 @@ fn term_wrap(backend const byte[:], cmd const byte[:], out byte[>..]&) bool {
 	if kind == "ssh" { out.append("ssh "); out.append(getenv_or("AMNI_TERM_SSH_FLAGS", "-o BatchMode=yes")); out.push(' '); out.append(shq(arg)); out.append(" sh -lc "); out.append(shq(cmd)); return true; }
 	out.append("unknown backend "); out.append(kind); false
 }
+fn term_env_preamble() byte[>..] {
+	let hs = home_path("ai/amni-lang/helium-sync");
+	let hr = home_path("ai/amni-lang/helium-release");
+	let lb = home_path(".local/bin");
+	let hdir = if file_exists(str(hs, "/build/hc")) { copy(hs) } else if file_exists(str(hr, "/build/hc")) { copy(hr) } else { str("") };
+	var o byte[>..] = [];
+	o.append(str("export PATH=\"$PATH:", lb, if is_dir(str(hs, "/build")) { str(":", hs, "/build") } else { str("") }, if is_dir(str(hr, "/build")) { str(":", hr, "/build") } else { str("") }, "\"\n"));
+	if hdir.len > 0 { o.append(str("export GOLD_HELIUM=\"${GOLD_HELIUM:-", hdir, "}\" HC_LIB=\"${HC_LIB:-", hdir, "/hc/lib}\"\n")); }
+	o
+}
 fn exec_capture(backend const byte[:], cmd const byte[:], out byte[>..]&) int {
 	out.clear();
+	let wd = if TERM_CWD.len > 0 { copy(TERM_CWD) } else { getenv_or("AMNI_WORKDIR", "") };
+	let eff_cmd = if backend.len == 0 || backend == "local" { str(term_env_preamble(), if wd.len > 0 && is_dir(wd[..]) { str("cd ", shq(wd[..]), " || exit 1\n") } else { str("") }, cmd) } else { str(cmd) };
 	var full byte[>..] = [];
-	if !term_wrap(backend, cmd, full) { out.append(full); return -1; }
+	if !term_wrap(backend, eff_cmd[..], full) { out.append(full); return -1; }
 	let base = str(term_dir(), "/.run-", time_ns());
 	write_file(str(base, ".sh"), full);
-	let rc = run_command(str("sh ", str(base, ".sh"), " > ", str(base, ".out"), " 2>&1"));
+	let tm, tok = parse_int(getenv_or("AMNI_TERM_TIMEOUT_S", "125"));
+	let tsec = if tok && tm > 0 { tm } else { 125 };
+	let rc = run_command(str("timeout -k 5 ", tsec, "s sh ", str(base, ".sh"), " > ", str(base, ".out"), " 2>&1"));
 	let cap, cok = parse_int(getenv_or("AMNI_TERM_MAX_BYTES", "200000"));
 	read_file_range(str(base, ".out"), 0, if cok { cap } else { 200000 }, out);
 	delete_file(str(base, ".sh")); delete_file(str(base, ".out"));
@@ -92,7 +172,7 @@ fn term_run(backend const byte[:], cmd const byte[:], out byte[>..]&) bool {
 	let risk = risk_of(cmd);
 	if risk == "refuse" { out.append("refused: this command matches a destructive pattern and will not run even with confirmation"); return false; }
 	if getenv_or("AMNI_PLAN", "0") == "1" && risk != "low" { out.append("plan mode: command not run. Write the plan and wait for the owner to turn plan mode off.\n"); out.append(cut_utf8(cmd, 300)); return false; }
-	let prog = word0(cmd);
+	let prog = cmd_first_prog(cmd);
 	let dec = appr_decide(risk);
 	let auto = dec[..] == "allow" || covered(prog, backend) || (dec[..] == "ask" && getenv_or("AMNI_TERM_AUTO", "0") == "1");
 	if auto { let rc = exec_capture(backend, cmd, out); if rc != 0 { out.append(str("\n[exit ", rc, "]")); } return rc == 0; }
@@ -131,7 +211,7 @@ fn term_confirm(token const byte[:], tier const byte[:], out byte[>..]&) bool {
 	var backend byte[>..] = []; var cmd byte[>..] = []; var cwd byte[>..] = [];
 	if !term_pending_find(token, backend, cmd, cwd) { out.append("no such pending command"); return false; }
 	if tier != "once" && tier != "session" && tier != "always" { out.append("tier must be once, session or always"); return false; }
-	if tier != "once" { grant_add(tier, word0(cmd), backend); }
+	if tier != "once" { grant_add(tier, cmd_first_prog(cmd), backend); }
 	term_pending_drop(token);
 	let rc = exec_capture(backend, str(if cwd.len > 0 { str("cd ", shq(cwd), " || exit 1\n") } else { str("") }, cmd), out); if rc != 0 { out.append(str("\n[exit ", rc, "]")); }
 	write_file_atomic(term_dec_path(token)[..], str(if rc == 0 { "1\n" } else { "0\n" }, out[..]));
@@ -152,7 +232,8 @@ fn job_start(backend const byte[:], cmd const byte[:], out byte[>..]&) bool {
 	out.clear();
 	let risk = risk_of(cmd);
 	if risk == "refuse" { out.append("refused: this command matches a destructive pattern and will not run even in the background"); return false; }
-	if risk != "low" && !covered(word0(cmd), backend) { out.append("needs approval: run once via agentkit term run to grant "); out.append(word0(cmd)); out.append(" before backgrounding it"); return false; }
+	let jprog = cmd_first_prog(cmd);
+	if risk != "low" && !covered(jprog, backend) { out.append("needs approval: run once via agentkit term run to grant "); out.append(jprog); out.append(" before backgrounding it"); return false; }
 	var wrapped byte[>..] = [];
 	if !term_wrap(backend, cmd, wrapped) { out.append(wrapped); return false; }
 	let id = str(time_ns());

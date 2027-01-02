@@ -21,7 +21,7 @@ import net.http;
 var TOOL_URL byte[>..] = [];
 var TOOL_CWD byte[>..] = [];
 struct Call { id byte[>..] = [], name byte[>..] = [], args byte[>..] = [] }
-fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read a skill SKILL.md.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill (waits for owner approval).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"spawn_subagents\",\"description\":\"Run independent subtasks in parallel in isolated agents.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"tasks\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run a shell command (local, docker:<c>, ssh:<h>). Low-risk runs immediately; higher risk pauses for owner approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"}},\"required\":[\"command\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"context_read\",\"description\":\"Read spilled tool output by ref, line range, or query.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"exclude\":{\"type\":\"string\"}},\"required\":[\"ref\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Search configured MCP tools by keywords.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call an MCP tool.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"propose_plan\",\"description\":\"Draft an implementation plan for owner approval before editing files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"risks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"steps\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"video_make\",\"description\":\"Generate a 2 to 5 second local GPU MP4 with sound or GIF.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"image\":{\"type\":\"string\"},\"mp4\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\"},\"hd\":{\"type\":\"boolean\"}},\"required\":[\"prompt\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_read\",\"description\":\"Read a file with line numbers.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_write\",\"description\":\"Atomically write a file.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_edit\",\"description\":\"Exact search-and-replace edit in a file.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"old_string\",\"new_string\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_search\",\"description\":\"Search workspace files and lines by keyword and optional extension.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"ext\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"description\":\"Search the live web (DuckDuckGo Lite + Wikipedia).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"description\":\"Fetch a web URL with redirects and clean text extraction.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"browser_action\",\"description\":\"Drive headless Chrome via CDP (snapshot, eval:<js>, click:<sel>, type:<sel>=<txt>, shot:<path>).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"actions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"url\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_put\",\"description\":\"Save a persistent fact into trust-tiered amem memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}},\"required\":[\"key\",\"value\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_recall\",\"description\":\"Search live persistent amem memory facts.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_dream\",\"description\":\"Consolidate duplicate or stale facts in amem memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"dry_run\":{\"type\":\"boolean\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"process_manage\",\"description\":\"Manage long-running background shell jobs (list|start|poll|tail|kill).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"},\"lines\":{\"type\":\"integer\"}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"cron_manage\",\"description\":\"Manage scheduled jobs (list|add|enable|disable|remove|next).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"schedule\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"goal\":{\"type\":\"boolean\"}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"todo_list\",\"description\":\"Get or set the session task checklist.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"clarify\",\"description\":\"Ask the owner a concise clarifying question with optional choices.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"options\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"question\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"vision_analyze\",\"description\":\"Analyze an image file on disk using multimodal vision.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"knowledge\",\"description\":\"Lasting notes about people, projects and systems.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"add\",\"get\",\"search\",\"list\"]},\"entity\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"}},\"required\":[\"op\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"research\",\"description\":\"Answer a question from several URLs or files, with citations.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"sources\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"question\",\"sources\"]}}}]" }
+fn builtin_tools() const byte[:] { "[{\"type\":\"function\",\"function\":{\"name\":\"session_search\",\"description\":\"Full-text search over past conversations on disk.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_list\",\"description\":\"List available skills.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_view\",\"description\":\"Read a skill SKILL.md.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skill_propose\",\"description\":\"Propose creating, patching or deleting a skill (waits for owner approval).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"create\",\"patch\",\"delete\"]},\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"}},\"required\":[\"op\",\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"spawn_subagents\",\"description\":\"Run independent subtasks in parallel in isolated agents.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"tasks\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run a shell command inside the active workspace (local, docker:<c>, ssh:<h>). Low-risk runs immediately; higher risk pauses for owner approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"}},\"required\":[\"command\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"context_read\",\"description\":\"Read spilled tool output by ref, line range, or query.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"exclude\":{\"type\":\"string\"}},\"required\":[\"ref\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_where\",\"description\":\"Fast O(1) AmniTex file and caller lookup across the workspace (supports 'callers NAME ...' with path). Use first to locate definitions and files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_search\",\"description\":\"Search the workspace AmniTex knowledge base for ranked code and doc excerpts with line numbers.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"exact\":{\"type\":\"boolean\"},\"page\":{\"type\":\"integer\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_recall\",\"description\":\"Recall an exact AmniTex entry or line range (a-b) or matching query lines without context bloat.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"lines\":{\"type\":\"string\"}},\"required\":[\"key\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"atex_remember\",\"description\":\"Persist a verified architectural fact or note into the workspace AmniTex knowledge base.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_search\",\"description\":\"Search configured MCP tools by keywords.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"mcp_call\",\"description\":\"Call an MCP tool.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"server\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"}},\"required\":[\"server\",\"tool\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"propose_plan\",\"description\":\"Draft an implementation plan for owner approval before editing files.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"risks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"steps\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"video_make\",\"description\":\"Generate a 2 to 5 second local GPU MP4 with sound or GIF.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"image\":{\"type\":\"string\"},\"mp4\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\"},\"hd\":{\"type\":\"boolean\"}},\"required\":[\"prompt\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_read\",\"description\":\"Read a file with line numbers (pass start_line and end_line for surgical reads).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_write\",\"description\":\"Atomically write a file inside the active workspace (edit .gold instead of generated .amni/.he when a .gold source exists).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_edit\",\"description\":\"Exact search-and-replace edit in a workspace file (edit .gold and run gold build when a .gold source exists).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"old_string\",\"new_string\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"file_search\",\"description\":\"Search a workspace directory or single file by keyword and optional extension (handles large >128 KiB .gold/.he/.amni files).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"ext\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"description\":\"Search the live web (DuckDuckGo Lite + Wikipedia).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"description\":\"Fetch a web URL with redirects and clean text extraction.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"browser_action\",\"description\":\"Drive headless Chrome via CDP (snapshot, eval:<js>, click:<sel>, type:<sel>=<txt>, shot:<path>).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"actions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"url\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_put\",\"description\":\"Save a persistent fact into trust-tiered amem memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}},\"required\":[\"key\",\"value\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_recall\",\"description\":\"Search live persistent amem memory facts.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_dream\",\"description\":\"Consolidate duplicate or stale facts in amem memory.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"dry_run\":{\"type\":\"boolean\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"process_manage\",\"description\":\"Manage long-running background shell jobs (list|start|poll|tail|kill).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"},\"lines\":{\"type\":\"integer\"}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"cron_manage\",\"description\":\"Manage scheduled jobs (list|add|enable|disable|remove|next).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"schedule\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"goal\":{\"type\":\"boolean\"}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"todo_list\",\"description\":\"Get or set the session task checklist.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"action\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"clarify\",\"description\":\"Ask the owner a concise clarifying question with optional choices.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"options\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"question\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"vision_analyze\",\"description\":\"Analyze an image file on disk using multimodal vision.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"knowledge\",\"description\":\"Lasting notes about people, projects and systems.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\",\"enum\":[\"add\",\"get\",\"search\",\"list\"]},\"entity\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"}},\"required\":[\"op\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"research\",\"description\":\"Answer a question from several URLs or files, with citations.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"sources\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"question\",\"sources\"]}}}]" }
 fn tool_spec(ms Mcp[>..]&) byte[>..] {
 	let b = builtin_tools(); var o byte[>..] = []; o.append(b[..b.len - 1]);
 	for i in 0..ms.len {
@@ -67,7 +67,8 @@ fn video_make(prompt const byte[:], image const byte[:], mp4 bool, hd bool, secs
 	if image.len > 0 && !file_exists(image) { out.append(str("image not found: ", image)); return false; }
 	let dir = getenv_or("AMNI_VIDEO_DIR", home_path("Videos/amni-ai")); make_dirs(dir);
 	let f = str(dir, "/video-", time_ns() / 1000000, if mp4 { ".mp4" } else { ".gif" }); let lg = str(f, ".log"); let pg = str(f, ".prog"); let rcf = str(f, ".rc"); let stf = str(f, ".st");
-	run_command(str("(echo '[amni-video] queued' > ", shq(pg), "; AMNI_VIDEO_PROGRESS=", shq(pg), " flock -w 900 /dev/shm/amni-video.lock ", shq(bin), " --prompt ", shq(trim(prompt)), if image.len > 0 { str(" --img ", shq(image)) } else { str("") }, if mp4 { " --mp4" } else { "" }, if hd { " --hd" } else { "" }, " --frames ", video_frames(secs), " --out ", shq(f), " > ", shq(lg), " 2>&1; echo $? > ", shq(rcf), ") &"));
+	let qpg = shq(pg); let qbin = shq(bin); let qf = shq(f);
+	run_command(str("(echo '[amni-video] queued' > ", qpg, "; AMNI_VIDEO_PROGRESS=", qpg, " flock -w 900 /dev/shm/amni-video.lock ", qbin, " --prompt ", shq(trim(prompt)), if image.len > 0 { str(" --img ", shq(image)) } else { str("") }, if mp4 { " --mp4" } else { "" }, if hd { " --hd" } else { "" }, " --frames ", video_frames(secs), " --out ", qf, " > ", shq(lg), " 2>&1; echo $? > ", shq(rcf), ") &"));
 	let sf = getenv_or("AMNI_STREAM_FILE", ""); let head = str("On it! I'm making a ", (video_frames(secs) - 1) / 24, "-second ", if mp4 { "video with sound" } else { "GIF" }, if image.len > 0 { " from your picture" } else { "" }, "."); let t0 = clock(); var te = -10.0; var last byte[>..] = [];
 	while !file_exists(rcf) && clock() - t0 < 1900.0 { if sf.len > 0 && clock() - te >= 3.0 { te = clock(); run_command(str(shq(bin), " --status ", shq(pg), " > ", shq(stf), " 2>/dev/null")); var st byte[>..] = []; read_file(stf, st); let s1 = trim(st[..]); if s1.len > 0 && s1 != last[..] { last.clear(); last.append(s1); append_file(sf, str("\x1e", head, "\n", s1)); } } sleep(0.5); }
 	var t byte[>..] = []; read_file(lg, t); delete_file(lg); delete_file(pg); delete_file(rcf); delete_file(stf);
@@ -99,6 +100,10 @@ fn tool_dispatch(ms Mcp[>..]&, name const byte[:], args const byte[:], out byte[
 	if name == "propose_plan" { return plan_propose(PLAN_CID, args, out); }
 	if name == "video_make" { let mp4, mok = json::as_bool(d, json::member(d, r, "mp4")); let hd, hok = json::as_bool(d, json::member(d, r, "hd")); return video_make(arg_s(d, r, "prompt"), arg_s(d, r, "image"), if VIDEO_FMT == 1 { false } else if VIDEO_FMT == 2 { true } else { !mok || mp4 }, hok && hd, jint(d, json::member(d, r, "seconds"), 4), out); }
 	if name == "context_read" { return context_read(arg_s(d, r, "ref"), arg_s(d, r, "lines"), arg_s(d, r, "query"), arg_s(d, r, "exclude"), out); }
+	if name == "atex_where" { return kt_atex_where(TOOL_CWD[..], arg_s(d, r, "query"), arg_s(d, r, "path"), out); }
+	if name == "atex_search" { let ex, eok = json::as_bool(d, json::member(d, r, "exact")); return kt_atex_search(TOOL_CWD[..], arg_s(d, r, "query"), eok && ex, jint(d, json::member(d, r, "page"), 1), out); }
+	if name == "atex_recall" { return kt_atex_recall(TOOL_CWD[..], arg_s(d, r, "key"), arg_s(d, r, "query"), arg_s(d, r, "lines"), out); }
+	if name == "atex_remember" { return kt_atex_remember(TOOL_CWD[..], arg_s(d, r, "key"), arg_s(d, r, "text"), out); }
 	if name == "file_read" { return kt_file_read(TOOL_CWD[..], arg_s(d, r, "path"), jint(d, json::member(d, r, "start_line"), 1), jint(d, json::member(d, r, "end_line"), 0), out); }
 	if name == "file_write" { return kt_file_write(TOOL_CWD[..], arg_s(d, r, "path"), arg_s(d, r, "content"), out); }
 	if name == "file_edit" { let ra, rok = json::as_bool(d, json::member(d, r, "replace_all")); return kt_file_edit(TOOL_CWD[..], arg_s(d, r, "path"), arg_s(d, r, "old_string"), arg_s(d, r, "new_string"), rok && ra, out); }
@@ -169,12 +174,37 @@ fn xml_calls(text const byte[:], out Call[>..]&) {
 		i = find(text, "<function=", fe);
 	}
 }
+fn spark_calls(text const byte[:], out Call[>..]&) {
+	var i = find(text, "<tool_call>", 0);
+	while i >= 0 {
+		let bs = i + 11; let e0 = find(text, "</tool_call>", bs); let be = if e0 < 0 { text.len } else { e0 }; let blk = text[bs..be];
+		let ak = find(blk, "<arg_key>", 0); let nm = trim(if ak >= 0 { blk[..ak] } else { blk });
+		var ok_nm = nm.len > 0; for ch in nm { if !(isalnum(ch) || ch == '_' || ch == '-' || ch == '.') { ok_nm = false; } }
+		if ok_nm {
+			var o byte[>..] = []; o.append("{\"name\":"); jq(o, nm); o.append(",\"arguments\":{"); var kp = if ak >= 0 { ak } else { blk.len }; var n = 0;
+			while kp < blk.len {
+				let ks = find(blk, "<arg_key>", kp); if ks < 0 { break; }
+				let ke = find(blk, "</arg_key>", ks + 9); if ke < 0 { break; }
+				let vs = find(blk, "<arg_value>", ke + 10); if vs < 0 { break; }
+				let ve0 = find(blk, "</arg_value>", vs + 11); let ve = if ve0 < 0 { blk.len } else { ve0 };
+				let v = trim(blk[vs + 11..ve]); var vd = json::Doc{}; let vr, err = json::parse(v, vd);
+				let raw = err.len == 0 && vr >= 0 && v.len > 0 && (v == "true" || v == "false" || v == "null" || v[0] == '{' || v[0] == '[' || v[0] == '-' || (v[0] >= '0' && v[0] <= '9'));
+				if n > 0 { o.push(','); } jq(o, trim(blk[ks + 9..ke])); o.push(':'); if raw { o.append(v); } else { jq(o, v); }
+				n++; kp = if ve0 < 0 { blk.len } else { ve + 12 };
+			}
+			o.append("}}"); var d = json::Doc{}; let r, e = json::parse(o, d); if e.len == 0 && r >= 0 { add_call(d, r, out.len, out); }
+		}
+		i = if e0 < 0 { -1 } else { find(text, "<tool_call>", e0 + 12) };
+	}
+}
 fn drop_calls(t const byte[:]) byte[>..] {
 	var o byte[>..] = []; var i = 0;
 	while i < t.len {
 		let a0 = find(t, "<tool_call>", i); let b0 = find(t, "<function=", i); let tc = a0 >= 0 && (b0 < 0 || a0 < b0); let a = if tc { a0 } else { b0 };
 		if a < 0 { o.append(t[i..]); break; }
-		o.append(t[i..a]); let e = find(t, if tc { "</tool_call>" } else { "</function>" }, a); i = if e < 0 { t.len } else { e + (if tc { 12 } else { 11 }) };
+		let e = find(t, if tc { "</tool_call>" } else { "</function>" }, a);
+		if tc && e < 0 && find(t, "<arg_key>", a) < 0 && find(t, "<function=", a) < 0 { o.append(t[i..a + 11]); i = a + 11; continue; }
+		o.append(t[i..a]); i = if e < 0 { t.len } else { e + (if tc { 12 } else { 11 }) };
 	}
 	str(trim(o[..]))
 }
@@ -189,6 +219,7 @@ fn fenced_calls(text const byte[:], out Call[>..]&) int {
 		if tag == "tool_call" || tag == "json" || tag.len == 0 { var d = json::Doc{}; let r, e = json::parse(trim(text[nl + 1..close]), d); if e.len == 0 && json::kind(d, r) == json::K_OBJ { add_call(d, r, out.len, out); } }
 		i = find(text, "```", close + 3);
 	}
+	if out.len == 0 { spark_calls(text, out); }
 	if out.len == 0 { xml_calls(text, out); }
 	if out.len == 0 {
 		var s = find(text, "{", 0);
@@ -212,11 +243,12 @@ fn fence_prompt(tools const byte[:]) byte[>..] {
 }
 fn observation(c Call&, body const byte[:]) byte[>..] { let cap = max(4000, SPILL_CAP); str("OBSERVATION (tool_call_id=", c.id, " tool=", c.name, "):\n", cut_utf8(body, cap), if body.len > cap { str("\n...[truncated ", body.len - cap, " bytes]") } else { "" }) }
 fn msg(role const byte[:], content const byte[:]) byte[>..] { var o byte[>..] = []; o.append("{\"role\":"); jq(o, role); o.append(",\"content\":"); jq(o, content); o.push('}'); o }
-fn chat_body(msgs byte[>..][>..]&, tools const byte[:], native bool) byte[>..] {
+fn chat_body(msgs byte[>..][>..]&, tools const byte[:], native bool, allow_tools bool = true) byte[>..] {
 	var b byte[>..] = []; b.append("{\"messages\":[");
 	for i in 0..msgs.len { if i > 0 { b.push(','); } b.append(msgs[i]); }
-	b.append("],\"temperature\":0.3,\"max_tokens\":"); b.append(getenv_or("AMNI_LLM_MAX_TOKENS", "1200")); b.append(",\"chat_template_kwargs\":{\"enable_thinking\":"); b.append(if getenv_or("AMNI_THINK", "0") == "1" { "true" } else { "false" }); b.append("}");
-	if native { b.append(",\"tools\":"); b.append(tools); b.append(",\"tool_choice\":\"auto\""); }
+	let dflt_mt = if SRV_CTX >= 12288 { "2048" } else { "1200" };
+	b.append("],\"temperature\":0.3,\"max_tokens\":"); b.append(getenv_or("AMNI_LLM_MAX_TOKENS", dflt_mt)); if (CTX_SRC == "helium-vulkan" || CTX_SRC == "llama-server") && SRV_SLOTS >= 2 { b.append(",\"id_slot\":1"); } b.append(",\"chat_template_kwargs\":{\"enable_thinking\":"); b.append(if getenv_or("AMNI_THINK", "0") == "1" { "true" } else { "false" }); b.append("}");
+	if native { b.append(",\"tools\":"); b.append(tools); b.append(if allow_tools { ",\"tool_choice\":\"auto\"" } else { ",\"tool_choice\":\"none\"" }); }
 	b.push('}'); b
 }
 fn url_origin(url const byte[:]) byte[..] {
@@ -224,8 +256,8 @@ fn url_origin(url const byte[:]) byte[..] {
 	var e = s + 3; while e < url.len && url[e] != '/' { e++; }
 	str(url[..e])
 }
-fn get_json(url const byte[:], body const byte[:], d json::Doc&) int {
-	let r = if body.len > 0 { net::http_fetch("POST", url, "Content-Type: application/json\r\n", body, 3000) } else { net::http_fetch("GET", url, "", "", 3000) };
+fn get_json(url const byte[:], body const byte[:], d json::Doc&, ms int = 3000) int {
+	let r = if body.len > 0 { net::http_fetch("POST", url, "Content-Type: application/json\r\n", body, ms) } else { net::http_fetch("GET", url, "", "", ms) };
 	if r.status != 200 { return -1; }
 	let root, e = json::parse(r.body, d); if e.len != 0 { -1 } else { root }
 }
@@ -235,10 +267,11 @@ fn param_int(p const byte[:], key const byte[:]) int {
 }
 fn model_ctx(mi int, d json::Doc&) int {
 	var best = 0;
-	json::each(d, mi) { k, v => if ends_with(json::name_of(d, k), ".context_length") { let n = jint(d, v, 0); if n > best { best = n; } } };
+	json::each(d, mi) { k => if ends_with(json::name_of(d, k), ".context_length") { let n = jint(d, k, 0); if n > best { best = n; } } };
 	best
 }
 var SRV_CTX = 0;
+var SRV_SLOTS = 1;
 var CTX_PROBE_NS = 0;
 var MODEL_CTX = 0;
 var CTX_SRC byte[>..] = [];
@@ -246,12 +279,16 @@ fn probe_ctx(url const byte[:]) {
 	if SRV_CTX > 0 || (CTX_PROBE_NS > 0 && time_ns() - CTX_PROBE_NS < 27000000000) { return; }
 	CTX_PROBE_NS = time_ns();
 	let o = url_origin(url); if o.len == 0 { return; }
-	var d = json::Doc{}; let r = get_json(str(o, "/props"), "", d);
+	let p_ms = if is_local_llm(url) && getenv_or("AMNI_TEST_BASE", "").len == 0 { env_int("AMNI_PROBE_TIMEOUT_MS", 25000) } else { 3000 };
+	var d = json::Doc{}; let r = get_json(str(o, "/props"), "", d, p_ms);
 	if r >= 0 {
 		SRV_CTX = jint(d, json::member(d, json::member(d, r, "default_generation_settings"), "n_ctx"), 0);
-		var sd = json::Doc{}; let sr = get_json(str(o, "/slots"), "", sd);
+		SRV_SLOTS = max(1, jint(d, json::member(d, r, "total_slots"), 1));
+		let bi = jstr(d, json::member(d, r, "build_info"));
+		var sd = json::Doc{}; let sr = get_json(str(o, "/slots"), "", sd, 3000);
 		if sr >= 0 { json::each(sd, sr) { sl => let n = jint(sd, json::member(sd, sl, "n_ctx"), 0); if n > SRV_CTX { SRV_CTX = n; } } };
-		CTX_SRC = str("llama-server");
+		CTX_SRC = str(if contains(bi, "bonsai_serve") || contains(bi, "Helium Vulkan") { "helium-vulkan" } else { "llama-server" });
+		LLM_SLOTS = SRV_SLOTS; LLM_ENGINE = copy(CTX_SRC);
 		return;
 	}
 	var names byte[>..][>..] = []; let want = getenv_or("AMNI_LLM_MODEL", "");
@@ -267,25 +304,53 @@ fn probe_ctx(url const byte[:]) {
 	MODEL_CTX = model_ctx(json::member(od, orr, "model_info"), od);
 	let nc = param_int(jstr(od, json::member(od, orr, "parameters")), "num_ctx");
 	SRV_CTX = if nc > 0 { nc } else if MODEL_CTX > 0 { min(MODEL_CTX, env_int("AMNI_OLLAMA_DEFAULT_CTX", 32768)) } else { 0 };
-	CTX_SRC = str("ollama");
+	CTX_SRC = str("ollama"); LLM_SLOTS = 1; LLM_ENGINE = copy(CTX_SRC);
 }
 fn server_ctx(url const byte[:]) int { probe_ctx(url); SRV_CTX }
 fn ctx_budget(url const byte[:], overhead int) int {
-	let n = env_int("AMNI_CTX_TOKENS", 0); if n > 0 { return n - overhead; }
-	let sc = server_ctx(url); let reply = env_int("AMNI_LLM_MAX_TOKENS", 1200);
-	(if sc > reply { sc - reply } else { 4777 }) - overhead
+	let n = env_int("AMNI_CTX_TOKENS", 0); if n > 0 { return max(n - overhead, max(n * 3 / 4, 1024)); }
+	let raw_sc = server_ctx(url);
+	let sc = if raw_sc > 0 && SRV_SLOTS <= 1 && is_local_llm(url) { min(raw_sc, env_int("AMNI_LOCAL_MAX_CTX", 35777)) } else { raw_sc };
+	let dflt_r = if raw_sc >= 12288 { 2048 } else { 1200 }; let reply = env_int("AMNI_LLM_MAX_TOKENS", dflt_r);
+	(if sc > reply { sc - reply } else { 5200 }) - overhead
 }
 fn ctx_bytes(tokens int) int { tokens * 7 / 3 }
-fn spill_cap() int { let e = env_int("AMNI_SPILL_BYTES", 0); if e > 0 { return e; } let sc = if SRV_CTX > 0 { SRV_CTX } else { 7168 }; let reply = env_int("AMNI_LLM_MAX_TOKENS", 1200); max(2777, ctx_bytes(max(sc - reply, 0) / 4)) }
+fn spill_cap() int { let e = env_int("AMNI_SPILL_BYTES", 0); if e > 0 { return e; } let sc = if SRV_CTX > 0 { SRV_CTX } else { 7168 }; let reply = env_int("AMNI_LLM_MAX_TOKENS", 1200); min(7777, max(2777, ctx_bytes(max(sc - reply, 0) / 8))) }
 fn summarize(url const byte[:], prev const byte[:], txt const byte[:]) byte[>..] {
 	var o byte[>..] = [];
-	let ok = llm_chat(url, "You keep the running summary of an agent's task. Merge the new messages into the previous summary. Keep the goal, decisions, facts learned, file paths, tool refs, errors and what is left to do. Under 300 words, plain text.", str("PREVIOUS SUMMARY:\n", prev, "\n\nNEW MESSAGES:\n", cut_utf8(txt, 12000)), "", o);
+	let ok = llm_chat(url, "You keep the running summary of an agent's task. Merge the new messages into the previous summary. Keep the goal, decisions, facts learned, file paths, tool refs, errors and what is left to do. Strictly under 200 words, compact plain bullets, drop superseded pending approvals.", str("PREVIOUS SUMMARY:\n", cut_utf8(prev, 3200), "\n\nNEW MESSAGES:\n", cut_utf8(txt, 12000)), "", o, 480);
 	if ok { o } else { str("") }
+}
+fn merc_fold(cid const byte[:], user const byte[:], cwd const byte[:], url const byte[:], prev const byte[:], txt const byte[:]) byte[>..] {
+	var win byte[>..] = [];
+	let sink = str("GOAL: ", cut_utf8(trim(user), 350), if cwd.len > 0 { str("\nWORKSPACE: ", cwd) } else { str("") }, if prev.len > 0 { str("\nPRIOR: ", cut_utf8(prev, 450)) } else { str("") });
+	if kt_merc_stream(cid, sink[..], txt, user, 577, 7, win) { return win; }
+	summarize(url, prev, txt)
+}
+fn ws_note(cwd const byte[:]) byte[>..] {
+	if cwd.len == 0 || cwd == getenv_or("HOME", "") { return str(""); }
+	str("\nACTIVE WORKSPACE: ", cwd, "\nOperate inside this workspace. Locate symbols first with atex_where, atex_search, or file_search, then read targeted line ranges with file_read. When a sibling .gold file exists next to a .amni or .he file, edit the .gold source (zero comments, zero blank lines in code fences) and compile it via terminal `gold build <file.gold>`.")
 }
 fn task_like(user const byte[:]) bool { user.len > 277 || contains(user, "\n") || contains(user, "@file") || contains(user, "```") || starts_with(user, "[") || has_word(user, "fix make create write add build refactor implement debug change update remove delete rename install run test edit move convert port find search summarize set generate clean organize commit download open compare review analyze optimize translate") }
 fn tools_ask(t const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(t, d); if e.len != 0 { return str(t); } var o byte[>..] = []; o.push('['); json::each(d, r) { k => let n = jstr(d, json::member(d, json::member(d, k, "function"), "name")); if !ask_blocks("ask", n, 0) && !starts_with(n, "mcp") { if o.len > 1 { o.push(','); } o.append(jtext(d, k)); } }; o.push(']'); o }
 fn mode_note(m const byte[:]) byte[>..] { str(if m == "ask" { "\nThis chat is read only: you can read files and answer, and you cannot edit files or run commands that change anything. When the person asks for a change, show the exact new code in a code block and say it has not been applied; switching this chat to Build mode applies it." } else if m == "plan" { "\nPlan first: read what you need, then call propose_plan with steps, files and risks before any edit or command that changes something. Edits stay blocked until the person approves the plan." } else { "" }) }
-fn ask_text(a const byte[:]) byte[>..] { var d = json::Doc{}; let r, e = json::parse(a, d); if e.len != 0 || r < 0 { return str(""); } var o byte[>..] = []; o.append(arg_s(d, r, "question")); let p = json::member(d, r, "options"); if p >= 0 && o.len > 0 { o.append("\n"); json::each(d, p) { k => o.append(str("\n- ", jstr(d, k))); }; } o }
+fn ask_text(a const byte[:]) byte[>..] {
+	var d = json::Doc{}; let r, e = json::parse(a, d); if e.len != 0 || r < 0 { return str(""); }
+	var o byte[>..] = []; o.append(arg_s(d, r, "question"));
+	let p = json::member(d, r, "options");
+	if p >= 0 && o.len > 0 { o.push('\n'); }
+	if p >= 0 {
+		json::each(d, p) { k =>
+			if json::kind(d, k) == json::K_OBJ {
+				let q2 = arg_s(d, k, "question"); if o.len == 0 && q2.len > 0 { o.append(q2); o.push('\n'); }
+				let p2 = json::member(d, k, "options");
+				if p2 >= 0 { json::each(d, p2) { k2 => let s2 = jstr(d, k2); if s2.len > 0 { o.append(str("\n- ", s2)); } }; }
+				else { let lb = arg_s(d, k, "label"); if lb.len > 0 { o.append(str("\n- ", lb)); } }
+			} else { let s = jstr(d, k); if s.len > 0 { o.append(str("\n- ", s)); } }
+		};
+	}
+	o
+}
 fn known_lines(seen const byte[:], res const byte[:]) bool { if seen.len == 0 || res.len == 0 || res.len > 40000 { return false; } var a = 0; while a < res.len { var b = find(res, "\n", a); if b < 0 { b = res.len; } if b > a && !contains(seen, str("\n", res[a..b], "\n")) { return false; } a = b + 1; } true }
 fn claims_run(t const byte[:]) bool { let l = lc(t); for k in split("now prints|it prints|prints `|printed|the output|outputs `|i ran|ran the|ran `|running it|tests pass|test passes|all pass|passed|verified|confirmed", '|') { if contains(l, k) { return true; } } false }
 fn wants_run(u const byte[:]) bool { !contains(u, "?") && has_word(u, "run rerun execute test tests") && !has_word(u, "how what why explain don not") }
@@ -304,31 +369,36 @@ fn skill_hint(user const byte[:]) byte[>..] { var m byte[>..] = []; skill_match(
 fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>..]&, max_steps int, cid const byte[:], trace byte[>..]&, out byte[>..]&) bool {
 	var b = Budget{ steps: max_steps, tokens: env_int("AMNI_TOOL_TOKENS", 0), secs: env_int("AMNI_TOOL_SECONDS", 0), t0: time_ns() };
 	out.clear();
-	BRAIN = str("large"); let br = getenv_or("AMNI_BRAIN", BRAIN_DEF); let mk = if br == "mini" { 2 } else if br == "auto" { mini_fit(user) } else { 0 };
-	if mk > 0 && cid.len > 0 { let t0 = clock(); var mo byte[>..] = []; let hit = mini_ask(user, mo); if hit || br == "mini" { BRAIN = str("mini"); var mc = Ctx{}; if !ctx_open(cid, "", mc) { out.append("bad context id"); return false; } ctx_add(mc, msg("user", user)); ctx_add(mc, msg("assistant", mo)); trace.append(str("adam mini answered in ", ((clock() - t0) * 1000.0) as int, " ms\n")); out.append(mo); return true; } }
+	BRAIN = str("large"); let br = getenv_or("AMNI_BRAIN", BRAIN_DEF); let mk = if br == "mini" { 4 } else if br == "auto" { mini_fit(user) } else { 0 };
+	if mk > 0 && cid.len > 0 { let t0 = clock(); var mo byte[>..] = []; if mini_ask(user, mo, mk) { BRAIN = str("mini"); var mc = Ctx{}; if !ctx_open(cid, "", mc) { out.append("bad context id"); return false; } ctx_add(mc, msg("user", user)); ctx_add(mc, msg("assistant", mo)); trace.append(str("adam mini answered in ", ((clock() - t0) * 1000.0) as int, " ms\n")); out.append(mo); return true; } if br == "mini" { trace.append("adam mini had no answer, so glimmer took it\n"); } }
 	var rp = Plan{}; let rej = cid.len > 0 && plan_load(cid, rp) && rp.state == "rejected"; let amode = getenv_or("AMNI_MODE", ""); let tools = if amode == "ask" { tools_ask(tool_spec(ms)) } else { tool_spec(ms) };
 	var native = getenv_or("AMNI_TOOL_MODE", "native") != "fenced";
 	var cwd byte[>..] = []; if !env("AMNI_WORKDIR", cwd) || cwd.len == 0 { cwd.clear(); env("PWD", cwd); }
-	TOOL_URL = str(url); TOOL_CWD = copy(cwd);
+	TOOL_URL = str(url); TOOL_CWD = copy(cwd); TERM_CWD = copy(cwd);
 	var mem_ctx byte[>..] = []; kt_mem_context(mem_ctx);
 	var c = Ctx{};
 	probe_ctx(url); let spill = spill_cap(); SPILL_CAP = spill;
-	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, if contains(tools, "video_make") { "\nYou can make 2 to 5 second videos with sound, or animated GIFs, with the video_make tool, from a description or from a picture." } else { "" }, mode_note(amode), if rej { str("\nThe person rejected your last plan, so do not build it as written:\n", rp.text, "\nTheir new message says what to change.") } else { str("") }, project_notes(cwd), skill_hint(user), mem_ctx[..]), c) { out.append("bad context id"); return false; }
+	if !ctx_open(if cid.len > 0 { cid } else { str("c", time_ns() / 1000) }, str(sys, ws_note(cwd), if contains(tools, "video_make") { "\nYou can make 2 to 5 second videos with sound, or animated GIFs, with the video_make tool, from a description or from a picture." } else { "" }, mode_note(amode), if rej { str("\nThe person rejected your last plan, so do not build it as written:\n", rp.text, "\nTheir new message says what to change.") } else { str("") }, project_notes(cwd), skill_hint(user), mem_ctx[..]), c) { out.append("bad context id"); return false; }
 	PLAN_CID = copy(c.id);
 	var scope_files byte[>..][>..] = []; var scope_risk = 0; var plan_hold = false;
 	var sp = Spine{}; let spine = spine_on() && spine_open(c.id, sp);
 	let rthr = if spine { rebase_threshold(url) } else { 0 };
 	let sm = spine_mode(); let task = sm != "auto" || task_like(user);
-	if spine && sp.turns > 0 && (task || has_word(user, "no not wrong actually instead incorrect mistake never always stop dont")) { spine_correction_check(url, sp, spine_prev_answer(c), user, trace); }
+	let was_corr = if spine && sp.turns > 0 && !contains(user, "[stage discipline]") && !contains(user, "A reviewer says it is not done yet:") && ((sm != "auto" && task) || has_word(user, "no not wrong actually instead incorrect mistake never always stop dont didnt broken bad false")) { spine_correction_check(url, c, sp, spine_prev_answer(c), user, trace) } else { false };
 	if spine { sp.turns++; spine_save_state(sp); }
-	let drive = spine && task && (sm == "drive" || sm == "auto");
+	let drive = spine && task && sm == "drive";
+	let auto_sp = spine && task && sm == "auto";
+	if spine && !starts_with(user, "[approved") && !starts_with(user, "[denied") { spine_recall_lessons(sp, user, trace); }
 	var ur byte[>..] = []; ur.append(user); var rx byte[>..] = []; if ctx_expand_refs(c, user, rx) > 0 { ur.append(rx); } ctx_add(c, msg("user", ur));
 	if drive && !((starts_with(user, "[approved") || starts_with(user, "[denied")) && spine_missing(sp, 1, 12).len == 0) { spine_new_turn(sp); spine_drive(url, sp, 1, 12, str(user, mode_note(amode), ground(cwd, user)), "", trace); }
+	else if auto_sp && !((starts_with(user, "[approved") || starts_with(user, "[denied")) && spine_missing(sp, 1, 12).len == 0) { spine_new_turn(sp); spine_auto_ground(sp, user, cwd, amode, ground(cwd, user), trace); }
+	else if spine && !drive && !auto_sp && sm == "auto" && !(starts_with(user, "[approved") || starts_with(user, "[denied")) { spine_new_turn(sp); }
 	var msgs byte[>..][>..] = [];
 	let ul = lc(user); VIDEO_FMT = if contains(ul, "gif") && !contains(ul, "video") && !contains(ul, "mp4") { 1 } else if contains(ul, "video") || contains(ul, "mp4") || contains(ul, "sound") { 2 } else { 0 };
 	if contains(tools, "video_make") && video_intent(user) == 1 { let ans = "Yes! I make 2 to 5 second videos with sound, or animated GIFs, right here on this PC. Tell me what it should show and how it moves, like: make a video of a fox running through fresh snow. I can also bring a picture to life: give me its file path. A clip takes about two minutes."; ctx_add(c, msg("assistant", ans)); out.append(ans); return true; }
 	var step = 0; var last_sigs byte[>..] = []; var vids = 0; var vid_out byte[>..] = [];
 	var last = false; var runs = 0; var edits = 0; var nudged = false; var same = 0; var askq byte[>..] = []; var rseen byte[>..] = []; let cont = starts_with(user, "[approved") || starts_with(user, "[denied"); var bad = cont && contains(user, "[exit "); if cont { runs = 1; } var pend byte[>..] = []; let live = getenv_or("AMNI_STREAM_FILE", "").len > 0;
+	var did_tools byte[>..] = []; var rev_fix byte[>..] = []; var had_setback = false; var empty_nudged = false; var cont_n = 0; var stitched byte[>..] = [];
 	var rd byte[>..] = [];
 	var note byte[>..] = [];
 	while !last {
@@ -339,27 +409,32 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		last = budget_check(b, step, note) || same >= 2; if same >= 2 && same < 99 { same = 99; trace.append("loop guard: same results again, answering now\n"); ctx_add(c, msg("user", "[check] You keep getting the same results. Answer the person now from what you already have.")); }
 		if note.len > 0 { trace.append(str(note, "\n")); ctx_add(c, msg("user", note)); }
 		let fp = fence_prompt(tools);
-		if spine && ctx_tokens(c) >= rthr && c.offs.len - c.upto >= 8 { spine_rebase(c, sp, 4, trace); }
-		let ovh = tok_est(if native { tools.len } else { fp.len }); let bud = ctx_budget(url, ovh);
+		let pin_ovh = if spine { tok_est((if drive || auto_sp { spine_all(sp).len } else if sm == "auto" { 0 } else { 1800 }) + speaker_block(sp).len + spine_lesson_block(sp).len + 320) } else { 0 };
+		let exp_rb = env_int("AMNI_REBASE_TOKENS", 0) > 0;
+		let rebased = if spine && ctx_tokens(c) >= (if exp_rb { rthr } else { max(rthr - pin_ovh, 1024) }) && c.offs.len - c.upto >= 8 { spine_rebase(c, sp, 4, trace) > 0 } else { false };
+		let ovh = tok_est(if native { tools.len } else { fp.len }) + (if exp_rb { 0 } else { pin_ovh }); let bud = ctx_budget(url, ovh);
 		ctx_reload_sum(c);
 		let trig = max(bud * 17 / 20, 1);
 		let before = ctx_tokens(c);
 		SUM_FAILED = false; CKPT_LAST = 0;
-		let folded = if bud > 0 && before > trig { ctx_compress(c, trig, 4) { p, t => summarize(url, p, t) } } else { 0 };
+		let fold_to = if SRV_CTX >= 17000 { max(bud / 2, 1) } else { trig };
+		let folded = if !rebased && bud > 0 && before > trig && c.offs.len - c.upto > 2 { ctx_compress(c, fold_to, 4) { p, t => merc_fold(c.id, user, cwd, url, p, t) } } else { 0 };
 		let after = ctx_tokens(c);
 		if folded > 0 { note_add(c.id, "compact", str("{\"before\":", before, ",\"after\":", after, ",\"ckpt\":", CKPT_LAST, ",\"folded\":", folded, ",\"window\":", SRV_CTX, ",\"summary\":", json_q(c.sum), "}")); }
 		if bud > 0 && before > trig && after > bud && !note_last_is(c.id, "giveup") { note_add(c.id, "giveup", str("{\"tokens\":", after, ",\"limit\":", bud, ",\"window\":", SRV_CTX, ",\"reason\":", json_q(if SUM_FAILED { "the summary call failed, so no older turns were folded" } else { "nothing older is left to fold: the recent turns alone exceed the budget" }), "}")); }
-		if getenv_or("AMNI_CTX_DEBUG", "") == "1" { trace.append(str("context window ", SRV_CTX, " (", CTX_SRC, "), model max ", MODEL_CTX, ", budget ", bud, " est tokens, tool output cap ", spill, " bytes, in context ", ctx_tokens(c), " est tokens\n")); }
-		if folded > 0 { trace.append(str("compressed ", folded, " messages into the summary; ", ctx_tokens(c), " tokens in context\n")); if spine { spine_after_compact(c, sp, trace); } }
+		if getenv_or("AMNI_CTX_DEBUG", "") == "1" { trace.append(str("context window ", SRV_CTX, " (", CTX_SRC, ", slots=", SRV_SLOTS, "), model max ", MODEL_CTX, ", budget ", bud, " est tokens, tool output cap ", spill, " bytes, in context ", ctx_tokens(c), " est tokens\n")); }
+		if folded > 0 { trace.append(str("compressed ", folded, " messages into the summary; ", ctx_tokens(c), " tokens in context\n")); if spine && !drive && !auto_sp { spine_after_compact(c, sp, trace); } }
 		ctx_window(c, msgs);
-		if spine { spine_pin(c, sp, msgs); }
+		if spine { spine_pin(c, sp, msgs, drive || auto_sp || sm != "auto"); }
 		if !native && !last { var s byte[>..] = []; s.append("{\"role\":\"system\",\"content\":"); jq(s, str(ctx_sys_text(c), "\n\n", fp)); s.push('}'); msgs[0] = copy(s); }
 		var d = json::Doc{}; var m = -1; var err byte[>..] = [];
-		if !llm_post(url, chat_body(msgs, tools, native && !last), d, m, err) {
-			if !native || !(starts_with(err, "model server HTTP 4") || starts_with(err, "model server HTTP 5")) { out.append(err); return false; }
+		if !llm_post(url, chat_body(msgs, tools, native, !last), d, m, err) {
+			if native && contains(err, "peg-native") && !empty_nudged { empty_nudged = true; step--; last = false; b.warned = false; trace.append("peg-native parse glitch, retrying native once\n"); continue; }
+			if !native || !(starts_with(err, "model server HTTP 4") || starts_with(err, "model server HTTP 5")) || contains(err, "ill-formed UTF-8") || contains(err, "exceed_context_size") || contains(err, "peg-native") { out.append(err); return false; }
 			native = false; trace.append("native tools rejected, using fenced format\n"); step--; last = false; b.warned = false; continue;
 		}
 		b.used += jint(d, json::member(d, json::member(d, 0, "usage"), "completion_tokens"), 0);
+		let fr = jstr(d, json::member(d, json::element(d, json::member(d, 0, "choices"), 0), "finish_reason"));
 		let content = jstr(d, json::member(d, m, "content"));
 		let tc = json::member(d, m, "tool_calls");
 		var calls Call[>..] = [];
@@ -368,15 +443,24 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 		if !via_native { fenced_calls(content, calls); }
 		if spine { spine_scan(sp, content); }
 		if calls.len == 0 || last {
-			let bare = contains(tools, "\"terminal\"") && getenv_or("AMNI_MODE", "") != "ask" && unproven(user, content, edits, runs, bad);
+			if calls.len == 0 && !last && fr == "length" && cont_n < 1 && trim(drop_calls(content)).len > 0 { let dc = drop_calls(content); if stitched.len > 0 { let c0 = dc[0]; let prev = stitched[stitched.len - 1]; if prev != ' ' && prev != '\n' && c0 != ' ' && c0 != '\n' && c0 != '.' && c0 != ',' && c0 != ';' && c0 != ':' && c0 != '!' && c0 != '?' && c0 != ')' && c0 != ']' && c0 != '\'' && c0 != '"' { stitched.push(' '); } } stitched.append(dc); if content.len > 0 && (content[content.len - 1] == ' ' || content[content.len - 1] == '\n') { stitched.push(content[content.len - 1]); } cont_n++; ctx_add(c, msg("assistant", content)); ctx_add(c, msg("user", "[continue] Finish only the remaining incomplete thought cleanly. Do NOT repeat earlier sections.")); trace.append("reply hit length cap, continuing seamlessly\n"); continue; }
+			let draft_now = no_lesson(drop_calls(content));
+			if calls.len == 0 && !last && stitched.len == 0 && draft_now.len == 0 && !empty_nudged { empty_nudged = true; ctx_add(c, msg("user", "[check] Your previous response was empty after tool parsing. Answer the user directly in plain text now.")); trace.append("check: retrying empty reply\n"); continue; }
+			let sep = if stitched.len > 0 && draft_now.len > 0 { let p0 = stitched[stitched.len - 1]; let d0 = draft_now[0]; if p0 != ' ' && p0 != '\n' && d0 != ' ' && d0 != '\n' && d0 != '.' && d0 != ',' && d0 != ';' && d0 != ':' && d0 != '!' && d0 != '?' && d0 != ')' && d0 != ']' && d0 != '\'' && d0 != '"' { " " } else { "" } } else { "" };
+			let full_draft = if stitched.len > 0 { str(stitched, sep, draft_now) } else { copy(draft_now) };
+			let bare = contains(tools, "\"terminal\"") && getenv_or("AMNI_MODE", "") != "ask" && unproven(user, full_draft, edits, runs, bad);
 			if bare && !last && !nudged && pend.len == 0 { nudged = true; ctx_add(c, msg("user", if bad { "[check] The last command ended with an error, so it did not work yet. Read its output, correct the command or the code, and call the terminal tool to run it again before you answer. If it cannot be fixed, say what failed." } else { "[check] No command has run since the last edit, so no run result is known. Call the terminal tool now to run it, then give the final answer from the real output." })); trace.append("check: asked for a real run\n"); continue; }
 			if drive && sp.phase != "done" && sp.phase != "revise" {
-				spine_drive(url, sp, 13, 22, str(user, mode_note(amode)), str("TOOL STEPS:\n", if trace.len > 1400 { trace[trace.len - 1400..] } else { trace[..] }, "\nDRAFT ANSWER:\n", cut_utf8(content, 2400)), trace);
-				if !last && starts_with(lc(sp.review), "revise") { sp.phase = str("revise"); spine_save_state(sp); ctx_add(c, msg("assistant", content)); ctx_add(c, msg("user", str("[spine review] Steps 18 to 22 found the draft is not ready: ", trim(sp.review[6..]), "\nFix that now, with tools where needed, then give the final answer."))); trace.append("spine: revising the draft\n"); continue; }
+				spine_drive(url, sp, 13, 22, str(user, mode_note(amode)), str("TOOL STEPS:\n", if trace.len > 1400 { trace[trace.len - 1400..] } else { trace[..] }, "\nDRAFT ANSWER:\n", cut_utf8(full_draft, 2400)), trace);
+				let rpfx = "revise";
+				if !last && starts_with(lc(sp.review), rpfx) { let rf = trim(sp.review[rpfx.len..]); rev_fix.clear(); rev_fix.append(rf); had_setback = true; sp.phase = str("revise"); spine_save_state(sp); stitched.clear(); cont_n = 0; ctx_add(c, msg("assistant", full_draft)); ctx_add(c, msg("user", str("[spine review] Steps 18 to 22 found the draft is not ready: ", rf, "\nFix that now, with tools where needed, then give the final answer."))); trace.append("spine: revising the draft\n"); continue; }
+				sp.phase = str("done"); spine_save_state(sp);
+			} else if auto_sp && sp.phase != "done" && sp.phase != "revise" {
+				spine_auto_verify(sp, user, did_tools, edits, runs, bad, had_setback, bare, full_draft, trace);
 				sp.phase = str("done"); spine_save_state(sp);
 			}
-			if spine && !drive && !last && sp.steps.len > 0 && sp.phase != "execute" && sp.phase != "done" { spine_end(url, sp, content, trace); sp.phase = str("execute"); spine_save_state(sp); ctx_add(c, msg("assistant", content)); ctx_add(c, msg("user", spine_execute_prompt(sp))); trace.append("spine: executing the saved game plan\n"); continue; }
-			var fin byte[>..] = []; fin.append(no_lesson(drop_calls(content))); if fin.len > 0 && bare { fin.append(if pend.len > 0 { str("\n\nNot checked yet: `", pend, "` is waiting for your approval.") } else if bad { str("\n\nNot working yet: the last command ended with an error.") } else { str("\n\nNot checked: no command ran after the last edit.") }); } if fin.len == 0 && vid_out.len > 0 { fin.append(video_done(vid_out)); } if amode == "ask" && task_like(user) && contains(fin, "```") && !contains(lc(fin), "build mode") { fin.append("\n\nNothing was changed. Switch this chat to Build mode to apply it."); } if spine && (sp.phase == "execute" || sp.phase == "revise") { sp.phase = str("done"); spine_save_state(sp); } var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); ctx_add(c, msg("assistant", fin)); let had = fin.len > 0; out.append(if had { fin } else { str("Adam ran out of steps before finishing. Send \"continue\" to pick it back up.") }); return had; }
+			if spine && !drive && !auto_sp && sm != "auto" && !last && sp.steps.len > 0 && sp.phase != "execute" && sp.phase != "done" { spine_end(url, sp, full_draft, trace); sp.phase = str("execute"); spine_save_state(sp); ctx_add(c, msg("assistant", full_draft)); ctx_add(c, msg("user", spine_execute_prompt(sp))); trace.append("spine: executing the saved game plan\n"); continue; }
+			var fin byte[>..] = []; fin.append(full_draft); if fin.len > 0 && bare { fin.append(if pend.len > 0 { str("\n\nNot checked yet: `", pend, "` is waiting for your approval.") } else if bad { str("\n\nNot working yet: the last command ended with an error.") } else { str("\n\nNot checked: no command ran after the last edit.") }); } if fin.len == 0 && vid_out.len > 0 { fin.append(video_done(vid_out)); } if amode == "ask" && task_like(user) && contains(fin, "```") && !contains(lc(fin), "build mode") { fin.append("\n\nNothing was changed. Switch this chat to Build mode to apply it."); } if spine && (sp.phase == "execute" || sp.phase == "revise") { sp.phase = str("done"); spine_save_state(sp); } let had = fin.len > 0; let need_ed = amode != "ask" && has_word(user, "fix edit patch refactor rewrite") && !has_word(user, "how what why explain"); let ok_ship = had && !last && !bare && !bad && (!need_ed || edits > 0) && (did_tools.len > 0 || rev_fix.len > 0); if spine && !cont && !was_corr { spine_finish_lessons(sp, user, did_tools, rev_fix, fin, had_setback || bad, ok_ship, trace); } var hr byte[>..] = []; hook_fire("turn_end", "", "result", fin, hr); if had { ctx_add(c, msg("assistant", fin)); } out.append(if had { fin } else { str("Adam ran out of steps before finishing. Send \"continue\" to pick it back up.") }); return had; }
 		if via_native { var a byte[>..] = []; a.append("{\"role\":\"assistant\",\"content\":"); jq(a, content); a.append(",\"tool_calls\":"); a.append(jtext(d, tc)); a.push('}'); ctx_add(c, a); }
 		else { ctx_add(c, msg("assistant", content)); }
 		var obs byte[>..] = [];
@@ -385,8 +469,9 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 			var res byte[>..] = [];
 			let sig = str("\n", calls[k].name, " ", calls[k].args, "\n"); sigs.append(sig);
 			if calls[k].name == "video_make" && vids > 0 { let done = video_done(vid_out); ctx_add(c, msg("assistant", done)); out.append(done); trace.append("held video_make: already made one\n"); return true; }
-			if calls[k].name == "video_make" && video_intent(user) != 2 { let ask = "Sure! What should the video show? Tell me the subject and how it moves, like: a fox running through fresh snow. I can also bring a picture to life: give me its file path and say how it should move."; ctx_add(c, msg("assistant", ask)); out.append(ask); trace.append("held video_make: no subject named\n"); return true; }
-			let held = if contains(last_sigs, sig) { "[not run again: this exact call already ran in your last step and its result is above. Use that result and answer the person now.]" } else { "" };
+			let v_ask = contains(ul, "video") || contains(ul, "gif") || contains(ul, "clip") || contains(ul, "mp4") || contains(ul, "animat");
+			if calls[k].name == "video_make" && video_intent(user) != 2 && v_ask { let ask = "Sure! What should the video show? Tell me the subject and how it moves, like: a fox running through fresh snow. I can also bring a picture to life: give me its file path and say how it should move."; ctx_add(c, msg("assistant", ask)); out.append(ask); trace.append("held video_make: no subject named\n"); return true; }
+			let held = if calls[k].name == "video_make" && video_intent(user) != 2 { "[not run: the user did not ask to generate a video clip or GIF right now. Answer their message directly in text.]" } else if contains(last_sigs, sig) { "[not run again: this exact call already ran in your last step and its result is above. Use that result and answer the person now.]" } else { "" };
 			if held.len > 0 { res.append(held); if trim(content).len == 0 { same++; } trace.append(str("held ", calls[k].name, "\n")); if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, calls[k].id); t.append(",\"content\":"); jq(t, res); t.push('}'); ctx_add(c, t); } else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(calls[k], res)); } continue; }
 			if !cut { let cs2 = ctl_poll(c.id, rd); if cs2 > 0 { cut = true; ctl_send(c.id, if cs2 == 1 { str("stop") } else { str("redirect ", rd) }); } }
 			var gate = 0; var gmsg byte[>..] = [];
@@ -396,18 +481,21 @@ fn agent_chat(url const byte[:], sys const byte[:], user const byte[:], ms Mcp[>
 			if live && ok && calls[k].name == "clarify" { askq = ask_text(calls[k].args); } let wait = !cut && gate == 0 && calls[k].name == "terminal" && needs_ok(res); if wait { pend = pending_cmd(res); }
 			if !cut && gate == 0 && !wait && (calls[k].name == "terminal" || calls[k].name == "process_manage" || calls[k].name == "browser_action") { runs++; bad = contains(res, "[exit "); } if ok && (calls[k].name == "file_edit" || calls[k].name == "file_write") { edits++; runs = 0; same = 0; rseen.clear(); }
 			if ok && calls[k].name == "video_make" { vids++; vid_out.clear(); vid_out.append(res); }
-			if spine && !ok && !cut && gate == 0 { spine_conf_apply(sp, 0, -1, str("tool ", calls[k].name, " failed: ", cut_utf8(trim(replace(res, "\n", " ")), 120)), "setback"); }
+			if spine && !ok && !cut && gate == 0 { had_setback = true; spine_conf_apply(sp, 0, -1, str("tool ", calls[k].name, " failed: ", cut_utf8(trim(replace(res, "\n", " ")), 120)), "setback"); }
+			if ok && !wait && !contains(res, "[exit ") && did_tools.len < 325 { did_tools.append(str(calls[k].name, "(", cut_utf8(trim(replace(calls[k].args, "\n", " ")), 95), "); ")); }
 			trace.append(str(if via_native { "native " } else { "fenced " }, calls[k].name, " ", cut_utf8(calls[k].args, 200), if ok { " ok: " } else { " error: " }, cut_utf8(res, 300), "\n"));
 			var scr byte[>..] = []; screen_ext(calls[k].name, res, scr);
 			let prior = ctx_seen(c, str(calls[k].name, " ", calls[k].args), res, c.offs.len);
-			let body = if prior >= 0 { str("[unchanged: identical to the earlier result of this same call, still in context above]") } else { ctx_spill(c, scr, spill) };
+			let no_spill = calls[k].name == "context_read" || starts_with(calls[k].name, "atex_");
+			if prior < 0 && !no_spill && scr.len > spill { var mtmp byte[>..] = []; let _ms = kt_merc_stream(c.id, "", str("[tool ", calls[k].name, " ", cut_utf8(calls[k].args, 140), "]\n", cut_utf8(res, 550)), user, 577, 7, mtmp); }
+			let body = if prior >= 0 { str("[unchanged: identical to the earlier result of this same call, still in context above]") } else if no_spill { str(cut_utf8(scr, max(12777, spill * 2))) } else { ctx_spill(c, scr, spill) };
 			let quiet = trim(content).len == 0; if prior >= 0 { if quiet { same++; } trace.append("deduped repeat result\n"); } else if ok && calls[k].name == "file_read" { if known_lines(rseen, res) { if quiet { same++; } trace.append("reread of known lines\n"); } else { same = 0; rseen.append(str("\n", res, "\n")); } } else if ok { same = 0; }
 			if via_native { var t byte[>..] = []; t.append("{\"role\":\"tool\",\"tool_call_id\":"); jq(t, calls[k].id); t.append(",\"content\":"); jq(t, body); t.push('}'); ctx_add(c, t); }
 			else { if obs.len > 0 { obs.append("\n\n"); } obs.append(observation(calls[k], body)); }
 		}
 		if obs.len > 0 { ctx_add(c, msg("user", obs)); }
 		last_sigs.clear(); last_sigs.append(sigs);
-		if live && askq.len > 0 { trace.append("waiting for an answer\n"); ctx_add(c, msg("assistant", askq)); out.append(askq); return true; }
+		if live && askq.len > 0 { if spine { sp.phase = str("done"); spine_save_state(sp); } trace.append("waiting for an answer\n"); ctx_add(c, msg("assistant", askq)); out.append(askq); return true; }
 		if live && pend.len > 0 { trace.append("waiting for the owner to approve a command\n"); out.append(str("I need your OK to run `", pend, "`. Approve it and I carry on from the real result.")); return true; }
 		if plan_hold { trace.append("plan waiting for the owner\n"); out.append("I drafted a plan. Review it in the plan card: edit it if needed, then approve it to build or reject it."); return true; }
 	}
